@@ -4,7 +4,7 @@
 
 **LikeWater / 若水** 是一个“模型感知型 Agent”项目：不把大模型当作可替换零件，而是按模型能力与任务情境，匹配不同的约束强度（harness）、路由与协作方式。
 
-本仓库当前实现 **P1 闭环**（估计 → 分派 → 执行 → 校验 → 复盘 → 评分/校准），P2/P3（harness 动态生成、小模型打分路由、ACP 委派、Web/UI）尚未实现。详细规格见 [`docs/p1-plan.md`](docs/p1-plan.md)，P1 实际运行记录与已知限制见 [`docs/p1-report.md`](docs/p1-report.md)。
+本仓库当前实现 **P1 闭环**（估计 → 分派 → 执行 → 校验 → 复盘 → 评分/校准），P2/P3（harness 动态生成、小模型打分路由、ACP 委派、Web/UI）尚未实现。详细规格见 [`docs/p1-plan.md`](docs/p1-plan.md)，P1 实际运行记录与已知限制见 [`docs/p1-report.md`](docs/p1-report.md)，全部 harness 说明与新增三种执行模板（opencode/pi/freehand）见 [`docs/harnesses.md`](docs/harnesses.md)。
 
 ## 快速开始
 
@@ -123,7 +123,7 @@ packages/
   meta/      # Estimator、Router v0、Reporter(模型+确定性回退)、scoring/calibration、Pipeline 装配
   eval/      # taskset 加载、矩阵执行器、report.md/json 渲染
   cli/       # likewater 命令入口
-harnesses/            # 4 个手写模板 estimate-tight@1 / execute-loose@1 / execute-medium@1 / report-medium@1 + index.json
+harnesses/            # 7 个手写模板 estimate-tight@1 / execute-loose@1 / execute-medium@1 / report-medium@1 / execute-opencode@1 / execute-pi@1 / execute-freehand@1 + index.json
 models/models.yaml    # 模型静态配置（仅 env 变量名，无 key）
 scoring/scoring.yaml  # Router 阈值 qualityFloor/qualityTolerance/timeWeight 与 meta 路由模型
 tasksets/core-v0/     # 12 个任务：code-fix 5 / data-extract 4 / refactor 3
@@ -163,7 +163,7 @@ pnpm exec tsc --noEmit -p tsconfig.json
 pnpm lint
 ```
 
-当前共 72 个 vitest 测试（core 19、harness 12、models 12、meta 21、eval 4、cli 4），覆盖 schema/trace、compiler lint、library 版本不覆盖、router 字典序与硬约束、scoring/calibration、三种 verifier、工具路径越界/超时/截断、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter 本地 mock 服务与 cassette 回放、taskset 12 题参考解、eval 矩阵小集、CLI e2e。
+当前共 82 个 vitest 测试（core 22、harness 16、models 13、meta 23、eval 4、cli 4），覆盖 schema/trace、compiler lint、library 版本不覆盖、router 字典序与硬约束、scoring/calibration、三种 verifier、工具路径越界/超时/截断、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter 本地 mock 服务与 cassette 回放、taskset 12 题参考解、eval 矩阵小集、CLI e2e。
 
 ## 已知限制
 

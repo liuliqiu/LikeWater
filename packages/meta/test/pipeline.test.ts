@@ -78,6 +78,20 @@ describe("FakeModel pipeline integration", () => {
     expect(fs.existsSync(path.join(root, "data", "calibration.json"))).toBe(true);
   });
 
+  it("runs the opencode, pi and freehand harnesses end-to-end under FakeModel", async () => {
+    for (const harnessId of ["execute-opencode@1", "execute-pi@1", "execute-freehand@1"]) {
+      const pipeline = new Pipeline({ rootDir: root, fake: true });
+      const result = await pipeline.run({ taskPath: TASK_PATH(), harnessId });
+      expect(result.outcome, harnessId).toBe("success");
+      expect(result.report?.harnessId).toBe(harnessId);
+      expect(result.report?.outcome).toBe("success");
+      expect(result.events.some((e) => e.type === "harness.loaded")).toBe(true);
+      expect(result.events.some((e) => e.type === "report.produced")).toBe(true);
+      expect(fs.existsSync(result.tracePath)).toBe(true);
+      expect(readTrace(result.tracePath).length).toBe(result.events.length);
+    }
+  });
+
   it("keeps hidden verifiers out of runs/<traceId>/ and rejects traversal commands", async () => {
     const leaks: string[] = [];
     const promptLeaks: string[] = [];

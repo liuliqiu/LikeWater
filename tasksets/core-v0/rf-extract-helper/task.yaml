@@ -7,7 +7,10 @@ sideEffect: reversible
 tools:
   - read_file
   - write_file
+  - edit_file
   - list_dir
+  - glob
+  - grep
   - run_command
 budget:
   maxUsd: 0.5

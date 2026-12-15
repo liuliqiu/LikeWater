@@ -9,12 +9,12 @@
 - **6 个包**：`packages/{core,models,harness,meta,eval,cli}`，pnpm workspace、TS strict ESM、zod、vitest、Biome。
 - **数据契约**（`packages/core/src/schema.ts`）：`TaskSpec` / `VerifierSpec`(command/json_schema/equals) / `TaskEstimate` / `DispatchDecision` / `HarnessSpec` / `ExecutionReport` / **13 种 TraceEvent**；trace JSONL 读写、golden trace 单测。
 - **模型**（`packages/models/src/`）：`ModelAdapter`、`FakeAdapter`（脚本化响应）、`AiSdkAdapter`（`ai` + `@ai-sdk/openai-compatible`，`models/models.yaml` + 环境变量，key 绝不入库）、`Cassette` 录制/回放。
-- **Harness**：`HarnessCompiler`（zod + lint：槽位/工具白名单/maxTurns≤30/tight 必须有 steps/验收槽位或 outputSchema）、`HarnessLibrary`（`harnesses/<id>@<v>.yaml` 自动递增、拒绝覆盖、`index.json`）、4 个手写模板。
-- **Runtime**（`packages/core/src/runtime.ts`）：fixture 复制到 `runs/<traceId>/workspace`；工具 `read_file/write_file/list_dir/run_command`（路径越界/符号链接逃逸拒绝并记 `tool.rejected`；命令 60s 超时、输出 8KB 截断、环境变量清洗、非零退出 ok=false）；三种 verifier；轮数/花费/耗时预算与 `budget.exceeded`；verifier 失败按 `escalationPolicy` 换更强模型重试一次（总轮数上限翻倍、只升一次）并记 `escalated`；`irreversible` 无 `--allow-irreversible` 直接 `outcome: human`；隐藏测试只在验证时临时拷入、验证后清理。
+- **Harness**：`HarnessCompiler`（zod + lint：槽位/工具白名单/maxTurns≤30/tight 必须有 steps/验收槽位或 outputSchema）、`HarnessLibrary`（`harnesses/<id>@<v>.yaml` 自动递增、拒绝覆盖、`index.json`）、7 个手写模板（原有 4 个 + opencode / pi / freehand 风格 3 个，见 `docs/harnesses.md`）。
+- **Runtime**（`packages/core/src/runtime.ts`）：fixture 复制到 `runs/<traceId>/workspace`；工具 `read_file/write_file/edit_file/list_dir/glob/grep/run_command`（全部走同一套路径越界/符号链接逃逸守卫并记 `tool.rejected`；`run_command` 60s 超时、输出 8KB 截断、环境变量清洗、非零退出 ok=false）；三种 verifier；轮数/花费/耗时预算与 `budget.exceeded`；verifier 失败按 `escalationPolicy` 换更强模型重试一次（总轮数上限翻倍、只升一次）并记 `escalated`；`irreversible` 无 `--allow-irreversible` 直接 `outcome: human`；隐藏测试只在验证时临时拷入、验证后清理。
 - **meta**（`packages/meta/src/`）：Estimator（模型估计 + 规则基线/失败默认回退 + 校准注入）、Router v0（硬约束过滤 → qualityFloor/qualityTolerance → `composite = cost_est + timeWeight×latency_est`，阈值在 `scoring/scoring.yaml`，记录全部候选明细）、Reporter（模型版 + 确定性回退 + `--reporter deterministic`）、`score recompute/show`（静态+实测+`w=n/(n+10)` 合成）、`calibration.json`。
 - **eval + taskset `tasksets/core-v0`**：12 个任务（code-fix 5 / data-extract 4 / refactor 3），每个目录有 `task.yaml` + `workspace/` + `verifiers/hidden.test.js`（由 verifier 命令拷入并在结束时清理）+ `solution/`（仅 FakeModel 演示参考解）；全部客观 verifier、零依赖 node 脚本、不联网。矩阵执行器 `eval run --matrix` 输出 `report.md` / `report.json`。
 - **CLI**：`estimate | run | score recompute|show | calibration show | harness list|show | eval run | replay`；支持 `LW_FAKE_MODEL=1` 与 `--model fake:<id>` 无 key 演示。
-- **测试**：72 个 vitest 测试全绿；`tsc --noEmit`（含 src+tests）通过；`biome check .` 通过（0 error / 0 warning）。
+- **测试**：82 个 vitest 测试全绿（含新增工具/新 harness 测试）；`tsc --noEmit`（含 src+tests）通过；`biome check .` 通过（0 error / 0 warning）。
 - **步骤 8 准备**：`matrix.yaml`、`.env.example`、`models/models.yaml`、`scoring/scoring.yaml`、`data/public-benchmarks/models.yaml`、`LW_CASSETTE=record|replay` 已就绪；本环境无 key，实际真模型 2×2 留待主人配置后运行。
 
 ## 2. 包结构与关键落点
@@ -27,7 +27,7 @@ packages/
   meta/src/    config.ts benchmarks.ts scoring.ts router.ts estimator.ts reporter.ts llm.ts pipeline.ts
   eval/src/    taskset.ts runner.ts
   cli/src/     index.ts
-harnesses/               4 个模板 YAML + index.json
+harnesses/               7 个模板 YAML + index.json（新增 execute-opencode@1 / execute-pi@1 / execute-freehand@1）
 models/models.yaml       strong-a / mid-c / cheap-b（仅 env 变量名，示例模型名/价格）
 scoring/scoring.yaml     qualityFloor=0.8 qualityTolerance=0.05 timeWeight=0.01 等
 tasksets/core-v0/        12 任务（cf-* 5, de-* 4, rf-* 3）
@@ -128,10 +128,15 @@ refactor            12                 0.000           0.757              0.024
 ```text
 id                 version  level   createdBy  target
 estimate-tight            1  tight    hand        -
+execute-freehand          1  loose    hand        -
 execute-loose             1  loose    hand        -
 execute-medium            1  medium   hand        -
+execute-opencode          1  medium   hand        -
+execute-pi                1  loose    hand        -
 report-medium             1  medium   hand        -
 ```
+
+新增三个执行 harness 的设计、完整 `systemTemplate`、工具说明与 `matrix-harnesses.yaml` 用法见 [`docs/harnesses.md`](harnesses.md)。
 
 ## 4. FakeModel eval 2×2 矩阵结果
 
@@ -235,13 +240,13 @@ LW_FAKE_MODEL=1 pnpm exec likewater eval run --matrix matrix.yaml --out results/
 
 ```text
 pnpm -r test:
-  packages/core     Test Files 3 passed, Tests 19 passed
-  packages/harness  Test Files 2 passed, Tests 12 passed
-  packages/models   Test Files 2 passed, Tests 12 passed
-  packages/meta     Test Files 3 passed, Tests 21 passed
+  packages/core     Test Files 3 passed, Tests 22 passed
+  packages/harness  Test Files 2 passed, Tests 16 passed
+  packages/models   Test Files 2 passed, Tests 13 passed
+  packages/meta     Test Files 3 passed, Tests 23 passed
   packages/eval     Test Files 1 passed, Tests  4 passed
   packages/cli      Test Files 1 passed, Tests  4 passed
-  合计 72 tests passed
+  合计 82 tests passed
 pnpm exec tsc --noEmit -p tsconfig.json   # 通过
 pnpm exec biome check .                   # 通过（0 error / 0 warning）
 ```

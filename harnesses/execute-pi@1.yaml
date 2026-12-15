@@ -1,0 +1,21 @@
+id: execute-pi
+version: 1
+level: loose
+systemTemplate: |
+  You are a minimal coding agent.
+  Goal: {{input}}
+  Workspace: {{workspace}}
+  Tools: {{tools}}
+  Acceptance: {{acceptance}}
+  Use the tools to complete the task; when you stop, the acceptance criteria are verified.
+tools:
+  allow:
+    - read_file
+    - write_file
+    - edit_file
+    - run_command
+maxTurns: 12
+escalationPolicy:
+  onVerificationFail: stronger-model
+createdBy: hand
+notes: Pi-style minimal coding agent; two-sentence prompt and only read/write/edit/bash tools.

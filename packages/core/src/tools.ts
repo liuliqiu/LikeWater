@@ -4,7 +4,18 @@ import path from "node:path";
 import type { ToolDefinition } from "./model.js";
 import { truncate } from "./util.js";
 
-export const ALL_TOOL_NAMES = ["read_file", "write_file", "list_dir", "run_command"] as const;
+export const ALL_TOOL_NAMES = [
+  "read_file",
+  "write_file",
+  "edit_file",
+  "list_dir",
+  "glob",
+  "grep",
+  "run_command",
+] as const;
+
+export const MAX_GLOB_RESULTS = 200;
+export const MAX_GREP_MATCHES = 100;
 export type ToolName = (typeof ALL_TOOL_NAMES)[number];
 
 export class ToolRejectedError extends Error {
@@ -235,6 +246,129 @@ function formatEntries(dir: string): string {
   return entries.map((entry) => (entry.isDirectory() ? `${entry.name}/` : entry.name)).join("\n");
 }
 
+function expandBraces(pattern: string): string[] {
+  const open = pattern.indexOf("{");
+  if (open === -1) return [pattern];
+  let depth = 0;
+  let close = -1;
+  for (let i = open; i < pattern.length; i += 1) {
+    const ch = pattern[i];
+    if (ch === "{") depth += 1;
+    else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        close = i;
+        break;
+      }
+    }
+  }
+  if (close === -1) return [pattern];
+  const inner = pattern.slice(open + 1, close);
+  const options = inner.split(",");
+  if (options.length < 2) return [pattern];
+  const prefix = pattern.slice(0, open);
+  const suffix = pattern.slice(close + 1);
+  return options.flatMap((option) => expandBraces(`${prefix}${option}${suffix}`));
+}
+
+function globToRegExp(pattern: string): RegExp {
+  let body = "";
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i]!;
+    if (ch === "*") {
+      if (pattern[i + 1] === "*") {
+        i += 1;
+        if (pattern[i + 1] === "/") {
+          i += 1;
+          body += "(?:.*/)?";
+        } else {
+          body += ".*";
+        }
+      } else {
+        body += "[^/]*";
+      }
+    } else if (ch === "?") {
+      body += "[^/]";
+    } else if (ch === "[") {
+      const close = pattern.indexOf("]", i + 1);
+      if (close === -1) {
+        body += "\\[";
+      } else {
+        let content = pattern.slice(i + 1, close);
+        if (content.startsWith("!")) content = `^${content.slice(1)}`;
+        body += `[${content.replace(/\\/g, "\\\\")}]`;
+        i = close;
+      }
+    } else {
+      body += ch.replace(/[.+^${}()|\\]/g, "\\$&");
+    }
+  }
+  return new RegExp(`^${body}$`);
+}
+
+function compileGlobPatterns(rawPattern: string): RegExp[] {
+  const normalized = rawPattern.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+  return expandBraces(normalized).map((pattern) => globToRegExp(pattern));
+}
+
+function normalizePattern(pattern: string): string {
+  return pattern.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+}
+
+function matchesGlob(relPath: string, rawPattern: string): boolean {
+  const pattern = normalizePattern(rawPattern);
+  if (!pattern) return false;
+  const target = pattern.includes("/") ? relPath : (relPath.split("/").pop() ?? relPath);
+  return compileGlobPatterns(pattern).some((regex) => regex.test(target));
+}
+
+interface WorkspaceFile {
+  abs: string;
+  relWorkspace: string;
+  relBase: string;
+}
+
+function collectWorkspaceFiles(workspaceDir: string, baseDir: string): WorkspaceFile[] {
+  const workspaceAbs = path.resolve(workspaceDir);
+  const baseAbs = path.resolve(baseDir);
+  const files: WorkspaceFile[] = [];
+  const walk = (dir: string): void => {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile()) {
+        files.push({
+          abs: full,
+          relWorkspace: path.relative(workspaceAbs, full).split(path.sep).join("/"),
+          relBase: path.relative(baseAbs, full).split(path.sep).join("/"),
+        });
+      }
+    }
+  };
+  walk(baseAbs);
+  return files;
+}
+
+function isBinaryContent(buffer: Buffer): boolean {
+  const probe = buffer.subarray(0, 4096);
+  return probe.includes(0);
+}
+
+function countOccurrences(haystack: string, needle: string): number {
+  if (!needle) return 0;
+  let count = 0;
+  let index = haystack.indexOf(needle);
+  while (index !== -1) {
+    count += 1;
+    index = haystack.indexOf(needle, index + needle.length);
+  }
+  return count;
+}
+
 export class ToolRegistry {
   private readonly handlers = new Map<
     string,
@@ -350,6 +484,62 @@ export class ToolRegistry {
 
     this.register(
       {
+        name: "edit_file",
+        description:
+          "Replace an exact string in a UTF-8 text file inside the workspace. old_string must match exactly once.",
+        parameters: {
+          type: "object",
+          properties: {
+            path: { type: "string", description: "Relative path in workspace" },
+            old_string: { type: "string", description: "Exact text to find (must be unique)" },
+            new_string: { type: "string", description: "Replacement text" },
+          },
+          required: ["path", "old_string", "new_string"],
+          additionalProperties: false,
+        },
+      },
+      async (args, ctx) => {
+        const rel = String(args.path ?? "");
+        const resolved = resolveInsideWorkspace(ctx.workspaceDir, rel);
+        if (!fs.existsSync(resolved)) return { ok: false, output: `ERROR: file not found: ${rel}` };
+        const stat = fs.statSync(resolved);
+        if (stat.isDirectory()) return { ok: false, output: `ERROR: is a directory: ${rel}` };
+        const oldString = args.old_string;
+        const newString = args.new_string;
+        if (typeof oldString !== "string" || typeof newString !== "string") {
+          return { ok: false, output: "ERROR: old_string and new_string must be strings" };
+        }
+        if (oldString.length === 0) {
+          return { ok: false, output: "ERROR: old_string must not be empty" };
+        }
+        const content = fs.readFileSync(resolved, "utf8");
+        const occurrences = countOccurrences(content, oldString);
+        if (occurrences === 0) {
+          return {
+            ok: false,
+            output: `ERROR: old_string not found in ${rel}`,
+            error: "old_string not found",
+          };
+        }
+        if (occurrences > 1) {
+          return {
+            ok: false,
+            output: `ERROR: old_string occurs ${occurrences} times in ${rel}; it must match exactly once`,
+            error: "old_string not unique",
+          };
+        }
+        const updated = content.replace(oldString, () => newString);
+        fs.writeFileSync(resolved, updated, "utf8");
+        return {
+          ok: true,
+          output: `edited ${rel} (1 replacement)`,
+          meta: { replacements: 1 },
+        };
+      },
+    );
+
+    this.register(
+      {
         name: "list_dir",
         description: "List files and directories inside a workspace directory.",
         parameters: {
@@ -369,6 +559,131 @@ export class ToolRegistry {
           return { ok: false, output: `ERROR: not a directory: ${rel}` };
         }
         return { ok: true, output: formatEntries(resolved) };
+      },
+    );
+
+    this.register(
+      {
+        name: "glob",
+        description:
+          "Find files inside the workspace matching a glob pattern (e.g. **/*.js). Returns sorted relative paths.",
+        parameters: {
+          type: "object",
+          properties: {
+            pattern: {
+              type: "string",
+              description: "Glob pattern relative to the search directory",
+            },
+            path: { type: "string", description: "Optional subdirectory to search (default '.')" },
+          },
+          required: ["pattern"],
+          additionalProperties: false,
+        },
+      },
+      async (args, ctx) => {
+        const pattern = String(args.pattern ?? "").trim();
+        if (!pattern) return { ok: false, output: "ERROR: empty glob pattern" };
+        const relDir = String(args.path ?? ".");
+        const resolvedDir = resolveInsideWorkspace(ctx.workspaceDir, relDir);
+        if (!fs.existsSync(resolvedDir)) {
+          return { ok: false, output: `ERROR: directory not found: ${relDir}` };
+        }
+        if (!fs.statSync(resolvedDir).isDirectory()) {
+          return { ok: false, output: `ERROR: not a directory: ${relDir}` };
+        }
+        const regexes = compileGlobPatterns(pattern);
+        const files = collectWorkspaceFiles(ctx.workspaceDir, resolvedDir);
+        const matched = files
+          .filter((file) => regexes.some((regex) => regex.test(file.relBase)))
+          .map((file) => file.relWorkspace)
+          .sort((a, b) => a.localeCompare(b));
+        const truncated = matched.length > MAX_GLOB_RESULTS;
+        const shown = matched.slice(0, MAX_GLOB_RESULTS);
+        const output = truncated
+          ? `${shown.join("\n")}\n[results truncated to ${MAX_GLOB_RESULTS}]`
+          : shown.join("\n");
+        return {
+          ok: true,
+          output,
+          meta: { count: shown.length, truncated },
+        };
+      },
+    );
+
+    this.register(
+      {
+        name: "grep",
+        description:
+          "Search UTF-8 files inside the workspace with a regular expression. Returns file:line: content lines.",
+        parameters: {
+          type: "object",
+          properties: {
+            pattern: { type: "string", description: "Regular expression to search for" },
+            path: { type: "string", description: "Optional file or directory path (default '.')" },
+            glob: { type: "string", description: "Optional glob filter for files, e.g. *.js" },
+          },
+          required: ["pattern"],
+          additionalProperties: false,
+        },
+      },
+      async (args, ctx) => {
+        const pattern = String(args.pattern ?? "");
+        if (!pattern) return { ok: false, output: "ERROR: empty grep pattern" };
+        let regex: RegExp;
+        try {
+          regex = new RegExp(pattern);
+        } catch (error) {
+          return { ok: false, output: `ERROR: invalid regex: ${(error as Error).message}` };
+        }
+        const relPath = String(args.path ?? ".");
+        const resolved = resolveInsideWorkspace(ctx.workspaceDir, relPath);
+        if (!fs.existsSync(resolved)) {
+          return { ok: false, output: `ERROR: path not found: ${relPath}` };
+        }
+        const globFilter =
+          typeof args.glob === "string" && args.glob.trim() ? args.glob : undefined;
+        const stat = fs.statSync(resolved);
+        let files: WorkspaceFile[];
+        if (stat.isDirectory()) {
+          files = collectWorkspaceFiles(ctx.workspaceDir, resolved);
+        } else if (stat.isFile()) {
+          const workspaceAbs = path.resolve(ctx.workspaceDir);
+          files = [
+            {
+              abs: resolved,
+              relWorkspace: path.relative(workspaceAbs, resolved).split(path.sep).join("/"),
+              relBase: path.basename(resolved),
+            },
+          ];
+        } else {
+          return { ok: false, output: `ERROR: not a file or directory: ${relPath}` };
+        }
+        const outputLines: string[] = [];
+        let matched = 0;
+        let truncated = false;
+        for (const file of files) {
+          if (globFilter && !matchesGlob(file.relBase, globFilter)) continue;
+          const buffer = fs.readFileSync(file.abs);
+          if (isBinaryContent(buffer)) continue;
+          const lines = buffer.toString("utf8").split(/\r?\n/);
+          for (let i = 0; i < lines.length; i += 1) {
+            const line = lines[i] ?? "";
+            if (!regex.test(line)) continue;
+            if (matched >= MAX_GREP_MATCHES) {
+              truncated = true;
+              break;
+            }
+            matched += 1;
+            outputLines.push(`${file.relWorkspace}:${i + 1}: ${line}`);
+          }
+          if (truncated) break;
+        }
+        if (truncated) outputLines.push(`[results truncated to ${MAX_GREP_MATCHES}]`);
+        return {
+          ok: true,
+          output: outputLines.join("\n"),
+          meta: { matches: Math.min(matched, MAX_GREP_MATCHES), truncated },
+        };
       },
     );
 

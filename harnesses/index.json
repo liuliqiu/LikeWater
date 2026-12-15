@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-15T15:44:33.295Z",
+  "updatedAt": "2026-12-16T00:00:00.000Z",
   "harnesses": [
     {
       "id": "estimate-tight",
@@ -9,6 +9,14 @@
       "createdBy": "hand",
       "file": "estimate-tight@1.yaml",
       "notes": "Single-turn, no-tools estimation harness with strict JSON output."
+    },
+    {
+      "id": "execute-freehand",
+      "version": 1,
+      "level": "loose",
+      "createdBy": "hand",
+      "file": "execute-freehand@1.yaml",
+      "notes": "Freehand harness; minimal scaffolding, maximum autonomy, all 7 tools, no prescribed process."
     },
     {
       "id": "execute-loose",
@@ -25,6 +33,22 @@
       "createdBy": "hand",
       "file": "execute-medium@1.yaml",
       "notes": "Medium harness with plan/execute/self-check/deliver steps and checkpoints."
+    },
+    {
+      "id": "execute-opencode",
+      "version": 1,
+      "level": "medium",
+      "createdBy": "hand",
+      "file": "execute-opencode@1.yaml",
+      "notes": "OpenCode-style terminal coding agent; environment context, tool conventions, full 7-tool set."
+    },
+    {
+      "id": "execute-pi",
+      "version": 1,
+      "level": "loose",
+      "createdBy": "hand",
+      "file": "execute-pi@1.yaml",
+      "notes": "Pi-style minimal coding agent; two-sentence prompt and only read/write/edit/bash tools."
     },
     {
       "id": "report-medium",
