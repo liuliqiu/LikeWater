@@ -7,7 +7,7 @@ models:
     provider: openai-compatible
     baseUrlEnv: LW_BASE_URL
     apiKeyEnv: LW_API_KEY
-    model: gpt-5
+    model: deepseek-flash
     contextWindow: 400000
     maxOutputTokens: 32768
     costPerMTok: { in: 1.25, out: 10.0 }
