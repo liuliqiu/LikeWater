@@ -2,7 +2,7 @@ id: de-invoice
 kind: data-extract
 difficulty: 1
 input: |
-  Read invoice.txt and extract the invoice fields into workspace/final.json. final.json must be a JSON object with exactly these fields: vendor (string), invoiceNumber (string), date (string, YYYY-MM-DD), currency (string), and total (number). The total is 129.60 USD.
+  Read invoice.txt and extract the invoice fields into final.json. final.json must be a JSON object with exactly these fields: vendor (string), invoiceNumber (string), date (string, YYYY-MM-DD), currency (string), and total (number). The total is 129.60 USD.
 sideEffect: none
 tools:
   - read_file

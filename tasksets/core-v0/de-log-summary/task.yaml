@@ -2,7 +2,7 @@ id: de-log-summary
 kind: data-extract
 difficulty: 2
 input: |
-  Read server.log and write workspace/final.json with: errorCount, warnCount, infoCount (counts of lines at each level), topLevel (the level with the most lines, uppercase), and uniqueErrorMessages (distinct error messages with timestamps and level removed, in first-seen order, as strings).
+  Read server.log and write final.json with: errorCount, warnCount, infoCount (counts of lines at each level), topLevel (the level with the most lines, uppercase), and uniqueErrorMessages (distinct error messages with timestamps and level removed, in first-seen order, as strings).
 sideEffect: none
 tools:
   - read_file

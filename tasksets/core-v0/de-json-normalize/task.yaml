@@ -2,7 +2,7 @@ id: de-json-normalize
 kind: data-extract
 difficulty: 2
 input: |
-  Read records.json and write workspace/final.json with: totalUsers (count of all users), activeUsers (count where active is true), uniqueCities (distinct city names sorted alphabetically as strings), and activeIds (ids of active users sorted ascending as integers).
+  Read records.json and write final.json with: totalUsers (count of all users), activeUsers (count where active is true), uniqueCities (distinct city names sorted alphabetically as strings), and activeIds (ids of active users sorted ascending as integers).
 sideEffect: none
 tools:
   - read_file
