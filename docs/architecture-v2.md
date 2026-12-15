@@ -1,0 +1,279 @@
+# 架构 v2：模型感知、可估计、可复盘、可委派
+
+> 状态：设计草案 · 2026-12-15
+> 在 `docs/architecture.md`（原则）与 `docs/tech-plan.md`（TypeScript + Node 落地）之上，按五条要求细化：模型抽离与评分、任务估计与复盘、harness 动态生成/保存/加载、元层（评估/总结/选型）自身可路由、委派其他 agent（含 ACP）。
+
+## 0. 一句话
+
+**估计 → 分派 → 执行 → 复盘** 四步闭环。每一步都落到数据：估计产出 `TaskEstimate`，分派产出 `DispatchDecision`，执行产出 `Trace`，复盘产出 `ExecutionReport`。模型、harness、估计器、委派目标都有评分，评分一部分来自公开测评、一部分来自复盘回写。
+
+```
+Task
+  │
+  ├─▶ [Estimator]  (meta-routed: 便宜模型 + tight) ──▶ TaskEstimate
+  │                                                       │
+  ├─▶ [Router]  TaskEstimate + ModelScores + HarnessScores
+  │        │ 选 (model × harness) 或 delegate
+  │        ▼
+  │   [HarnessLibrary] 命中 ── 没有/不够好 ──▶ [HarnessGenerator] → lint → 新版本入库
+  │        ▼
+  ├─▶ [Runtime]  执行 harness：模型调用 / 工具 / 校验 / 人工 gate / 升级 / 委派
+  │        ▼
+  │     Trace (JSONL) + Verifier 结果
+  │
+  ├─▶ [Reporter]  (meta-routed: 强模型) ──▶ ExecutionReport
+  │        │  估计 vs 实际、失败归因、升级复盘
+  │        ▼
+  └─▶ [Knowledge]  回写：ModelScore / HarnessScore / EstimatorCalibration / AgentScore
+```
+
+## 1. 模型层：抽离与评分
+
+### 1.1 抽离：`ModelAdapter`
+
+模型只暴露最小能力接口，所有差异放进 `ModelProfile`：
+
+```ts
+interface ModelAdapter {
+  id: string;                       // 'openai/gpt-5-mini'
+  capabilities: {
+    tools: boolean; structuredOutput: boolean; streaming: boolean;
+    contextWindow: number; maxOutputTokens: number; modalities: string[];
+  };
+  call(req: ModelRequest, signal?: AbortSignal): Promise<ModelResponse>;
+  // ModelResponse: text / toolCalls / usage{tokens,costUsd} / latencyMs / finishReason
+}
+```
+
+适配器实现：OpenAI-compatible / Anthropic（用 AI SDK）→ 把厂商响应归一成 `ModelResponse`。上层（router、harness、runtime）只认 `ModelAdapter`。
+
+### 1.2 评分：`ModelScore`
+
+**按任务类别分别打分**（不存在「通用最强模型」），分两路来源：
+
+```ts
+interface ModelScore {
+  modelId: string;
+  taskClass: string;                // 'code-fix' | 'data-extract' | 'planning' | 'route' | ...
+  // 静态：公开测评，来源+日期+原始值，可追溯
+  static: {
+    source: string; fetchedAt: string; value: number; raw?: Record<string, number>;
+  }[];
+  // 实测：来自 ExecutionReport 聚合
+  measured: {
+    samples: number;
+    successRate: number; firstPassRate: number;
+    formatAdherence: number; toolAdherence: number;
+    escalationRate: number; humanTakeoverRate: number;
+    costPerSuccessUsd: number; p95LatencyMs: number;
+    ci95: [number, number];        // 样本少时置信区间宽
+  };
+  // 合成：按任务类别可配权重，冷启动偏静态、样本足够后偏实测，带时间衰减
+  blended: number;
+  updatedAt: string;
+}
+```
+
+- **公开数据**：`data/public-benchmarks/*.yaml`，手动或脚本导入（AA、LMArena、SWE-bench、Terminal-Bench、LiveCodeBench 等），归一化成 0–1 分维度，记录来源与抓取日期。
+- **实测数据**：`Knowledge.recomputeScores()` 从 `data/reports.jsonl` 按 `(modelId, taskClass)` 聚合，近 N 天加权、置信区间；新模型样本为 0 时只用静态分（`blended` 标注 `source: 'static-only'`）。
+- **权重**：`scoring.yaml` 里按任务类别配置，例如 `code-fix: { static: 0.3, measured: 0.7 }`。
+- 不迷信榜单：静态分只是先验，复盘数据才是证据；两者都存原始记录以便审计。
+
+## 2. 任务层：估计与复盘
+
+### 2.1 `Task` 与 `TaskEstimate`
+
+```ts
+interface Task {
+  id: string; input: string; kind: string;
+  sideEffect: 'none' | 'reversible' | 'irreversible';
+  tools?: string[]; budget?: Budget;
+  verifiers?: VerifierSpec[];
+  workspace?: string;                // 可执行任务的工作目录 fixture
+}
+
+interface TaskEstimate {
+  difficulty: 1 | 2 | 3 | 4 | 5;
+  risk: 'low' | 'medium' | 'high';
+  verifiability: 'objective' | 'weak' | 'none';
+  expectedTurns: number;
+  neededCapabilities: ('code' | 'tools' | 'long-context' | 'planning' | 'domain')[];
+  expectedCostUsd: number; expectedLatencyMs: number;
+  confidence: number;                // 0–1
+  reasons: string[];
+  estimator: { modelId: string; harnessId: string; staticOnly: boolean };
+}
+```
+
+**Estimator 自身是一个被路由的任务**（见 §4）：默认用便宜模型 + tight harness（结构化输出 + zod 校验 + 缺字段就重试/升级）；它是整个系统里唯一拿不到任务内容以外信息的环节，故意不看模型候选（避免「为了用某模型而估计」）。
+
+### 2.2 `ExecutionReport`（复盘）
+
+```ts
+interface ExecutionReport {
+  traceId: string; taskId: string;
+  outcome: 'success' | 'failed' | 'escalated-success' | 'human' | 'aborted';
+  estimate: TaskEstimate;
+  actual: {
+    observedDifficulty: number;      // 复盘模型根据过程打的分
+    turns: number; toolCalls: number; toolFailures: number;
+    verificationsPassed: number; verificationsFailed: number;
+    escalations: number; costUsd: number; latencyMs: number;
+  };
+  calibration: {                     // 估计 vs 实际
+    difficultyError: number; costRatio: number; latencyRatio: number;
+    missedCapabilities: string[];
+    estimateOverconfident: boolean;
+  };
+  attribution: string[];             // 失败/返工归因（模型能力、harness 不适配、估计偏差…）
+  recommendations: string[];         // 给下游用：下次该换什么模型/harness
+}
+```
+
+**比较与回写**：
+- `estimate vs actual` → 写 `data/estimates.jsonl` 的对照，按 `kind` 维护估计校准表（例如「code-fix 的 difficulty 系统性低估 0.6」）；
+- `outcome` 与 `attribution` → 回写模型分、harness 分、委派目标分（`Knowledge.update`）；
+- 估计器升级：校准偏差超过阈值时，estimator 的 harness 模板加一条「历史同类任务平均实际难度 X，你的估计偏低」的注入上下文（不训练模型，纯检索增强）。
+
+Reporter 也是被路由的任务：默认强模型 + medium harness；输入是 trace 摘要（事件流 + verifier 结果），不是原始全量上下文。
+
+## 3. Harness 层：动态生成、保存、加载
+
+### 3.1 Harness 是**数据**不是代码
+
+```ts
+interface HarnessSpec {
+  id: string; version: number;
+  level: 'loose' | 'medium' | 'tight';
+  target: { models?: string[]; traits?: string[]; taskKinds?: string[] };
+  systemTemplate: string;            // 支持 {{slot}} 槽位
+  steps?: HarnessStep[];             // tight/medium：结构化步骤
+  checkpoints?: Checkpoint[];        // 运行中自检/外部校验
+  tools: { allow: string[]; permissions: Record<string, 'read' | 'write' | 'dry-run'> };
+  outputSchema?: string;             // zod schema 名
+  maxTurns: number;
+  escalationPolicy: { onVerificationFail?: 'stronger-model' | 'tighter-harness' | 'human'; onTurnLimit?: ... };
+  createdBy: 'hand' | 'generated'; basedOn?: string; notes?: string;
+}
+```
+
+`HarnessSpec` 经 `HarnessCompiler`（zod 校验 + lint：只能用白名单工具、必须有验收标准或 verifier、步数/轮数上限、槽位合法）编译成可执行 `Harness`。
+
+### 3.2 保存与加载：`HarnessLibrary`
+
+- 落盘 `harnesses/<id>@<version>.yaml` + `index.json`（记录每个 harness 的适用对象与实测 `HarnessScore`：成功率、相对无 harness 的提升、平均额外开销）。**永不覆盖旧版本**，新版本递增。
+- 加载：按 `(modelId 或 traits, taskKind, level)` 检索候选；命中按 `HarnessScore` 排序。
+- 淘汰/晋升：连续 N 次不如基线则降级；被证明有效的标 `stable`。
+
+### 3.3 动态生成：`HarnessGenerator`
+
+触发条件：没有命中；命中的 harness 在该模型×任务类上成功率低于阈值/连续失败；人工要求。
+输入：模型画像（能力、工具遵循、上下文、偏好，来自评分）+ `TaskEstimate` + 历史失败归因。
+输出：一个新的 `HarnessSpec` 草案 → `HarnessCompiler` 校验 → **小样本冒烟**（在 1–3 个 probe 任务上跑，失败不直接淘汰但标 `experimental`）→ 入库。
+安全：生成器不能发明新工具（只能从注册表选）；不能绕过 verifier 或人工 gate；改动有 diff 可审。
+
+## 4. 路由与元路由：评估/总结/选型也用不同模型
+
+### 4.1 分派：`Router`
+
+输入 `TaskEstimate` + `ModelScore`（按 taskClass）+ `HarnessScore` + `AgentScore`（委派目标）+ 预算/风险约束。
+
+打分函数（先规则化、可解释）：
+
+```
+utility(model, harness) = P_success · value
+                        − cost_est − λ_latency · latency_est
+                        − risk_penalty(risk, model, harness)
+P_success ≈ blended_score(model, taskClass) · harness_fit(model, taskKind, level) · estimate_adjust()
+```
+
+约束：`irreversible` 强制 human gate 或强模型 + 紧 harness；预算不足则降档并在 trace 里标注。输出 `DispatchDecision`（同 `RouteDecision`，多 `delegate?` 字段）。升级策略写在 `escalationPolicy` 里，由 runtime 执行，并写 `escalated` 事件。
+
+### 4.2 元路由（meta-routing）
+
+系统内部有多个「角色」调用：`estimator`、`reporter`、`harness-generator`、`router`（小模型打分兜底）、`evaluator`。每个角色都有自己的 `(候选模型 × harness × 预算)` 配置，**走同一个 Router**：
+
+```yaml
+meta:
+  estimator:  { candidates: [small-a, small-b], harness: estimate-tight, budgetUsd: 0.002 }
+  reporter:   { candidates: [strong-a, strong-b], harness: report-medium, budgetUsd: 0.02 }
+  harvester:  { candidates: [mid-a], harness: json-extract-tight }
+  harness-gen:{ candidates: [strong-a], harness: harness-author-medium }
+```
+
+元调用**不再递归估计**（防止无限套娃）：只做一次路由，有固定预算上限；它们的成本也进 trace，可单独统计。「评估、总结、选型也能换模型」就体现在这里——改 `meta.*.candidates` 或让 Router 按 `meta` 角色的实测分自动挑。
+
+## 5. 委派层：其他 agent（含 ACP）
+
+### 5.1 适配器：`AgentTarget`
+
+```ts
+interface AgentTarget {
+  id: string; kind: 'acp' | 'subagent' | 'cli' | 'http';
+  capabilities: { tools: boolean; workspaceWrite: boolean; contextWindow?: number; modalities: string[] };
+  costModel: { unit: 'token' | 'call' | 'time'; estimate(est: TaskEstimate): number };
+  invoke(brief: DelegationBrief, signal?: AbortSignal): Promise<AgentResult>;
+}
+```
+
+**ACP 适配器**：实现 Agent Client Protocol 客户端（JSON-RPC over stdio：`initialize` → `newSession` → `prompt` 轮次，消费 `session/update` 事件流拿到消息/工具调用/计划更新；支持 `cancel`）。可接任何 ACP agent（opencode、claude-code、codex、gemini 等）。每个会话在独立工作区里跑，权限按 harness 的工具白名单下发。
+
+### 5.2 委派也是任务
+
+- **估计**：`Estimator` 对子任务给出估计（含「委派 vs 自己做」的成本/延迟/可靠性对比）；
+- **分派**：`Router` 把 `AgentTarget` 当候选（有自己的 `AgentScore`：同类子任务成功率、返工率、耗时、信任等级），决定 delegate 还是自己做；
+- **brief 编译**：`DelegationBrief` = 目标 + 上下文 + 约束 + 验收标准（verifiers 一并下发，对方做完我们仍用自己的 verifier 复核）；
+- **结果**：`AgentResult` 回来后走同样的校验与 `ExecutionReport`（复盘里记录委派值不值、哪类子任务适合委派），回写 `AgentScore`。
+- 原则：委派出去的工作**不能只剩对方一句话**——结果要过我们自己的校验；失败可回退到自己执行（升级路径之一）。
+
+## 6. 数据与知识库
+
+| 数据 | 位置 | 谁写 |
+| --- | --- | --- |
+| 公开测评原始值 | `data/public-benchmarks/<source>.yaml` | 导入脚本/人工 |
+| 模型分 | `data/scores/models.json`（可重算） | `Knowledge.recomputeScores` |
+| harness 库 | `harnesses/<id>@<v>.yaml` + `index.json` | 人工/生成器 |
+| harness 分 | `data/scores/harnesses.json` | 复盘聚合 |
+| 委派目标分 | `data/scores/agents.json` | 复盘聚合 |
+| 估计 / 复盘 | `data/estimates.jsonl`、`data/reports.jsonl` | Runtime/Reporter |
+| 执行追踪 | `traces/<date>/<traceId>.jsonl` | Runtime |
+| 校准表 | `data/calibration.json`（按 kind） | `recompute` |
+| 任务集 | `tasksets/<name>/` | 人工 |
+
+所有聚合都从原始 JSONL 可重算，聚合结果只是缓存。
+
+## 7. TS/Node 包结构（在 tech-plan 基础上）
+
+```
+packages/
+  core/        # 类型 + zod schema、Runtime 循环、Trace、Verifier、工具注册表
+  models/      # ModelAdapter、AI SDK 适配、public-benchmarks 导入
+  scoring/     # ModelScore/AgentScore/HarnessScore 聚合、校准表
+  estimator/   # Estimator（meta-routed）
+  harness/     # HarnessSpec schema、Compiler、Library、Generator
+  router/      # Router、DispatchDecision、utility 打分
+  agents/      # AgentTarget + AcpAgentAdapter + subagent
+  reporter/    # Reporter（meta-routed）→ ExecutionReport
+  eval/        # tasksets、矩阵实验、报告
+  store/       # JSONL/SQLite 读写、知识库
+  cli/         # likewater estimate|route|run|report|score|harness|eval|replay
+```
+
+## 8. 关键取舍
+
+1. **harness 是数据**：才能动态生成、diff、版本化、入库、评测；代码只负责编译与执行。
+2. **评分按任务类别**：没有通用最强模型；静态分只作先验，实测分要有样本量与置信区间。
+3. **元路由只做一层**：估计/复盘/选型本身可换模型，但不递归估计，防止成本与复杂度爆炸。
+4. **复盘是核心资产**：没有 `estimate vs actual` 和归因，评分与 harness 就没有进化信号。
+5. **委派 = 一类执行目标**：不另起一套流程，复用估计/校验/复盘，才能知道什么时候该委派。
+6. **先确定性、后智能**：路由 utility、harness 检索、评分合成先用可解释规则 + 表格；小模型打分与 harness 生成是 M2 之后的事。
+
+## 9. 分阶段
+
+| 阶段 | 内容 |
+| --- | --- |
+| P0 | 类型/schema、Trace、FakeModel、HarnessSpec/Compiler/Library（手写 3 个模板）、JSONL store、CLI 骨架 |
+| P1 | 真实模型适配 + Estimator（tight 模板）+ Runtime 执行 + Verifier + Reporter + 评分重算（静态+实测） |
+| P2 | Router（utility 规则）+ 元路由配置 + 评测矩阵 A/B；HarnessGenerator + 冒烟 + 版本入库 |
+| P3 | ACP 适配器 + 委派作为任务 + AgentScore |
+| P4 | 估计校准闭环（注入历史偏差）、harness 自动升降级、在线指标导出 |
