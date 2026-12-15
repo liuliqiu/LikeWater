@@ -178,16 +178,13 @@ interface HarnessSpec {
 
 输入 `TaskEstimate` + `ModelScore`（按 taskClass）+ `HarnessScore` + `AgentScore`（委派目标）+ 预算/风险约束。
 
-打分函数（先规则化、可解释）：
+选型按**字典序**，第一优先是完成率，第二才是成本与时间（细节见 `docs/p1-plan.md` §7）：
 
-```
-utility(model, harness) = P_success · value
-                        − cost_est − λ_latency · latency_est
-                        − risk_penalty(risk, model, harness)
-P_success ≈ blended_score(model, taskClass) · harness_fit(model, taskKind, level) · estimate_adjust()
-```
+1. **硬约束过滤**：`irreversible` 强制 human gate 或强模型 + 紧 harness；超预算剔除。
+2. **质量门槛**：估算 `P_success(model, harness) ≈ blended_score(model, taskClass) · harness_fit(model, taskKind, level) · estimate_adjust()`；保留 `P_success ≥ qualityFloor` 且 `≥ max(P_success) − qualityTolerance` 的候选。无人达标就取 `P_success` 最高者并设升级目标；**绝不为了省钱选明显更可能失败的**。
+3. **成本 + 时间**：只在质量达标的候选里最小化 `composite = cost_est + timeWeight · latency_est`（`timeWeight` 可配）。
 
-约束：`irreversible` 强制 human gate 或强模型 + 紧 harness；预算不足则降档并在 trace 里标注。输出 `DispatchDecision`（同 `RouteDecision`，多 `delegate?` 字段）。升级策略写在 `escalationPolicy` 里，由 runtime 执行，并写 `escalated` 事件。
+`dispatch.decided` 记录每个候选的三个量、是否过门槛、淘汰理由与最终 `reasons[]`。预算不足属于第 1 步过滤并在 trace 标注。输出 `DispatchDecision`（同 `RouteDecision`，多 `delegate?` 字段）。升级策略写在 `escalationPolicy` 里，由 runtime 执行，并写 `escalated` 事件。
 
 ### 4.2 元路由（meta-routing）
 
