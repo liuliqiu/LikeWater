@@ -1,0 +1,453 @@
+#!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
+import {
+  dumpYaml,
+  findRepoRoot,
+  readTrace,
+  repoPaths,
+  summarizeTrace,
+  traceCost,
+} from "@likewater/core";
+import { formatMatrixConsole, loadMatrix, runMatrix } from "@likewater/eval";
+import { HarnessLibrary } from "@likewater/harness";
+import {
+  loadCalibration,
+  loadModelScores,
+  loadTaskFile,
+  Pipeline,
+  recomputeScores,
+} from "@likewater/meta";
+
+interface ParsedArgs {
+  positional: string[];
+  flags: Record<string, string | boolean>;
+}
+
+const VALUE_FLAGS = new Set([
+  "task",
+  "model",
+  "harness",
+  "reporter",
+  "from",
+  "task-class",
+  "kind",
+  "matrix",
+  "out",
+  "trace",
+  "root",
+]);
+
+function parseArgs(argv: string[]): ParsedArgs {
+  const positional: string[] = [];
+  const flags: Record<string, string | boolean> = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === undefined) break;
+    if (arg.startsWith("--")) {
+      const body = arg.slice(2);
+      const eq = body.indexOf("=");
+      if (eq >= 0) {
+        flags[body.slice(0, eq)] = body.slice(eq + 1);
+      } else if (VALUE_FLAGS.has(body)) {
+        const next = argv[i + 1];
+        if (next === undefined) throw new Error(`Missing value for --${body}`);
+        flags[body] = next;
+        i += 1;
+      } else {
+        flags[body] = true;
+      }
+    } else {
+      positional.push(arg);
+    }
+  }
+  return { positional, flags };
+}
+
+function flagString(parsed: ParsedArgs, name: string): string | undefined {
+  const value = parsed.flags[name];
+  return typeof value === "string" ? value : undefined;
+}
+
+function flagBool(parsed: ParsedArgs, name: string): boolean {
+  const value = parsed.flags[name];
+  return value === true || value === "true" || value === "1";
+}
+
+function resolveRoot(parsed: ParsedArgs): string {
+  const rootFlag = flagString(parsed, "root");
+  if (rootFlag) return path.resolve(rootFlag);
+  return findRepoRoot();
+}
+
+function maybeLoadEnv(rootDir: string): void {
+  const envPath = path.join(rootDir, ".env");
+  if (fs.existsSync(envPath) && typeof process.loadEnvFile === "function") {
+    try {
+      process.loadEnvFile(envPath);
+    } catch {
+      // Ignore malformed .env; real env vars still work.
+    }
+  }
+}
+
+function parseModelFlag(modelFlag: string | undefined): { modelId?: string; fake: boolean } {
+  if (!modelFlag) return { fake: false };
+  if (modelFlag.startsWith("fake:")) {
+    return { modelId: modelFlag.slice("fake:".length), fake: true };
+  }
+  if (modelFlag === "fake") {
+    return { modelId: "strong-a", fake: true };
+  }
+  return { modelId: modelFlag, fake: false };
+}
+
+function createPipeline(parsed: ParsedArgs, extraFake = false): Pipeline {
+  const rootDir = resolveRoot(parsed);
+  maybeLoadEnv(rootDir);
+  const env = process.env;
+  const fakeEnv = ["1", "true", "yes"].includes((env.LW_FAKE_MODEL ?? "").trim().toLowerCase());
+  return new Pipeline({ rootDir, env, fake: extraFake || fakeEnv });
+}
+
+function printEstimate(estimate: Awaited<ReturnType<Pipeline["estimateTask"]>>): void {
+  console.log(`difficulty: ${estimate.difficulty}/5`);
+  console.log(`risk: ${estimate.risk}`);
+  console.log(`verifiability: ${estimate.verifiability}`);
+  console.log(`expectedTurns: ${estimate.expectedTurns}`);
+  console.log(`neededCapabilities: ${estimate.neededCapabilities.join(", ") || "-"}`);
+  console.log(`expectedCostUsd: ${estimate.expectedCostUsd}`);
+  console.log(`expectedLatencyMs: ${estimate.expectedLatencyMs}`);
+  console.log(`confidence: ${estimate.confidence}`);
+  console.log(`source: ${estimate.source ?? "model"}`);
+  console.log(`reasons: ${estimate.reasons.join("; ")}`);
+}
+
+async function cmdEstimate(parsed: ParsedArgs): Promise<void> {
+  const taskPath = flagString(parsed, "task");
+  if (!taskPath) throw new Error("estimate requires --task <task.yaml>");
+  const rootDir = resolveRoot(parsed);
+  maybeLoadEnv(rootDir);
+  const pipeline = createPipeline(parsed);
+  const { task, taskDir } = loadTaskFile(path.resolve(taskPath));
+  const estimate = await pipeline.estimateTask(task, taskDir);
+  if (flagBool(parsed, "json")) {
+    console.log(JSON.stringify(estimate, null, 2));
+  } else {
+    console.log(`task: ${task.id} (${task.kind})`);
+    printEstimate(estimate);
+  }
+}
+
+async function cmdRun(parsed: ParsedArgs): Promise<void> {
+  const taskPath = flagString(parsed, "task");
+  if (!taskPath) throw new Error("run requires --task <task.yaml>");
+  const modelFlag = parseModelFlag(flagString(parsed, "model"));
+  const pipeline = createPipeline(parsed, modelFlag.fake);
+  const reporterFlag = flagString(parsed, "reporter");
+  if (reporterFlag && reporterFlag !== "auto" && reporterFlag !== "deterministic") {
+    throw new Error(`Invalid --reporter: ${reporterFlag} (expected auto|deterministic)`);
+  }
+  const result = await pipeline.run({
+    taskPath: path.resolve(taskPath),
+    modelId: modelFlag.modelId,
+    harnessId: flagString(parsed, "harness"),
+    dryRun: flagBool(parsed, "dry-run"),
+    noReport: flagBool(parsed, "no-report"),
+    allowIrreversible: flagBool(parsed, "allow-irreversible"),
+    reporterMode: reporterFlag as "auto" | "deterministic" | undefined,
+    recompute: !flagBool(parsed, "no-score"),
+  });
+  const decisionEvent = result.events.find((e) => e.type === "dispatch.decided");
+  console.log(`traceId: ${result.traceId}`);
+  console.log(`trace: ${result.tracePath}`);
+  console.log(`workspace: ${result.workspaceDir}`);
+  console.log(`outcome: ${result.outcome}`);
+  if (decisionEvent && decisionEvent.type === "dispatch.decided") {
+    console.log(
+      `dispatch: ${decisionEvent.decision.modelId} × ${decisionEvent.decision.harnessId}`,
+    );
+  }
+  console.log(`costUsd: ${result.costUsd}`);
+  console.log(`turns: ${result.turns}`);
+  console.log(`latencyMs: ${result.latencyMs}`);
+  if (flagBool(parsed, "dry-run")) {
+    console.log("dry-run: execution skipped after estimate + dispatch");
+    return;
+  }
+  if (result.report) {
+    console.log(`reporter: ${result.report.reporter ?? "deterministic"}`);
+    console.log(`observedDifficulty: ${result.report.observedDifficulty}/5`);
+    console.log(`calibration: ${JSON.stringify(result.report.calibration)}`);
+    console.log(`attribution: ${result.report.attribution.join(", ") || "-"}`);
+    console.log(`recommendations: ${result.report.recommendations.join("; ")}`);
+  }
+  if (!flagBool(parsed, "no-score") && result.report) {
+    console.log(
+      `scores: ${repoPaths(pipeline.rootDir).modelsScoresPath} (${pipeline.rootDir}/data/calibration.json)`,
+    );
+  }
+  if (result.outcome === "human") {
+    console.log("blocked: irreversible task requires --allow-irreversible");
+  }
+}
+
+function cmdScoreRecompute(parsed: ParsedArgs): void {
+  const rootDir = resolveRoot(parsed);
+  maybeLoadEnv(rootDir);
+  const from = flagString(parsed, "from");
+  const result = recomputeScores(rootDir, {
+    reportsPath: from ? path.resolve(from) : undefined,
+  });
+  console.log(`scores: ${result.scoresPath} (${result.scores.entries.length} entries)`);
+  console.log(
+    `calibration: ${result.calibrationPath} (${Object.keys(result.calibration.kinds).length} kinds)`,
+  );
+}
+
+function cmdScoreShow(parsed: ParsedArgs): void {
+  const rootDir = resolveRoot(parsed);
+  maybeLoadEnv(rootDir);
+  let scores = loadModelScores(rootDir);
+  if (!scores) {
+    recomputeScores(rootDir);
+    scores = loadModelScores(rootDir);
+  }
+  if (!scores) {
+    console.log("No scores available.");
+    return;
+  }
+  const classFilter = flagString(parsed, "task-class");
+  const entries = scores.entries.filter((e) => !classFilter || e.taskClass === classFilter);
+  console.log(
+    "model       taskClass     static  measured                samples  w_meas  blended  source",
+  );
+  for (const e of entries) {
+    const staticText = e.static ? e.static.value.toFixed(3) : "-";
+    const measuredText = e.measured
+      ? `${(e.measured.successRate * 100).toFixed(1)}% (first-pass ${(e.measured.firstPassRate * 100).toFixed(1)}%)`
+      : "-";
+    console.log(
+      [
+        e.modelId.padEnd(11),
+        e.taskClass.padEnd(13),
+        staticText.padStart(6),
+        measuredText.padEnd(23),
+        String(e.measured?.samples ?? 0).padStart(7),
+        e.weightMeasured.toFixed(3).padStart(7),
+        e.blended.toFixed(4).padStart(8),
+        e.source,
+      ].join("  "),
+    );
+  }
+}
+
+function cmdCalibrationShow(parsed: ParsedArgs): void {
+  const rootDir = resolveRoot(parsed);
+  maybeLoadEnv(rootDir);
+  let calibration = loadCalibration(rootDir);
+  if (!calibration && fs.existsSync(repoPaths(rootDir).reportsJsonl)) {
+    recomputeScores(rootDir);
+    calibration = loadCalibration(rootDir);
+  }
+  if (!calibration || Object.keys(calibration.kinds).length === 0) {
+    console.log("No calibration data yet (run some tasks first).");
+    return;
+  }
+  const kindFilter = flagString(parsed, "kind");
+  const kinds = Object.entries(calibration.kinds).filter(
+    ([kind]) => !kindFilter || kind === kindFilter,
+  );
+  console.log("kind          samples  meanDifficultyError  meanCostRatio  meanLatencyRatio");
+  for (const [kind, stats] of kinds) {
+    console.log(
+      [
+        kind.padEnd(13),
+        String(stats.samples).padStart(7),
+        stats.meanDifficultyError.toFixed(3).padStart(20),
+        stats.meanCostRatio.toFixed(3).padStart(14),
+        stats.meanLatencyRatio.toFixed(3).padStart(17),
+      ].join("  "),
+    );
+  }
+}
+
+function cmdHarnessList(parsed: ParsedArgs): void {
+  const rootDir = resolveRoot(parsed);
+  const library = new HarnessLibrary({ dir: path.join(rootDir, "harnesses") });
+  const entries = library.list();
+  console.log("id                 version  level   createdBy  target");
+  for (const entry of entries) {
+    const target = entry.target ? JSON.stringify(entry.target) : "-";
+    console.log(
+      [
+        entry.id.padEnd(18),
+        String(entry.version).padStart(7),
+        entry.level.padEnd(7),
+        entry.createdBy.padEnd(10),
+        target,
+      ].join("  "),
+    );
+  }
+}
+
+function cmdHarnessShow(parsed: ParsedArgs): void {
+  const rootDir = resolveRoot(parsed);
+  const idRef = parsed.positional[2];
+  if (!idRef) throw new Error("harness show requires <id or id@version>");
+  const library = new HarnessLibrary({ dir: path.join(rootDir, "harnesses") });
+  const compiled = library.load(idRef);
+  console.log(dumpYaml(compiled.spec).trimEnd());
+  console.log(`\n# compiled slots: ${compiled.slots.join(", ")}`);
+  console.log(`# allowed tools: ${compiled.allowedTools.join(", ") || "(none)"}`);
+}
+
+async function cmdEvalRun(parsed: ParsedArgs): Promise<void> {
+  const matrixPath = flagString(parsed, "matrix");
+  const outDir = flagString(parsed, "out");
+  if (!matrixPath) throw new Error("eval run requires --matrix <matrix.yaml>");
+  if (!outDir) throw new Error("eval run requires --out <dir>");
+  const rootDir = resolveRoot(parsed);
+  maybeLoadEnv(rootDir);
+  const env = process.env;
+  const fakeEnv = ["1", "true", "yes"].includes((env.LW_FAKE_MODEL ?? "").trim().toLowerCase());
+  const matrix = loadMatrix(path.resolve(matrixPath));
+  console.log(
+    `Running matrix: taskset=${matrix.taskset} models=[${matrix.models.join(", ")}] harnesses=[${matrix.harnesses.join(", ")}] repeats=${matrix.repeats} mode=${fakeEnv ? "fake" : "live"}`,
+  );
+  const result = await runMatrix({
+    rootDir,
+    matrix,
+    outDir: path.resolve(outDir),
+    env,
+    fake: fakeEnv,
+    onRun: (row) => {
+      console.log(
+        `  ${row.taskId} ${row.modelId}×${row.harnessId} r${row.repeat}: ${row.outcome} turns=${row.turns} cost=$${row.costUsd.toFixed(6)}`,
+      );
+    },
+  });
+  console.log("");
+  console.log(formatMatrixConsole(result.report));
+  console.log("");
+  console.log(`report.json: ${result.reportJsonPath}`);
+  console.log(`report.md:   ${result.reportMdPath}`);
+}
+
+function cmdReplay(parsed: ParsedArgs): void {
+  const tracePath = flagString(parsed, "trace");
+  if (!tracePath) throw new Error("replay requires --trace <trace.jsonl>");
+  const events = readTrace(path.resolve(tracePath));
+  console.log(`Trace replay: ${path.resolve(tracePath)} (${events.length} events)`);
+  console.log(summarizeTrace(events));
+  const finished = [...events].reverse().find((e) => e.type === "run.finished");
+  const report = [...events].reverse().find((e) => e.type === "report.produced");
+  console.log("");
+  console.log(`total model cost: $${traceCost(events).toFixed(6)}`);
+  if (finished && finished.type === "run.finished") {
+    console.log(
+      `outcome: ${finished.outcome} latencyMs=${finished.latencyMs} turns=${finished.turns ?? 0}`,
+    );
+  }
+  if (report && report.type === "report.produced") {
+    console.log(`observedDifficulty: ${report.report.observedDifficulty}/5`);
+    console.log(`attribution: ${report.report.attribution.join(", ") || "-"}`);
+  }
+}
+
+function printHelp(): void {
+  console.log(`likewater — LikeWater P1 CLI
+
+Usage:
+  likewater estimate --task <task.yaml> [--json]
+  likewater run      --task <task.yaml> [--model m] [--harness h] [--dry-run]
+                     [--no-report] [--no-score] [--allow-irreversible]
+                     [--reporter auto|deterministic]
+  likewater score recompute [--from data/reports.jsonl]
+  likewater score show [--task-class k]
+  likewater calibration show [--kind k]
+  likewater harness list
+  likewater harness show <id[@version]>
+  likewater eval run --matrix <yaml> --out <dir>
+  likewater replay --trace <jsonl>
+
+Global options:
+  --root <dir>   Override repository root (default: discover pnpm-workspace.yaml or LW_ROOT)
+  --help         Show this help
+
+Offline demo mode:
+  LW_FAKE_MODEL=1 likewater run --task tasksets/core-v0/cf-sum-range/task.yaml
+  likewater run --model fake:strong-a --task tasksets/core-v0/cf-sum-range/task.yaml`);
+}
+
+export async function main(argv = process.argv.slice(2)): Promise<number> {
+  const parsed = parseArgs(argv);
+  if (flagBool(parsed, "help") || parsed.positional.length === 0) {
+    printHelp();
+    return 0;
+  }
+  const [cmd, sub] = parsed.positional;
+  switch (cmd) {
+    case "estimate":
+      await cmdEstimate(parsed);
+      return 0;
+    case "run":
+      await cmdRun(parsed);
+      return 0;
+    case "score":
+      if (sub === "recompute") {
+        cmdScoreRecompute(parsed);
+        return 0;
+      }
+      if (sub === "show") {
+        cmdScoreShow(parsed);
+        return 0;
+      }
+      throw new Error("score requires subcommand recompute|show");
+    case "calibration":
+      if (sub === "show" || sub === undefined) {
+        cmdCalibrationShow(parsed);
+        return 0;
+      }
+      throw new Error("calibration requires subcommand show");
+    case "harness":
+      if (sub === "list") {
+        cmdHarnessList(parsed);
+        return 0;
+      }
+      if (sub === "show") {
+        cmdHarnessShow(parsed);
+        return 0;
+      }
+      throw new Error("harness requires subcommand list|show");
+    case "eval":
+      if (sub === "run") {
+        await cmdEvalRun(parsed);
+        return 0;
+      }
+      throw new Error("eval requires subcommand run");
+    case "replay":
+      cmdReplay(parsed);
+      return 0;
+    default:
+      throw new Error(`Unknown command: ${cmd}`);
+  }
+}
+
+const isDirectRun =
+  process.argv[1] !== undefined &&
+  (process.argv[1].endsWith("likewater") ||
+    process.argv[1].endsWith("cli/dist/index.js") ||
+    process.argv[1].endsWith("cli/src/index.ts"));
+
+if (isDirectRun) {
+  main().then(
+    (code) => {
+      process.exitCode = code;
+    },
+    (error: unknown) => {
+      console.error(`Error: ${(error as Error).message}`);
+      process.exitCode = 1;
+    },
+  );
+}

@@ -1,0 +1,11 @@
+INVOICE
+Vendor: Acme Supplies LLC
+Invoice Number: INV-2048
+Date: 2026-11-03
+Currency: USD
+Subtotal: 120.00
+Tax: 9.60
+Total: 129.60
+Items:
+- 4 x Widget A @ 20.00
+- 2 x Widget B @ 20.00

@@ -1,0 +1,25 @@
+# Tunable Router v0 and meta-routing configuration.
+router:
+  # Lexicographic quality gate (P1 plan §7)
+  qualityFloor: 0.8
+  qualityTolerance: 0.05
+  # Dollars per second of expected latency (1 minute ≈ $0.60)
+  timeWeight: 0.01
+  # Rough per-turn estimates used for cost_est / latency_est
+  contextTokensPerTurn: 2000
+  outputTokensPerTurn: 500
+  toolLatencyMs: 2000
+
+meta:
+  estimator:
+    modelId: cheap-b
+    harnessId: estimate-tight@1
+    budgetUsd: 0.01
+  reporter:
+    modelId: strong-a
+    harnessId: report-medium@1
+    budgetUsd: 0.05
+
+scoring:
+  # w_meas = n / (n + samplePrior); n=10 → 0.5 measured weight
+  samplePrior: 10

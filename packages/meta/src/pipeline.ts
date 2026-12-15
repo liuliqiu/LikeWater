@@ -1,0 +1,282 @@
+import fs from "node:fs";
+import path from "node:path";
+import {
+  loadYamlFile,
+  type ModelAdapter,
+  type ReportContext,
+  type RunResult,
+  type RunTaskOptions,
+  type RuntimeDeps,
+  runTask,
+  type TaskSpec,
+  TaskSpecSchema,
+} from "@likewater/core";
+import { HarnessLibrary } from "@likewater/harness";
+import {
+  createModelAdapter,
+  type FakeStep,
+  findModelConfig,
+  isFakeModelEnv,
+  loadModelsConfig,
+  type ModelConfig,
+} from "@likewater/models";
+import { loadModelBlendedScores } from "./benchmarks.js";
+import { loadScoringConfig, type ScoringConfig } from "./config.js";
+import { Estimator, ruleEstimate } from "./estimator.js";
+import { Reporter } from "./reporter.js";
+import { routeTask } from "./router.js";
+import { loadCalibration, recomputeScores } from "./scoring.js";
+
+export type AdapterStage = "estimate" | "execute" | "report";
+
+export type AdapterFactory = (
+  modelId: string,
+  context: { stage: AdapterStage; task: TaskSpec; taskDir: string; config: ModelConfig },
+) => ModelAdapter;
+
+export interface PipelineOptions {
+  rootDir: string;
+  env?: NodeJS.ProcessEnv;
+  fake?: boolean;
+  adapterFactory?: AdapterFactory;
+  solutionDirName?: string;
+}
+
+export interface PipelineRunOptions extends Omit<RunTaskOptions, "rootDir" | "task" | "taskDir"> {
+  task?: TaskSpec;
+  taskDir?: string;
+  taskPath?: string;
+  recompute?: boolean;
+}
+
+export function loadTaskFile(taskPath: string): {
+  task: TaskSpec;
+  taskDir: string;
+  taskPath: string;
+} {
+  const resolved = path.resolve(taskPath);
+  if (!fs.existsSync(resolved)) throw new Error(`Task file not found: ${resolved}`);
+  const raw = loadYamlFile<unknown>(resolved);
+  const task = TaskSpecSchema.parse(raw);
+  return { task, taskDir: path.dirname(resolved), taskPath: resolved };
+}
+
+function collectSolutionFiles(dir: string, base = dir): Array<{ rel: string; content: string }> {
+  if (!fs.existsSync(dir)) return [];
+  const out: Array<{ rel: string; content: string }> = [];
+  const entries = fs
+    .readdirSync(dir, { withFileTypes: true })
+    .sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...collectSolutionFiles(full, base));
+    } else if (entry.isFile()) {
+      out.push({
+        rel: path.relative(base, full).split(path.sep).join("/"),
+        content: fs.readFileSync(full, "utf8"),
+      });
+    }
+  }
+  return out;
+}
+
+export function fakeEstimateStep(
+  task: TaskSpec,
+  config: ModelConfig,
+  scoring: ScoringConfig,
+): FakeStep {
+  const estimate = ruleEstimate(task, {
+    modelConfig: config,
+    routerConfig: scoring.router,
+  });
+  return { object: estimate, usage: { inputTokens: 180, outputTokens: 120 } };
+}
+
+export function fakeExecutionScript(taskDir: string, solutionDirName = "solution"): FakeStep[] {
+  const files = collectSolutionFiles(path.join(taskDir, solutionDirName));
+  const steps: FakeStep[] = [];
+  steps.push({ toolCalls: [{ name: "list_dir", arguments: { path: "." } }] });
+  if (files.length > 0) {
+    steps.push({
+      toolCalls: files.map((file) => ({
+        name: "write_file",
+        arguments: { path: file.rel, content: file.content },
+      })),
+    });
+    steps.push({ text: "Done. Applied the reference solution files." });
+  } else {
+    steps.push({
+      text: "Done. Fake model has no reference solution script for this task.",
+    });
+  }
+  return steps;
+}
+
+export class Pipeline {
+  readonly rootDir: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly fake: boolean;
+  readonly scoring: ScoringConfig;
+  readonly models: ReturnType<typeof loadModelsConfig>;
+  readonly library: HarnessLibrary;
+  private readonly adapterFactory?: AdapterFactory;
+  private readonly solutionDirName: string;
+
+  constructor(options: PipelineOptions) {
+    this.rootDir = path.resolve(options.rootDir);
+    this.env = options.env ?? process.env;
+    this.fake = options.fake ?? isFakeModelEnv(this.env);
+    this.scoring = loadScoringConfig(this.rootDir);
+    this.models = loadModelsConfig(path.join(this.rootDir, "models", "models.yaml"));
+    this.library = new HarnessLibrary({ dir: path.join(this.rootDir, "harnesses") });
+    this.adapterFactory = options.adapterFactory;
+    this.solutionDirName = options.solutionDirName ?? "solution";
+  }
+
+  modelConfig(modelId: string): ModelConfig {
+    return findModelConfig(this.models, modelId);
+  }
+
+  createAdapter(
+    modelId: string,
+    stage: AdapterStage,
+    task: TaskSpec,
+    taskDir: string,
+  ): ModelAdapter {
+    const config = this.modelConfig(modelId);
+    if (this.adapterFactory) {
+      return this.adapterFactory(modelId, { stage, task, taskDir, config });
+    }
+    let fakeScript: FakeStep[] | undefined;
+    if (this.fake || config.provider === "fake") {
+      if (stage === "estimate") {
+        const step = fakeEstimateStep(task, config, this.scoring);
+        fakeScript = [step, step];
+      } else if (stage === "execute") {
+        fakeScript = fakeExecutionScript(taskDir, this.solutionDirName);
+      } else {
+        // Let the deterministic reporter fallback take over in offline mode.
+        fakeScript = [];
+      }
+    }
+    return createModelAdapter(config, {
+      fake: this.fake,
+      fakeScript,
+      env: this.env,
+    });
+  }
+
+  async estimateTask(
+    task: TaskSpec,
+    taskDir: string,
+  ): Promise<import("@likewater/core").TaskEstimate> {
+    const estimatorCfg = this.scoring.meta.estimator;
+    const config = this.modelConfig(estimatorCfg.modelId);
+    const harness = this.library.load(estimatorCfg.harnessId);
+    const adapter = this.createAdapter(estimatorCfg.modelId, "estimate", task, taskDir);
+    const estimator = new Estimator({
+      adapter,
+      harness,
+      modelConfig: config,
+      routerConfig: this.scoring.router,
+      calibration: loadCalibration(this.rootDir),
+    });
+    return estimator.estimate({ task, taskDir });
+  }
+
+  async run(options: PipelineRunOptions): Promise<RunResult> {
+    let task = options.task;
+    let taskDir = options.taskDir;
+    if (!task || !taskDir) {
+      if (!options.taskPath) throw new Error("run requires taskPath or task + taskDir");
+      const loaded = loadTaskFile(options.taskPath);
+      task = loaded.task;
+      taskDir = loaded.taskDir;
+    }
+    const resolvedTask = task;
+    const resolvedTaskDir = taskDir;
+    const executionAdapters = new Map<string, ModelAdapter>();
+
+    const deps: RuntimeDeps = {
+      estimate: async (ctx) => {
+        const estimatorCfg = this.scoring.meta.estimator;
+        const config = this.modelConfig(estimatorCfg.modelId);
+        const harness = this.library.load(estimatorCfg.harnessId);
+        const adapter = this.createAdapter(estimatorCfg.modelId, "estimate", ctx.task, ctx.taskDir);
+        const estimator = new Estimator({
+          adapter,
+          harness,
+          modelConfig: config,
+          routerConfig: this.scoring.router,
+          calibration: loadCalibration(this.rootDir),
+        });
+        return estimator.estimate(ctx);
+      },
+      route: (ctx) => {
+        const harnesses = this.library.listSpecs();
+        const modelScores = loadModelBlendedScores(this.rootDir);
+        return routeTask(
+          {
+            task: ctx.task,
+            estimate: ctx.estimate,
+            modelScores,
+            models: this.models.models,
+            harnesses,
+            modelOverride: options.modelId,
+            harnessOverride: options.harnessId,
+          },
+          this.scoring.router,
+        );
+      },
+      loadHarness: (idRef) => this.library.load(idRef),
+      getAdapter: (modelId) => {
+        let adapter = executionAdapters.get(modelId);
+        if (!adapter) {
+          adapter = this.createAdapter(modelId, "execute", resolvedTask, resolvedTaskDir);
+          executionAdapters.set(modelId, adapter);
+        }
+        return adapter;
+      },
+      report: async (ctx: ReportContext) => {
+        const reporterCfg = this.scoring.meta.reporter;
+        const harness = this.library.load(reporterCfg.harnessId);
+        const mode = ctx.reporterMode;
+        let adapter: ModelAdapter | undefined;
+        if (mode === "auto") {
+          adapter = this.createAdapter(reporterCfg.modelId, "report", ctx.task, ctx.taskDir);
+        }
+        const reporter = new Reporter({
+          adapter,
+          harness,
+          modelConfig: this.modelConfig(reporterCfg.modelId),
+          reporterMode: mode,
+        });
+        return reporter.report(ctx);
+      },
+    };
+
+    const result = await runTask(
+      {
+        rootDir: this.rootDir,
+        task: resolvedTask,
+        taskDir: resolvedTaskDir,
+        traceId: options.traceId,
+        modelId: options.modelId,
+        harnessId: options.harnessId,
+        dryRun: options.dryRun,
+        noReport: options.noReport,
+        allowIrreversible: options.allowIrreversible,
+        reporterMode: options.reporterMode ?? (this.fake ? "deterministic" : "auto"),
+        signal: options.signal,
+        date: options.date,
+      },
+      deps,
+    );
+
+    if (options.recompute !== false && !options.dryRun && result.report) {
+      recomputeScores(this.rootDir);
+    }
+    return result;
+  }
+}

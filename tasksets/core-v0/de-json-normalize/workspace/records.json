@@ -1,0 +1,28 @@
+{
+  "users": [
+    {
+      "id": 3,
+      "name": "Ada",
+      "active": true,
+      "city": "London"
+    },
+    {
+      "id": 1,
+      "name": "Ben",
+      "active": false,
+      "city": "Paris"
+    },
+    {
+      "id": 2,
+      "name": "Cy",
+      "active": true,
+      "city": "London"
+    },
+    {
+      "id": 4,
+      "name": "Dee",
+      "active": true,
+      "city": "Berlin"
+    }
+  ]
+}

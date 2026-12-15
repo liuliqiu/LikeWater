@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-15T15:44:33.295Z",
+  "harnesses": [
+    {
+      "id": "estimate-tight",
+      "version": 1,
+      "level": "tight",
+      "createdBy": "hand",
+      "file": "estimate-tight@1.yaml",
+      "notes": "Single-turn, no-tools estimation harness with strict JSON output."
+    },
+    {
+      "id": "execute-loose",
+      "version": 1,
+      "level": "loose",
+      "createdBy": "hand",
+      "file": "execute-loose@1.yaml",
+      "notes": "Loose harness for strong models; goal, tools and acceptance only."
+    },
+    {
+      "id": "execute-medium",
+      "version": 1,
+      "level": "medium",
+      "createdBy": "hand",
+      "file": "execute-medium@1.yaml",
+      "notes": "Medium harness with plan/execute/self-check/deliver steps and checkpoints."
+    },
+    {
+      "id": "report-medium",
+      "version": 1,
+      "level": "medium",
+      "createdBy": "hand",
+      "file": "report-medium@1.yaml",
+      "notes": "Medium harness for execution reports; reads a compact trace summary."
+    }
+  ]
+}

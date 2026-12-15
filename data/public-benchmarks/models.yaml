@@ -1,0 +1,52 @@
+# Public benchmark priors for P1. These values are illustrative / hand-entered
+# normalization for demonstration and router tests, not live scraped data.
+# Fields: value (0..1 normalized per task class), source, fetchedAt, raw.
+models:
+  strong-a:
+    code-fix:
+      value: 0.88
+      source: "Illustrative: SWE-bench Verified + AA index (P1 hand-entered)"
+      fetchedAt: "2026-12-15"
+      raw: { sweBenchVerified: 0.72, aaIndex: 86 }
+    data-extract:
+      value: 0.90
+      source: "Illustrative: public structured-extraction benchmarks"
+      fetchedAt: "2026-12-15"
+      raw: { exactMatch: 0.90 }
+    refactor:
+      value: 0.86
+      source: "Illustrative: SWE-bench style refactor tasks"
+      fetchedAt: "2026-12-15"
+      raw: { sweBenchVerified: 0.68 }
+  mid-c:
+    code-fix:
+      value: 0.82
+      source: "Illustrative: SWE-bench Verified + AA index"
+      fetchedAt: "2026-12-15"
+      raw: { sweBenchVerified: 0.61, aaIndex: 78 }
+    data-extract:
+      value: 0.85
+      source: "Illustrative: public structured-extraction benchmarks"
+      fetchedAt: "2026-12-15"
+      raw: { exactMatch: 0.85 }
+    refactor:
+      value: 0.80
+      source: "Illustrative: SWE-bench style refactor tasks"
+      fetchedAt: "2026-12-15"
+      raw: { sweBenchVerified: 0.58 }
+  cheap-b:
+    code-fix:
+      value: 0.74
+      source: "Illustrative: cheap-model coding benchmark"
+      fetchedAt: "2026-12-15"
+      raw: { sweBenchVerified: 0.44, aaIndex: 66 }
+    data-extract:
+      value: 0.87
+      source: "Illustrative: cheap-model structured extraction"
+      fetchedAt: "2026-12-15"
+      raw: { exactMatch: 0.87 }
+    refactor:
+      value: 0.72
+      source: "Illustrative: cheap-model refactor benchmark"
+      fetchedAt: "2026-12-15"
+      raw: { sweBenchVerified: 0.40 }

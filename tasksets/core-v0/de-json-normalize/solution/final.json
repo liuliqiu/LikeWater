@@ -1,0 +1,6 @@
+{
+  "totalUsers": 4,
+  "activeUsers": 3,
+  "uniqueCities": ["Berlin", "London", "Paris"],
+  "activeIds": [2, 3, 4]
+}

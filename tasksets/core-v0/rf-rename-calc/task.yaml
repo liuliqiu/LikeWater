@@ -1,0 +1,21 @@
+id: rf-rename-calc
+kind: refactor
+difficulty: 2
+input: |
+  Rename the function calc in calculator.js to calculateTotal and export it as calculateTotal (no calc export). Preserve the rounding/tax behavior exactly. The visible test already expects the new export name.
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - list_dir
+  - run_command
+budget:
+  maxUsd: 0.5
+  maxTurns: 12
+  maxLatencyMs: 180000
+workspace: workspace
+verifiers:
+  - type: command
+    cmd: |
+      cp ../verifiers/hidden.test.js .hidden.test.js && node --test calculator.test.js .hidden.test.js; code=$?; rm -f .hidden.test.js; exit $code
+    timeoutMs: 60000

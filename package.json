@@ -1,0 +1,28 @@
+{
+  "name": "likewater",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.29.0",
+  "scripts": {
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck && tsc --noEmit -p tsconfig.json",
+    "test": "pnpm -r test",
+    "lint": "biome check .",
+    "format": "biome format --write .",
+    "likewater": "node packages/cli/dist/index.js",
+    "demo": "pnpm build && LW_FAKE_MODEL=1 node packages/cli/dist/index.js run --task tasksets/core-v0/cf-sum-range/task.yaml",
+    "eval:fake": "pnpm build && LW_FAKE_MODEL=1 node packages/cli/dist/index.js eval run --matrix matrix.yaml --out results/fake-v0",
+    "verify": "pnpm build && pnpm -r test && tsc --noEmit -p tsconfig.json && pnpm lint"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.11",
+    "@types/node": "^24.10.1",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "@likewater/cli": "workspace:*"
+  }
+}

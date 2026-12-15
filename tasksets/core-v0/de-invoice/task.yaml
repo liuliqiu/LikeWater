@@ -1,0 +1,33 @@
+id: de-invoice
+kind: data-extract
+difficulty: 1
+input: |
+  Read invoice.txt and extract the invoice fields into workspace/final.json. final.json must be a JSON object with exactly these fields: vendor (string), invoiceNumber (string), date (string, YYYY-MM-DD), currency (string), and total (number). The total is 129.60 USD.
+sideEffect: none
+tools:
+  - read_file
+  - write_file
+  - list_dir
+  - run_command
+budget:
+  maxUsd: 0.5
+  maxTurns: 12
+  maxLatencyMs: 180000
+workspace: workspace
+verifiers:
+  - type: json_schema
+    schema: |
+      {"type": "object", "properties": {"vendor": {"type": "string"}, "invoiceNumber": {"type": "string"}, "date": {"type": "string"}, "currency": {"type": "string"}, "total": {"type": "number"}}, "required": ["vendor", "invoiceNumber", "date", "currency", "total"], "additionalProperties": false}
+  - type: equals
+    field: vendor
+    value: "Acme Supplies LLC"
+  - type: equals
+    field: invoiceNumber
+    value: "INV-2048"
+  - type: equals
+    field: total
+    value: 129.6
+  - type: command
+    cmd: |
+      cp ../verifiers/hidden.test.js .hidden.test.js && node .hidden.test.js; code=$?; rm -f .hidden.test.js; exit $code
+    timeoutMs: 60000

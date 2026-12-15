@@ -1,0 +1,21 @@
+id: cf-sum-range
+kind: code-fix
+difficulty: 2
+input: |
+  sumRange(a, b) in sum.js should return the sum of every integer from a through b inclusive. The current implementation has an off-by-one bug and fails the visible tests. Fix sum.js so both visible and edge-case tests pass. Do not change the function name or export shape.
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - list_dir
+  - run_command
+budget:
+  maxUsd: 0.5
+  maxTurns: 12
+  maxLatencyMs: 180000
+workspace: workspace
+verifiers:
+  - type: command
+    cmd: |
+      cp ../verifiers/hidden.test.js .hidden.test.js && node --test sum.test.js .hidden.test.js; code=$?; rm -f .hidden.test.js; exit $code
+    timeoutMs: 60000

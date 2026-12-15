@@ -2,19 +2,169 @@
 
 > 上善若水，水善利万物而不争。——《道德经》第八章
 
-**LikeWater / 若水** 是一个关于“模型感知型 Agent”的方向性项目：不把大模型当作可替换零件，而是按模型能力与任务情境，匹配不同的约束强度（harness）、路由与协作方式。
+**LikeWater / 若水** 是一个“模型感知型 Agent”项目：不把大模型当作可替换零件，而是按模型能力与任务情境，匹配不同的约束强度（harness）、路由与协作方式。
 
-## 核心理念
+本仓库当前实现 **P1 闭环**（估计 → 分派 → 执行 → 校验 → 复盘 → 评分/校准），P2/P3（harness 动态生成、小模型打分路由、ACP 委派、Web/UI）尚未实现。详细规格见 [`docs/p1-plan.md`](docs/p1-plan.md)，P1 实际运行记录与已知限制见 [`docs/p1-report.md`](docs/p1-report.md)。
 
-- **水随器成形**：前沿强模型少束缚（给目标、工具、验收标准）；中小/弱模型强流程（拆解、模板、检查点、校验）。
-- **决策而非表演**：模型的价值在于支撑决策；默认做决策支持，只有在低风险、可验证、可回滚时才直接拍板。
-- **分层优于单一**：按任务难度路由模型与 harness，必要时委派子 agent；用度量证明优于“永远最强模型”。
+## 快速开始
 
-## 文档
+环境：Node v24、pnpm 12。
 
-- [`docs/vision.md`](docs/vision.md) — 项目愿景与原则
-- [`docs/architecture.md`](docs/architecture.md) — 分层架构：路由、harness 匹配、委派与兜底
+```sh
+pnpm install
+pnpm build
+```
 
-## 状态
+**不需要任何 API key 的 FakeModel 演示：**
 
-方向草案（2026-12-15）。来自实际讨论的整理，待进一步细化为可评测的设计与原型。
+```sh
+LW_FAKE_MODEL=1 pnpm exec likewater run --task tasksets/core-v0/cf-sum-range/task.yaml
+# 或者显式指定 fake 模型：
+pnpm exec likewater run --task tasksets/core-v0/de-invoice/task.yaml --model fake:cheap-b
+```
+
+也可以在 `pnpm build` 后直接运行 `./node_modules/.bin/likewater ...`（`pnpm exec likewater` 会找到同一个 bin）。
+
+端到端演示输出（FakeModel，离线、确定性）：
+
+```text
+traceId: run-20261215154527-391d21
+trace: .../traces/2026-12-15/run-20261215154527-391d21.jsonl
+workspace: .../runs/run-20261215154527-391d21/workspace
+outcome: success
+dispatch: strong-a × execute-medium@1
+costUsd: 0.004184
+turns: 3
+latencyMs: 931
+reporter: deterministic
+observedDifficulty: 3/5
+calibration: {"difficultyError":0,"costRatio":1.6603,"latencyRatio":0.0378}
+attribution: -
+recommendations: Keep the current model/harness pairing; no changes recommended.
+scores: .../data/scores/models.json (.../data/calibration.json)
+```
+
+完整 trace 摘要、评分与 2×2 矩阵结果见 [`docs/p1-report.md`](docs/p1-report.md)。
+
+## 命令
+
+```sh
+likewater estimate --task <task.yaml> [--json]
+likewater run      --task <task.yaml> [--model m] [--harness h] [--dry-run]
+                   [--no-report] [--no-score] [--allow-irreversible]
+                   [--reporter auto|deterministic]
+likewater score recompute [--from data/reports.jsonl]
+likewater score show [--task-class k]
+likewater calibration show [--kind k]
+likewater harness list
+likewater harness show <id[@version]>
+likewater eval run --matrix <yaml> --out <dir>
+likewater replay --trace <jsonl>
+```
+
+通用选项：`--root <dir>` 覆盖仓库根目录（默认向上查找 `pnpm-workspace.yaml` 或读取 `LW_ROOT`）。
+
+FakeModel 模式：`LW_FAKE_MODEL=1` 对整条链路生效；`--model fake:<configured-id>`（如 `fake:strong-a`、`fake:cheap-b`）只对本次运行生效。FakeModel 是**脚本化、无网络、确定性**的适配器；执行阶段读取任务目录下的 `solution/` 作为参考解（仅用于演示/测试，真实模型不会读取 `solution/`）。
+
+常用示例：
+
+```sh
+pnpm exec likewater estimate --task tasksets/core-v0/de-invoice/task.yaml --json
+LW_FAKE_MODEL=1 pnpm exec likewater eval run --matrix matrix.yaml --out results/fake-v0
+pnpm exec likewater score show --task-class code-fix
+pnpm exec likewater calibration show --kind code-fix
+pnpm exec likewater harness show execute-medium@1
+pnpm exec likewater replay --trace traces/2026-12-15/<traceId>.jsonl
+```
+
+## 真实模型配置
+
+真实模型走 `ai` + `@ai-sdk/openai-compatible`（P1 仅实现 OpenAI-compatible 适配器；`models.yaml` 里 `provider: anthropic` 目前会被明确拒绝）。**key 与 base URL 只从环境变量读取，不进仓库**。
+
+1. 复制 `.env.example` 为 `.env`（已 gitignore），填入：
+
+   ```sh
+   LW_BASE_URL=https://your-openai-compatible-endpoint/v1
+   LW_API_KEY=...
+   ```
+
+2. 编辑 `models/models.yaml`：每个模型条目声明 `id`、`provider: openai-compatible`、`baseUrlEnv`/`apiKeyEnv`、`model`（服务商模型名）、`contextWindow`、`costPerMTok{in,out}`、`capabilities{tools,structuredOutput}`、`latencyP95Ms`、`tier`。主人需要提供：一个 base URL、一个 key、强/便宜两个模型名，分别填到 `strong-a` 和 `cheap-b` 的 `model:`（`mid-c` 可选，可删）。价格用于成本估算与 cost_est，请按实际价格改。
+
+3. 不需要 `LW_FAKE_MODEL`，直接运行：
+
+   ```sh
+   pnpm exec likewater estimate --task tasksets/core-v0/cf-sum-range/task.yaml
+   pnpm exec likewater run --task tasksets/core-v0/cf-sum-range/task.yaml
+   pnpm exec likewater eval run --matrix matrix.yaml --out results/live-<date>
+   ```
+
+`likewater run` 默认先调 `cheap-b` + `estimate-tight@1` 做估计，Router v0 分派执行模型与 harness；执行失败按 harness 的 `escalationPolicy` 升级到更强模型一次；复盘默认 `strong-a` + `report-medium@1`，失败自动回退确定性 Reporter；`--reporter deterministic` 可强制确定性复盘。估计/复盘结构化输出失败会重试一次并最终回退，不会打断链路。
+
+### Cassette 录制/回放
+
+```sh
+LW_CASSETTE=record LW_CASSETTE_FILE=tests/fixtures/cassettes/my-run.json \
+  pnpm exec likewater run --task tasksets/core-v0/cf-sum-range/task.yaml
+LW_CASSETTE=replay LW_CASSETTE_FILE=tests/fixtures/cassettes/my-run.json \
+  LW_FAKE_MODEL=1 pnpm exec likewater estimate --task tasksets/core-v0/cf-sum-range/task.yaml
+```
+
+Cassette 按请求内容哈希保存 request/response JSON；回放不需要 key 和网络。仓库里的 `tests/fixtures/cassettes/sample.json` 是通过本地 mock OpenAI-compatible 服务录制的一次 `AiSdkAdapter` 交互样例。
+
+## 架构与包结构
+
+6 个包（pnpm workspace、TypeScript strict ESM、zod、vitest、Biome）：
+
+```text
+packages/
+  core/      # 数据契约 zod、TraceWriter/readTrace、ToolRegistry、Verifier、Runtime 执行循环、确定性报告回退
+  models/    # ModelAdapter、FakeAdapter、AiSdkAdapter(ai + openai-compatible)、Cassette、models.yaml 加载
+  harness/   # HarnessSpec schema 复用、HarnessCompiler(zod+lint)、HarnessLibrary(版本递增/index.json)
+  meta/      # Estimator、Router v0、Reporter(模型+确定性回退)、scoring/calibration、Pipeline 装配
+  eval/      # taskset 加载、矩阵执行器、report.md/json 渲染
+  cli/       # likewater 命令入口
+harnesses/            # 4 个手写模板 estimate-tight@1 / execute-loose@1 / execute-medium@1 / report-medium@1 + index.json
+models/models.yaml    # 模型静态配置（仅 env 变量名，无 key）
+scoring/scoring.yaml  # Router 阈值 qualityFloor/qualityTolerance/timeWeight 与 meta 路由模型
+tasksets/core-v0/     # 12 个任务：code-fix 5 / data-extract 4 / refactor 3
+data/public-benchmarks/models.yaml  # 静态先验分（P1 手填示例值）
+data/ traces/ runs/ results/         # 运行产物（gitignore；保留 data/public-benchmarks）
+tests/fixtures/cassettes/sample.json
+```
+
+关键落点：
+
+- 契约：`packages/core/src/schema.ts`，trace 读写：`packages/core/src/trace.ts`
+- 工具与路径越界拒绝：`packages/core/src/tools.ts`；三种 verifier：`packages/core/src/verifier.ts`
+- Runtime（预算、升级、不可逆 human、trace/落盘）：`packages/core/src/runtime.ts`
+- 模型适配：`packages/models/src/{ai-sdk.ts,fake.ts,cassette.ts,config.ts,factory.ts}`
+- Harness 编译/库：`packages/harness/src/{compiler.ts,library.ts}`；模板在 `harnesses/`
+- Estimator/Router/Reporter：`packages/meta/src/{estimator.ts,router.ts,reporter.ts}`
+- 评分与校准：`packages/meta/src/scoring.ts`；静态分：`packages/meta/src/benchmarks.ts`
+- 矩阵评测：`packages/eval/src/{taskset.ts,runner.ts}`
+- CLI：`packages/cli/src/index.ts`
+
+### 数据与产物
+
+- trace：`traces/<YYYY-MM-DD>/<traceId>.jsonl`（13 种事件 JSONL）
+- 运行工作区：`runs/<traceId>/workspace/`；隐藏测试仅在 verifier 执行时临时拷入 `runs/<traceId>/verifiers/`，命令结束即清理
+- 复盘/估计对照：`data/reports.jsonl`、`data/estimates.jsonl`
+- 评分/校准缓存：`data/scores/models.json`、`data/calibration.json`（均可从 reports.jsonl 重算）
+- 评测报告：`results/<name>/report.md`、`report.json`
+
+## 测试与检查
+
+代码风格/静态检查使用 **Biome**（`biome.json`；`pnpm lint` = `biome check .`）。
+
+```sh
+pnpm build
+pnpm -r test                     # 全部单测 + FakeModel 集成 + cassette 回放 + e2e
+pnpm exec tsc --noEmit -p tsconfig.json
+pnpm lint
+```
+
+当前共 72 个 vitest 测试（core 19、harness 12、models 12、meta 21、eval 4、cli 4），覆盖 schema/trace、compiler lint、library 版本不覆盖、router 字典序与硬约束、scoring/calibration、三种 verifier、工具路径越界/超时/截断、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter 本地 mock 服务与 cassette 回放、taskset 12 题参考解、eval 矩阵小集、CLI e2e。
+
+## 已知限制
+
+见 [`docs/p1-report.md`](docs/p1-report.md) 的“已知限制”一节；要点：P1 未真调付费 API（真实模型路径用类型检查 + 本地 mock OpenAI-compatible 服务 + cassette 回放覆盖）；`run_command` 只在工作区 cwd 运行并清理环境变量，不是 OS 级沙箱；未做 P2/P3；FakeModel 矩阵数据不是真实模型效果。

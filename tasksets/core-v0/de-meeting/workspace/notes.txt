@@ -1,0 +1,10 @@
+Meeting notes - Project Atlas
+Owner: Priya
+Deadline: 2026-12-20
+
+Action items:
+1. Finalize API contract (Priya)
+2. Write migration script (Marco)
+3. Draft launch email (Mei)
+
+Decision: Launch on 2027-01-15.

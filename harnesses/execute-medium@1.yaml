@@ -1,0 +1,42 @@
+id: execute-medium
+version: 1
+level: medium
+systemTemplate: |
+  You are a careful execution agent working under a medium harness.
+  Goal:
+  {{input}}
+  Workspace (all relative paths resolve inside it): {{workspace}}
+  Available tools:
+  {{tools}}
+  Acceptance criteria:
+  {{acceptance}}
+  Follow this process:
+  1. Plan: state three short steps before acting.
+  2. Execute: make focused tool calls to complete the task.
+  3. Self-check: every 4 turns, re-read your changes and run the visible tests/commands.
+  4. Deliver: finish with a concise summary once the acceptance criteria are met.
+steps:
+  - id: plan
+    instruction: Write a short 3-step plan before making changes.
+  - id: execute
+    instruction: Execute the plan with focused tool calls.
+  - id: self-check
+    instruction: Every 4 turns, verify your work against the acceptance criteria.
+  - id: deliver
+    instruction: Finish with a concise summary of the delivered result.
+checkpoints:
+  - afterStep: self-check
+    kind: self-check
+  - afterStep: deliver
+    kind: run-verifier
+tools:
+  allow:
+    - read_file
+    - write_file
+    - list_dir
+    - run_command
+maxTurns: 8
+escalationPolicy:
+  onVerificationFail: stronger-model
+createdBy: hand
+notes: Medium harness with plan/execute/self-check/deliver steps and checkpoints.

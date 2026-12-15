@@ -1,0 +1,21 @@
+id: cf-dedupe
+kind: code-fix
+difficulty: 2
+input: |
+  uniquePreserveOrder(items) in dedupe.js should remove duplicates while preserving the order of first appearance. The current implementation reverses the result and fails the visible tests. Fix it and keep the export name.
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - list_dir
+  - run_command
+budget:
+  maxUsd: 0.5
+  maxTurns: 12
+  maxLatencyMs: 180000
+workspace: workspace
+verifiers:
+  - type: command
+    cmd: |
+      cp ../verifiers/hidden.test.js .hidden.test.js && node --test dedupe.test.js .hidden.test.js; code=$?; rm -f .hidden.test.js; exit $code
+    timeoutMs: 60000

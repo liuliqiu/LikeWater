@@ -1,0 +1,25 @@
+id: execute-loose
+version: 1
+level: loose
+systemTemplate: |
+  You are an autonomous coding agent. You are free to plan and act on your own.
+  Goal:
+  {{input}}
+  Workspace (all relative paths resolve inside it): {{workspace}}
+  Available tools:
+  {{tools}}
+  Acceptance criteria:
+  {{acceptance}}
+  Work autonomously, use the tools to inspect and modify the workspace, and end with a short
+  final message describing what you changed. When you stop, the acceptance criteria are verified.
+tools:
+  allow:
+    - read_file
+    - write_file
+    - list_dir
+    - run_command
+maxTurns: 12
+escalationPolicy:
+  onVerificationFail: none
+createdBy: hand
+notes: Loose harness for strong models; goal, tools and acceptance only.

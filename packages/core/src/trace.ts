@@ -1,0 +1,124 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { type TraceEvent, type TraceEventInput, TraceEventSchema } from "./schema.js";
+import { ensureDir, nowIso, sum, truncate } from "./util.js";
+
+export interface TraceWriterOptions {
+  traceId: string;
+  /** Explicit trace file path. Takes precedence over rootDir. */
+  filePath?: string;
+  rootDir?: string;
+  /** UTC date directory, defaults to today (YYYY-MM-DD). */
+  date?: string;
+}
+
+export class TraceWriter {
+  readonly traceId: string;
+  readonly filePath: string;
+  readonly events: TraceEvent[] = [];
+  private seq = 0;
+
+  constructor(options: TraceWriterOptions) {
+    this.traceId = options.traceId;
+    if (options.filePath) {
+      this.filePath = path.resolve(options.filePath);
+    } else {
+      const rootDir = path.resolve(options.rootDir ?? process.cwd());
+      const date = options.date ?? nowIso().slice(0, 10);
+      this.filePath = path.join(rootDir, "traces", date, `${options.traceId}.jsonl`);
+    }
+    ensureDir(path.dirname(this.filePath));
+    fs.writeFileSync(this.filePath, "", "utf8");
+  }
+
+  emit(input: TraceEventInput): TraceEvent {
+    const candidate = {
+      ...input,
+      traceId: this.traceId,
+      seq: this.seq,
+      at: nowIso(),
+    };
+    const parsed = TraceEventSchema.parse(candidate) as TraceEvent;
+    this.seq += 1;
+    this.events.push(parsed);
+    fs.appendFileSync(this.filePath, `${JSON.stringify(parsed)}\n`, "utf8");
+    return parsed;
+  }
+
+  /** Update an already-written event in memory (used to enrich before flush; rare). */
+  get lastSeq(): number {
+    return this.seq;
+  }
+}
+
+export function generateTraceId(prefix = "run"): string {
+  const stamp = new Date()
+    .toISOString()
+    .replace(/[-:.TZ]/g, "")
+    .slice(0, 14);
+  const rand = crypto.randomBytes(3).toString("hex");
+  return `${prefix}-${stamp}-${rand}`;
+}
+
+export function readTrace(filePath: string): TraceEvent[] {
+  const text = fs.readFileSync(filePath, "utf8");
+  const events: TraceEvent[] = [];
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]?.trim();
+    if (!line) continue;
+    try {
+      events.push(TraceEventSchema.parse(JSON.parse(line)));
+    } catch (error) {
+      throw new Error(`Invalid trace event at ${filePath}:${i + 1}: ${(error as Error).message}`);
+    }
+  }
+  return events;
+}
+
+export function traceCost(events: TraceEvent[]): number {
+  return sum(
+    events
+      .filter((e): e is Extract<TraceEvent, { type: "model.called" }> => e.type === "model.called")
+      .map((e) => e.costUsd),
+  );
+}
+
+export function summarizeTrace(events: TraceEvent[]): string {
+  return events
+    .map((event) => {
+      const base = `#${event.seq} ${event.type}`;
+      switch (event.type) {
+        case "run.started":
+          return `${base} task=${event.taskId} sideEffect=${event.sideEffect ?? ""}`;
+        case "estimate.produced":
+          return `${base} difficulty=${event.estimate.difficulty} risk=${event.estimate.risk} source=${event.estimate.source ?? ""}`;
+        case "dispatch.decided":
+          return `${base} ${event.decision.modelId}×${event.decision.harnessId} utility=${event.decision.utility}`;
+        case "harness.loaded":
+          return `${base} ${event.harnessId}@${event.version} (${event.level})`;
+        case "turn.started":
+          return `${base} turn=${event.turn} model=${event.modelId ?? ""}`;
+        case "model.called":
+          return `${base} model=${event.modelId} in=${event.tokens.input} out=${event.tokens.output} cost=${event.costUsd} latency=${event.latencyMs}ms finish=${event.finishReason}`;
+        case "tool.called":
+          return `${base} ${event.name}(${truncate(event.args, 120)}) ok=${event.ok} ${event.latencyMs}ms${event.error ? ` err=${event.error}` : ""}`;
+        case "tool.rejected":
+          return `${base} ${event.name} rejected: ${event.reason}`;
+        case "verification.result":
+          return `${base} pass=${event.pass} checks=${event.checks.map((c) => `${c.type}:${c.pass ? "ok" : "fail"}`).join(",")}`;
+        case "escalated":
+          return `${base} ${event.fromModelId}→${event.toModelId}: ${event.reason}`;
+        case "budget.exceeded":
+          return `${base} ${event.kind} actual=${event.actual} limit=${event.limit}`;
+        case "report.produced":
+          return `${base} outcome=${event.report.outcome} observedDifficulty=${event.report.observedDifficulty}`;
+        case "run.finished":
+          return `${base} outcome=${event.outcome} cost=${event.costUsd} latency=${event.latencyMs}ms`;
+        default:
+          return base;
+      }
+    })
+    .join("\n");
+}

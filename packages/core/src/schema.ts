@@ -1,0 +1,339 @@
+import { z } from "zod";
+
+/** A JSON value, used for verifier expected values and tool arguments. */
+export type JsonValue =
+  string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
+
+export const JsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
+  z.union([
+    z.string(),
+    z.number(),
+    z.boolean(),
+    z.null(),
+    z.array(JsonValueSchema),
+    z.record(z.string(), JsonValueSchema),
+  ]),
+);
+
+export const SideEffectSchema = z.enum(["none", "reversible", "irreversible"]);
+export type SideEffect = z.infer<typeof SideEffectSchema>;
+
+export const BudgetSchema = z.object({
+  maxUsd: z.number().nonnegative().optional(),
+  maxTurns: z.number().int().positive().optional(),
+  maxLatencyMs: z.number().int().positive().optional(),
+});
+export type Budget = z.infer<typeof BudgetSchema>;
+
+export const CommandVerifierSchema = z.object({
+  type: z.literal("command"),
+  cmd: z.string().min(1),
+  timeoutMs: z.number().int().positive().optional(),
+});
+
+export const JsonSchemaVerifierSchema = z.object({
+  type: z.literal("json_schema"),
+  /** Inline JSON Schema object serialized as a string, or a path to a schema file. */
+  schema: z.string().min(1),
+});
+
+export const EqualsVerifierSchema = z.object({
+  type: z.literal("equals"),
+  /** Dot-separated path into final.json, e.g. "customer.name" or "items.0.id". */
+  field: z.string().min(1),
+  value: JsonValueSchema,
+});
+
+export const VerifierSpecSchema = z.discriminatedUnion("type", [
+  CommandVerifierSchema,
+  JsonSchemaVerifierSchema,
+  EqualsVerifierSchema,
+]);
+export type VerifierSpec = z.infer<typeof VerifierSpecSchema>;
+
+export const TaskSpecSchema = z.object({
+  id: z.string().min(1),
+  kind: z.string().min(1),
+  input: z.string().min(1),
+  sideEffect: SideEffectSchema,
+  tools: z.array(z.string().min(1)).optional(),
+  budget: BudgetSchema.optional(),
+  /** Workspace fixture path relative to the task directory (default: "workspace"). */
+  workspace: z.string().optional(),
+  verifiers: z.array(VerifierSpecSchema).default([]),
+  /** Ground-truth difficulty annotation used by calibration/eval, not shown to the model. */
+  difficulty: z.number().int().min(1).max(5).optional(),
+  /** Optional risk override for the estimator fallback. */
+  risk: z.enum(["low", "medium", "high"]).optional(),
+});
+export type TaskSpec = z.infer<typeof TaskSpecSchema>;
+
+export const DifficultySchema = z.union([
+  z.literal(1),
+  z.literal(2),
+  z.literal(3),
+  z.literal(4),
+  z.literal(5),
+]);
+
+export const RiskSchema = z.enum(["low", "medium", "high"]);
+export const VerifiabilitySchema = z.enum(["objective", "weak", "none"]);
+
+export const TaskEstimateSchema = z.object({
+  difficulty: DifficultySchema,
+  risk: RiskSchema,
+  verifiability: VerifiabilitySchema,
+  expectedTurns: z.number().positive(),
+  neededCapabilities: z.array(z.string()),
+  expectedCostUsd: z.number().nonnegative(),
+  expectedLatencyMs: z.number().nonnegative(),
+  confidence: z.number().min(0).max(1),
+  reasons: z.array(z.string()),
+  source: z.enum(["model", "fallback", "rules"]).optional(),
+});
+export type TaskEstimate = z.infer<typeof TaskEstimateSchema>;
+
+export const CandidateEvaluationSchema = z.object({
+  modelId: z.string(),
+  harnessId: z.string(),
+  pSuccess: z.number(),
+  costEst: z.number(),
+  latencyEst: z.number(),
+  composite: z.number(),
+  passedQualityGate: z.boolean(),
+  eliminatedReason: z.string().optional(),
+});
+export type CandidateEvaluation = z.infer<typeof CandidateEvaluationSchema>;
+
+export const DispatchDecisionSchema = z.object({
+  modelId: z.string(),
+  harnessId: z.string(),
+  delegate: z.literal(false),
+  utility: z.number(),
+  reasons: z.array(z.string()),
+  fallback: z
+    .object({
+      modelId: z.string().optional(),
+      harnessId: z.string().optional(),
+      reason: z.string(),
+    })
+    .optional(),
+  candidates: z.array(CandidateEvaluationSchema).optional(),
+});
+export type DispatchDecision = z.infer<typeof DispatchDecisionSchema>;
+
+export const HarnessStepSchema = z.object({
+  id: z.string().min(1),
+  instruction: z.string().min(1),
+  outputSchema: z.string().optional(),
+});
+
+export const CheckpointSchema = z.object({
+  afterStep: z.string().min(1).optional(),
+  kind: z.enum(["self-check", "run-verifier"]),
+});
+
+export const EscalationPolicySchema = z.object({
+  onVerificationFail: z.enum(["stronger-model", "none"]).optional(),
+});
+
+export const HarnessSpecSchema = z.object({
+  id: z.string().min(1),
+  version: z.number().int().positive(),
+  level: z.enum(["loose", "medium", "tight"]),
+  target: z
+    .object({
+      models: z.array(z.string()).optional(),
+      taskKinds: z.array(z.string()).optional(),
+    })
+    .optional(),
+  systemTemplate: z.string().min(1),
+  steps: z.array(HarnessStepSchema).optional(),
+  checkpoints: z.array(CheckpointSchema).optional(),
+  tools: z.object({ allow: z.array(z.string()) }),
+  outputSchema: z.string().optional(),
+  maxTurns: z.number().int().positive(),
+  escalationPolicy: EscalationPolicySchema.optional(),
+  createdBy: z.enum(["hand", "generated"]),
+  notes: z.string().optional(),
+});
+export type HarnessSpec = z.infer<typeof HarnessSpecSchema>;
+
+export const OutcomeSchema = z.enum(["success", "failed", "escalated-success", "human", "aborted"]);
+export type Outcome = z.infer<typeof OutcomeSchema>;
+
+export const ActualMetricsSchema = z.object({
+  turns: z.number().int().nonnegative(),
+  toolCalls: z.number().int().nonnegative(),
+  toolFailures: z.number().int().nonnegative(),
+  verificationsPassed: z.number().int().nonnegative(),
+  verificationsFailed: z.number().int().nonnegative(),
+  escalations: z.number().int().nonnegative(),
+  costUsd: z.number().nonnegative(),
+  latencyMs: z.number().nonnegative(),
+});
+export type ActualMetrics = z.infer<typeof ActualMetricsSchema>;
+
+export const ReportCalibrationSchema = z.object({
+  difficultyError: z.number(),
+  costRatio: z.number().nonnegative(),
+  latencyRatio: z.number().nonnegative(),
+});
+
+export const ExecutionReportSchema = z.object({
+  traceId: z.string(),
+  taskId: z.string(),
+  modelId: z.string(),
+  harnessId: z.string(),
+  outcome: OutcomeSchema,
+  estimate: TaskEstimateSchema,
+  actual: ActualMetricsSchema,
+  observedDifficulty: z.number().min(1).max(5),
+  calibration: ReportCalibrationSchema,
+  attribution: z.array(z.string()),
+  recommendations: z.array(z.string()),
+  taskClass: z.string().optional(),
+  reporter: z.enum(["model", "deterministic"]).optional(),
+});
+export type ExecutionReport = z.infer<typeof ExecutionReportSchema>;
+
+const traceBase = {
+  traceId: z.string(),
+  seq: z.number().int().nonnegative(),
+  at: z.string(),
+};
+
+export const TraceEventSchema = z.discriminatedUnion("type", [
+  z.object({
+    ...traceBase,
+    type: z.literal("run.started"),
+    taskId: z.string(),
+    taskKind: z.string().optional(),
+    sideEffect: SideEffectSchema.optional(),
+    modelOverride: z.string().optional(),
+    harnessOverride: z.string().optional(),
+  }),
+  z.object({
+    ...traceBase,
+    type: z.literal("estimate.produced"),
+    estimate: TaskEstimateSchema,
+  }),
+  z.object({
+    ...traceBase,
+    type: z.literal("dispatch.decided"),
+    decision: DispatchDecisionSchema,
+  }),
+  z.object({
+    ...traceBase,
+    type: z.literal("harness.loaded"),
+    harnessId: z.string(),
+    version: z.number().int(),
+    level: z.enum(["loose", "medium", "tight"]),
+  }),
+  z.object({
+    ...traceBase,
+    type: z.literal("turn.started"),
+    turn: z.number().int().positive(),
+    modelId: z.string().optional(),
+  }),
+  z.object({
+    ...traceBase,
+    type: z.literal("model.called"),
+    modelId: z.string(),
+    tokens: z.object({
+      input: z.number().nonnegative(),
+      output: z.number().nonnegative(),
+      total: z.number().nonnegative().optional(),
+    }),
+    costUsd: z.number().nonnegative(),
+    latencyMs: z.number().nonnegative(),
+    finishReason: z.string(),
+    stage: z.string().optional(),
+  }),
+  z.object({
+    ...traceBase,
+    type: z.literal("tool.called"),
+    name: z.string(),
+    args: z.string(),
+    ok: z.boolean(),
+    latencyMs: z.number().nonnegative(),
+    error: z.string().optional(),
+  }),
+  z.object({
+    ...traceBase,
+    type: z.literal("tool.rejected"),
+    name: z.string(),
+    args: z.string().optional(),
+    reason: z.string(),
+  }),
+  z.object({
+    ...traceBase,
+    type: z.literal("verification.result"),
+    pass: z.boolean(),
+    checks: z.array(
+      z.object({
+        type: z.string(),
+        pass: z.boolean(),
+        detail: z.string().optional(),
+      }),
+    ),
+  }),
+  z.object({
+    ...traceBase,
+    type: z.literal("escalated"),
+    fromModelId: z.string(),
+    toModelId: z.string(),
+    reason: z.string(),
+  }),
+  z.object({
+    ...traceBase,
+    type: z.literal("budget.exceeded"),
+    kind: z.enum(["cost", "turns", "latency"]),
+    limit: z.number(),
+    actual: z.number(),
+  }),
+  z.object({
+    ...traceBase,
+    type: z.literal("report.produced"),
+    report: ExecutionReportSchema,
+  }),
+  z.object({
+    ...traceBase,
+    type: z.literal("run.finished"),
+    outcome: OutcomeSchema,
+    costUsd: z.number().nonnegative(),
+    latencyMs: z.number().nonnegative(),
+    turns: z.number().int().nonnegative().optional(),
+  }),
+]);
+export type TraceEvent = z.infer<typeof TraceEventSchema>;
+export type TraceEventType = TraceEvent["type"];
+
+export type TraceEventInput = {
+  [K in TraceEventType]: Omit<Extract<TraceEvent, { type: K }>, "traceId" | "seq" | "at">;
+}[TraceEventType];
+
+export const TRACE_EVENT_TYPES: TraceEventType[] = [
+  "run.started",
+  "estimate.produced",
+  "dispatch.decided",
+  "harness.loaded",
+  "turn.started",
+  "model.called",
+  "tool.called",
+  "tool.rejected",
+  "verification.result",
+  "escalated",
+  "budget.exceeded",
+  "report.produced",
+  "run.finished",
+];
+
+export const ModelCapabilitiesSchema = z.object({
+  tools: z.boolean(),
+  structuredOutput: z.boolean(),
+  streaming: z.boolean().optional(),
+  contextWindow: z.number().int().positive(),
+  maxOutputTokens: z.number().int().positive().optional(),
+  modalities: z.array(z.string()).optional(),
+});

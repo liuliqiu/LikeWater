@@ -1,0 +1,21 @@
+id: rf-extract-helper
+kind: refactor
+difficulty: 2
+input: |
+  Extract the row formatting in formatReport(rows) into a new exported helper formatRow(row) returning the formatted single line, and make formatReport(rows) map rows through formatRow and join with newlines. Preserve the exact output format. The visible test expects the new formatRow export.
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - list_dir
+  - run_command
+budget:
+  maxUsd: 0.5
+  maxTurns: 12
+  maxLatencyMs: 180000
+workspace: workspace
+verifiers:
+  - type: command
+    cmd: |
+      cp ../verifiers/hidden.test.js .hidden.test.js && node --test report.test.js .hidden.test.js; code=$?; rm -f .hidden.test.js; exit $code
+    timeoutMs: 60000

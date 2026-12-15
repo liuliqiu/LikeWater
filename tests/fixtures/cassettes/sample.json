@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "adapterId": "strong-a",
+  "createdAt": "2026-12-15T15:41:11.736Z",
+  "entries": [
+    {
+      "key": "deceeb54aff709ff3932c04b3131b2b03707ba6300a0525642691860b5549d3a",
+      "request": {
+        "system": "You are a LikeWater test model. Reply concisely.",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Say hello from cassette."
+          }
+        ],
+        "temperature": 0
+      },
+      "response": {
+        "text": "hello from cassette",
+        "toolCalls": [],
+        "usage": {
+          "inputTokens": 21,
+          "outputTokens": 4,
+          "totalTokens": 25,
+          "costUsd": 0.00006625
+        },
+        "latencyMs": 156,
+        "finishReason": "stop"
+      }
+    }
+  ]
+}

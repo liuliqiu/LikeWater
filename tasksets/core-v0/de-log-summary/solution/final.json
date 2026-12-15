@@ -1,0 +1,7 @@
+{
+  "errorCount": 2,
+  "warnCount": 2,
+  "infoCount": 3,
+  "topLevel": "INFO",
+  "uniqueErrorMessages": ["failed to connect db host=db1"]
+}
