@@ -151,19 +151,29 @@ P1 手写 4 个模板（全部 `createdBy: hand`）：
 - Reporter 失败 → 用规则计算 `ExecutionReport`：`observedDifficulty` 由规则合成（成功=估计难度、失败/升级 +1、轮数>预计 1.5 倍 +1），`attribution` 按失败阶段标记（`verification-failed` / `tool-failures>0` / `turns-exhausted` / `budget-exceeded`）。
 - 估计算法本身用规则先跑（按 kind 的平均值冷启动），模型估计是增强。
 
-## 7. Router v0（规则、可解释）
+## 7. Router v0（规则、可解释）：先保完成率，再选便宜、快的
 
-对每个候选 `(model, harness)`：
+选型是**字典序三段式**，不拿成功率换便宜：
+
+对每个候选 `(model, harness)` 先算三个量：
 
 ```
-utility = P_success × 1.0 − cost_est × 100 − latency_est(s) × 0.002
-P_success = model.blendedScore(taskClass) × harnessLevelFit(harness.level, estimate.difficulty)
-harnessLevelFit: loose↔难度≤2 且模型强；medium↔难度 3；tight↔难度≥4 或 verifiability=weak
+P_success   = model.blendedScore(taskClass) × harnessLevelFit(harness.level, estimate.difficulty)
+              harnessLevelFit: loose↔难度≤2 且模型强；medium↔难度 3；tight↔难度≥4 或 verifiability=weak
+cost_est    = 模型价格 × 预计轮数 × 预计上下文 + harness 额外开销(固定 0 in v0)
+latency_est = 模型 p95 延迟 × 预计轮数 + 工具/verifier 预计耗时
 ```
 
-- 约束：`irreversible` 只能选强模型 + medium/tight；超预算的候选剔除；无候选 → 取 blendedScore 最高。
-- 升级目标：`fallback = 若存在另一更强模型则选之`。
-- 选出的 `utility / reasons[]` 全部写进 `dispatch.decided`。
+1. **硬约束过滤**：`irreversible` 只能强模型 + medium/tight；超预算的剔除；不支持所需工具/结构化输出的剔除。
+2. **质量门槛（第一优先）**：
+   - 保留 `P_success ≥ qualityFloor`（默认 0.8）的候选；
+   - 若达标的超过一个，再只保留 `P_success ≥ max(P_success) − qualityTolerance`（默认 0.05）的候选——不为省钱去选明显更可能失败的；
+   - 没有人达标 → 取 `P_success` 最高的那个，并把升级目标设为更强模型（`fallback`）。
+3. **成本 + 时间（只在质量达标的候选里比）**：取 `composite = cost_est + timeWeight × latency_est` 最小者；`timeWeight` 默认 0.01 美元/秒（1 分钟 ≈ $0.6，可配）；composite 并列时取 `P_success` 高者。
+
+- 三个阈值放 `scoring/scoring.yaml`（`qualityFloor` / `qualityTolerance` / `timeWeight`），可调。
+- `dispatch.decided` 里记录每个候选的 `P_success / cost_est / latency_est / composite`、是否过门槛、被淘汰的理由，以及最终 `reasons[]`。
+- 升级目标：`fallback` = 若存在另一更强模型则选之。
 
 ## 8. 评分与校准（meta/scoring）
 
