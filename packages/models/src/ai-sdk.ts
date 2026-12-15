@@ -75,6 +75,50 @@ function toAiMessages(messages: ModelMessage[]): AiModelMessage[] {
   return out;
 }
 
+export interface AiUsageLike {
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  totalTokens?: number | null;
+  /** Older AI SDK / raw OpenAI usage naming. */
+  promptTokens?: number | null;
+  completionTokens?: number | null;
+  total_tokens?: number | null;
+  raw?: Record<string, unknown>;
+}
+
+function tokenNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/**
+ * Extract token counts from an AI SDK usage object. Supports the current
+ * inputTokens/outputTokens fields as well as promptTokens/completionTokens
+ * (and raw prompt_tokens/completion_tokens) for cross-version compatibility.
+ */
+export function extractAiUsage(usage: AiUsageLike | undefined | null): {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+} {
+  const raw = usage?.raw;
+  const inputTokens =
+    tokenNumber(usage?.inputTokens) ??
+    tokenNumber(usage?.promptTokens) ??
+    tokenNumber(raw?.prompt_tokens) ??
+    0;
+  const outputTokens =
+    tokenNumber(usage?.outputTokens) ??
+    tokenNumber(usage?.completionTokens) ??
+    tokenNumber(raw?.completion_tokens) ??
+    0;
+  const totalTokens =
+    tokenNumber(usage?.totalTokens) ??
+    tokenNumber(usage?.total_tokens) ??
+    tokenNumber(raw?.total_tokens) ??
+    inputTokens + outputTokens;
+  return { inputTokens, outputTokens, totalTokens };
+}
+
 function buildTools(req: ModelRequest) {
   if (!req.tools || req.tools.length === 0) return undefined;
   const tools: Record<string, ReturnType<typeof tool>> = {};
@@ -142,7 +186,7 @@ export class AiSdkAdapter implements ModelAdapter {
     result: {
       text: string;
       toolCalls?: Array<{ toolCallId?: string; toolName?: string; input?: unknown }>;
-      usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number };
+      usage?: AiUsageLike;
       finishReason?: string;
     },
     latencyMs: number,
@@ -152,15 +196,14 @@ export class AiSdkAdapter implements ModelAdapter {
       name: call.toolName ?? "unknown",
       arguments: call.input ?? {},
     }));
-    const inputTokens = result.usage?.inputTokens ?? 0;
-    const outputTokens = result.usage?.outputTokens ?? 0;
+    const { inputTokens, outputTokens, totalTokens } = extractAiUsage(result.usage);
     return {
       text: result.text ?? "",
       toolCalls,
       usage: {
         inputTokens,
         outputTokens,
-        totalTokens: result.usage?.totalTokens ?? inputTokens + outputTokens,
+        totalTokens,
         costUsd: this.costUsd(inputTokens, outputTokens),
       },
       latencyMs,
@@ -188,11 +231,7 @@ export class AiSdkAdapter implements ModelAdapter {
           toolName?: string;
           input?: unknown;
         }>,
-        usage: result.usage as {
-          inputTokens?: number;
-          outputTokens?: number;
-          totalTokens?: number;
-        },
+        usage: result.usage as AiUsageLike,
         finishReason: result.finishReason,
       },
       Date.now() - started,
@@ -218,11 +257,7 @@ export class AiSdkAdapter implements ModelAdapter {
       {
         text: JSON.stringify(result.object),
         toolCalls: [],
-        usage: result.usage as {
-          inputTokens?: number;
-          outputTokens?: number;
-          totalTokens?: number;
-        },
+        usage: result.usage as AiUsageLike,
         finishReason: result.finishReason,
       },
       Date.now() - started,

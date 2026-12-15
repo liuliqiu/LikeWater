@@ -137,8 +137,8 @@ P1 手写 4 个模板（全部 `createdBy: hand`）：
 4. **执行循环**（最多 `maxTurns`）：
    - 拼上下文：system（harness 模板渲染）+ 任务 input + 历史消息 + 工具 schema；
    - 调模型 → 文本 或 工具调用；
-   - 工具执行：`read_file/write_file/list_dir`（路径必须落在 `runs/<traceId>/workspace` 内，越界拒绝并记 `tool.rejected`）；`run_command`（cwd=workspace，超时 60s，输出截断 8KB，非零退出 ok=false）；
-   - 模型给最终文本 → 跑 verifier：`command` 在 workspace 执行；`json_schema/equals` 校验 `final.json`；
+   - 工具执行：`read_file/write_file/list_dir`（路径必须落在 `runs/<traceId>/workspace` 内，越界拒绝并记 `tool.rejected`）；`run_command`（cwd=workspace，超时 60s，输出截断 8KB，非零退出 ok=false；尽力拒绝 `../`、`..\` 和工作区外的绝对路径读并记 `tool.rejected`，但 shell 不是安全沙箱）；
+   - 模型给最终文本 → 跑 verifier：模型执行阶段 `runs/<traceId>/` 下只有 `workspace/`，隐藏测试只在此刻从 tasksets 源目录读出到 `fs.mkdtemp` 随机临时目录（workspace + verifiers 副本）执行，结束立即清理；`json_schema/equals` 校验 `final.json`；
    - 预算检查（cost > maxUsd、turns 超限、总耗时）→ `budget.exceeded` → aborted。
 5. **升级**：verifier 失败且 `escalationPolicy.onVerificationFail = 'stronger-model'` 且有 fallback → 换模型重跑一轮（**总轮数上限翻倍且只升一次**），记 `escalated`。
 6. **不可逆**：`sideEffect: irreversible` 且没有 `--allow-irreversible` → 直接 `outcome: human` 结束（不做交互 gate）。
@@ -249,7 +249,7 @@ likewater replay --trace <jsonl>
 ## 14. 风险与先约定
 
 - **模型 key / 可用性**：需要主人提供至少一个 OpenAI-compatible 端点 + key（环境变量）；P1 默认用便宜模型跑估计/复盘，强模型只跑执行，控制花费（建议预算上限 $1–2 跑完全部评测）。
-- **工具沙箱**：`run_command` 限制在 `runs/<traceId>/workspace`、60s 超时、无交互；任务不依赖 `npm install`（零依赖 node 脚本），避免网络与不确定。
+- **工具沙箱**：`run_command` 以 `runs/<traceId>/workspace` 为 cwd、60s 超时、无交互，并尽力拒绝路径穿越/工作区外绝对路径（非安全沙箱，真正隔离依赖工作区内没有秘密）；任务不依赖 `npm install`（零依赖 node 脚本），避免网络与不确定。
 - **结构化输出差异**：解析失败 1 次修复重试 + 确定性回退，不让整条链路失败。
 - **非确定性**：评测固定 temperature 0（若厂商支持）；`firstPassRate / repeats` 记录；cassette 只用于测试不用于评分。
 - **成本归因**：每次 `model.called` 记 tokens 与估计成本；矩阵报告按「单次运行」与「单成功任务」两种口径给。

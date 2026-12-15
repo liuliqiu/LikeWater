@@ -1,5 +1,5 @@
 import type { ModelAdapter, ModelRequest, ModelResponse, TraceWriter } from "@likewater/core";
-import { round } from "@likewater/core";
+import { round, toTokenCount } from "@likewater/core";
 import type { ZodType } from "zod";
 
 export function stripCodeFences(text: string): string {
@@ -15,15 +15,23 @@ function logModelCalled(
   stage: string,
 ): void {
   if (!trace) return;
+  const inputTokens = toTokenCount(response.usage.inputTokens);
+  const outputTokens = toTokenCount(response.usage.outputTokens);
+  const totalTokens = toTokenCount(response.usage.totalTokens) || inputTokens + outputTokens;
   trace.emit({
     type: "model.called",
     modelId,
     tokens: {
-      input: response.usage.inputTokens,
-      output: response.usage.outputTokens,
-      total: response.usage.totalTokens ?? response.usage.inputTokens + response.usage.outputTokens,
+      input: inputTokens,
+      output: outputTokens,
+      total: totalTokens,
     },
-    costUsd: round(response.usage.costUsd, 8),
+    costUsd: round(
+      typeof response.usage.costUsd === "number" && Number.isFinite(response.usage.costUsd)
+        ? response.usage.costUsd
+        : 0,
+      8,
+    ),
     latencyMs: response.latencyMs,
     finishReason: response.finishReason,
     stage,

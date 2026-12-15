@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { ModelAdapter, ModelMessage, ModelResponse, ModelToolCall } from "./model.js";
 import { buildDeterministicReport, fallbackEstimate } from "./report.js";
@@ -15,7 +16,7 @@ import {
 } from "./schema.js";
 import { ALL_TOOL_NAMES, ToolRegistry, ToolRejectedError } from "./tools.js";
 import { generateTraceId, TraceWriter, traceCost } from "./trace.js";
-import { appendJsonl, ensureDir, round } from "./util.js";
+import { appendJsonl, ensureDir, round, toTokenCount } from "./util.js";
 import { runVerifiers } from "./verifier.js";
 
 export interface CompiledHarnessView {
@@ -99,7 +100,7 @@ function describeVerifiers(task: TaskSpec): string {
   return task.verifiers
     .map((verifier) => {
       if (verifier.type === "command")
-        return `- A command in the workspace must exit 0: ${verifier.cmd}`;
+        return "- A verification command will run in the workspace and must exit 0.";
       if (verifier.type === "json_schema")
         return "- final.json must satisfy the required JSON schema.";
       return `- final.json field "${verifier.field}" must equal the expected value.`;
@@ -133,7 +134,6 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
   const trace = new TraceWriter({ traceId, rootDir, date: options.date });
   const runDir = path.join(rootDir, "runs", traceId);
   const workspaceDir = path.join(runDir, "workspace");
-  const verifiersRunDir = path.join(runDir, "verifiers");
 
   fs.rmSync(runDir, { recursive: true, force: true });
   ensureDir(runDir);
@@ -279,11 +279,22 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
   let budgetKind: "cost" | "turns" | "latency" | undefined;
 
   const verify = async () => {
-    copyDirIfExists(taskVerifiersDir, verifiersRunDir);
+    // Hidden verifiers must never live under runs/<traceId>/ where the model can
+    // reach them. Stage a one-shot copy of the workspace + verifiers in an
+    // unpredictable temp directory only after the model has stopped, then delete it.
+    const stagingRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lw-verify-"));
     try {
-      return await runVerifiers(task.verifiers, { workspaceDir, runDir });
+      const stagingWorkspace = path.join(stagingRoot, "workspace");
+      copyDirIfExists(workspaceDir, stagingWorkspace);
+      if (!fs.existsSync(stagingWorkspace)) ensureDir(stagingWorkspace);
+      const stagingVerifiers = path.join(stagingRoot, "verifiers");
+      copyDirIfExists(taskVerifiersDir, stagingVerifiers);
+      return await runVerifiers(task.verifiers, {
+        workspaceDir: stagingWorkspace,
+        runDir: stagingRoot,
+      });
     } finally {
-      fs.rmSync(verifiersRunDir, { recursive: true, force: true });
+      fs.rmSync(stagingRoot, { recursive: true, force: true });
     }
   };
 
@@ -350,11 +361,17 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
       break;
     }
 
-    const costUsd = response.usage.costUsd;
+    const inputTokens = toTokenCount(response.usage.inputTokens);
+    const outputTokens = toTokenCount(response.usage.outputTokens);
+    const totalTokens = toTokenCount(response.usage.totalTokens) || inputTokens + outputTokens;
+    const costUsd =
+      typeof response.usage.costUsd === "number" && Number.isFinite(response.usage.costUsd)
+        ? response.usage.costUsd
+        : 0;
     const tokens = {
-      input: response.usage.inputTokens,
-      output: response.usage.outputTokens,
-      total: response.usage.totalTokens ?? response.usage.inputTokens + response.usage.outputTokens,
+      input: inputTokens,
+      output: outputTokens,
+      total: totalTokens,
     };
     trace.emit({
       type: "model.called",

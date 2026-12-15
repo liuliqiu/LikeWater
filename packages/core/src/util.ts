@@ -53,6 +53,11 @@ export function findRepoRoot(startDir = process.cwd()): string {
   return path.resolve(startDir);
 }
 
+/** Coerce a possibly missing/null token count into a finite non-negative number. */
+export function toTokenCount(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
 export function round(value: number, digits = 6): number {
   if (!Number.isFinite(value)) return 0;
   const factor = 10 ** digits;

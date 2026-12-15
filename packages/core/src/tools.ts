@@ -155,6 +155,44 @@ function isInside(root: string, candidate: string): boolean {
   return candidate === root || candidate.startsWith(root + path.sep);
 }
 
+const SAFE_ABSOLUTE_PATHS = new Set(["/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr"]);
+
+function hasPathTraversal(cmd: string): boolean {
+  if (cmd.includes("../") || cmd.includes("..\\")) return true;
+  return /(?:^|[\s"'`=:(;|&<>/\\])\.\.(?:$|[\s"'`;|&<>),/\\])/.test(cmd);
+}
+
+/**
+ * Best-effort guard for model-issued shell commands: reject path traversal and
+ * absolute paths that point outside the workspace. This is NOT a security
+ * sandbox; shell obfuscation can bypass it.
+ */
+export function assertShellCommandAllowed(cmd: string, workspaceDir: string): void {
+  if (hasPathTraversal(cmd)) {
+    throw new ToolRejectedError("shell command traversal (../ or ..\\) is not allowed");
+  }
+  const workspaceAbs = path.resolve(workspaceDir);
+  let workspaceReal = workspaceAbs;
+  try {
+    if (fs.existsSync(workspaceAbs)) workspaceReal = fs.realpathSync(workspaceAbs);
+  } catch {
+    // fall back to lexical path
+  }
+  const absPathPattern = /(?:^|[\s"'`=:(<>|;&])(\/[^\s"'`<>|;&()]*)/g;
+  for (const match of cmd.matchAll(absPathPattern)) {
+    const token = match[1];
+    if (!token) continue;
+    if (SAFE_ABSOLUTE_PATHS.has(token)) continue;
+    const resolved = path.resolve(token);
+    if (!isInside(workspaceAbs, resolved) && !isInside(workspaceReal, resolved)) {
+      throw new ToolRejectedError(`absolute path outside workspace is not allowed: ${token}`);
+    }
+  }
+  if (/(?:^|[\s"'`=:(<>|;&])~(?:[/\s"'`;|&<>),]|$)/.test(cmd)) {
+    throw new ToolRejectedError("home-directory paths are not allowed in shell commands");
+  }
+}
+
 /**
  * Resolve a model-supplied path inside the workspace. Rejects absolute paths,
  * traversal and symlink escapes.
@@ -349,6 +387,7 @@ export class ToolRegistry {
       async (args, ctx) => {
         const cmd = String(args.cmd ?? "");
         if (!cmd.trim()) return { ok: false, output: "ERROR: empty command" };
+        assertShellCommandAllowed(cmd, ctx.workspaceDir);
         const result = await runShellCommand(cmd, ctx.workspaceDir, {
           timeoutMs: this.commandTimeoutMs,
           maxOutputBytes: this.maxOutputBytes,
