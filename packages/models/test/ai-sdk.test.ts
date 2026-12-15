@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import type { ModelConfig } from "../src/index.js";
-import { AiSdkAdapter } from "../src/index.js";
+import { AiSdkAdapter, extractAiUsage } from "../src/index.js";
 
 interface CapturedBody {
   model?: string;
@@ -111,6 +111,30 @@ function config(): ModelConfig {
     tier: "strong",
   };
 }
+
+describe("AI SDK usage extraction", () => {
+  it("supports inputTokens/outputTokens, legacy promptTokens/completionTokens and null defaults", () => {
+    expect(extractAiUsage({ inputTokens: 12, outputTokens: 5, totalTokens: 17 })).toEqual({
+      inputTokens: 12,
+      outputTokens: 5,
+      totalTokens: 17,
+    });
+    expect(extractAiUsage({ promptTokens: 20, completionTokens: 8, total_tokens: 28 })).toEqual({
+      inputTokens: 20,
+      outputTokens: 8,
+      totalTokens: 28,
+    });
+    expect(
+      extractAiUsage({
+        inputTokens: null,
+        outputTokens: null,
+        promptTokens: 9,
+        completionTokens: 4,
+      }),
+    ).toEqual({ inputTokens: 9, outputTokens: 4, totalTokens: 13 });
+    expect(extractAiUsage(undefined)).toEqual({ inputTokens: 0, outputTokens: 0, totalTokens: 0 });
+  });
+});
 
 describe("AiSdkAdapter against a local mock OpenAI-compatible server", () => {
   it("maps text responses, usage, latency and cost", async () => {

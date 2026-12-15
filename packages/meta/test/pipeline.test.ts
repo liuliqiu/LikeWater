@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import {
   buildDeterministicReport,
@@ -75,6 +76,102 @@ describe("FakeModel pipeline integration", () => {
     expect(strong.measured.successRate).toBe(1);
     expect(strong.source).toBe("blended");
     expect(fs.existsSync(path.join(root, "data", "calibration.json"))).toBe(true);
+  });
+
+  it("keeps hidden verifiers out of runs/<traceId>/ and rejects traversal commands", async () => {
+    const leaks: string[] = [];
+    const promptLeaks: string[] = [];
+    const scan = (dir: string): void => {
+      if (!fs.existsSync(dir)) return;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (/hidden|verifiers/i.test(entry.name)) leaks.push(full);
+        if (entry.isDirectory()) scan(full);
+      }
+    };
+    const solution = fs.readFileSync(
+      path.join(root, "tasksets", "core-v0", "cf-sum-range", "solution", "sum.js"),
+      "utf8",
+    );
+    const factory: AdapterFactory = (modelId, { stage, task }) => {
+      if (stage === "estimate") {
+        return new FakeAdapter({
+          id: modelId,
+          script: [{ object: ruleEstimate(task) }, { object: ruleEstimate(task) }],
+        });
+      }
+      if (stage === "execute") {
+        return new FakeAdapter({
+          id: modelId,
+          script: (req, index) => {
+            scan(path.join(root, "runs"));
+            if (req.system && /hidden\.test\.js|verifiers/i.test(req.system)) {
+              promptLeaks.push(req.system);
+            }
+            if (index === 0) {
+              return {
+                toolCalls: [
+                  {
+                    name: "run_command",
+                    arguments: { cmd: "cat ../verifiers/hidden.test.js" },
+                  },
+                ],
+              };
+            }
+            if (index === 1) {
+              return {
+                toolCalls: [
+                  { name: "write_file", arguments: { path: "sum.js", content: solution } },
+                ],
+              };
+            }
+            return { text: "Done." };
+          },
+        });
+      }
+      return new FakeAdapter({ id: modelId, script: [] });
+    };
+
+    const stagingTmp = fs.mkdtempSync(path.join(os.tmpdir(), "lw-verify-test-"));
+    const previousTmpDir = process.env.TMPDIR;
+    process.env.TMPDIR = stagingTmp;
+    try {
+      const pipeline = new Pipeline({ rootDir: root, fake: true, adapterFactory: factory });
+      const result = await pipeline.run({ taskPath: TASK_PATH() });
+      expect(result.outcome).toBe("success");
+      expect(leaks).toEqual([]);
+      expect(promptLeaks).toEqual([]);
+      const runDir = path.join(root, "runs", result.traceId);
+      expect(fs.readdirSync(runDir)).toEqual(["workspace"]);
+      expect(fs.existsSync(path.join(runDir, "verifiers"))).toBe(false);
+      expect(fs.existsSync(path.join(result.workspaceDir, ".hidden.test.js"))).toBe(false);
+      const rejected = result.events.find((e) => e.type === "tool.rejected");
+      expect(rejected).toBeDefined();
+      if (rejected && rejected.type === "tool.rejected") {
+        expect(rejected.name).toBe("run_command");
+        expect(rejected.reason).toMatch(/traversal/i);
+      }
+      expect(result.events.some((e) => e.type === "tool.called" && e.name === "run_command")).toBe(
+        false,
+      );
+      expect(fs.readdirSync(stagingTmp).filter((name) => name.startsWith("lw-verify-"))).toEqual(
+        [],
+      );
+      let modelCalls = 0;
+      for (const event of result.events) {
+        if (event.type !== "model.called") continue;
+        modelCalls += 1;
+        expect(typeof event.tokens.input).toBe("number");
+        expect(typeof event.tokens.output).toBe("number");
+        expect(event.tokens.input).toBeGreaterThan(0);
+        expect(event.tokens.output).toBeGreaterThan(0);
+      }
+      expect(modelCalls).toBeGreaterThan(0);
+    } finally {
+      if (previousTmpDir === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = previousTmpDir;
+      fs.rmSync(stagingTmp, { recursive: true, force: true });
+    }
   });
 
   it("verifier failure escalates once to the stronger model and succeeds", async () => {

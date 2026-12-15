@@ -252,7 +252,7 @@ pnpm exec biome check .                   # 通过（0 error / 0 warning）
 
 1. **没有真实模型数据**：本环境没有 API key，未调用真实 API；`models/models.yaml` 的模型名和价格是示例，`data/public-benchmarks/models.yaml` 的静态分是 P1 手填示例值（已标注 illustrative），真实运行前需替换/校准。
 2. **P1 只做 OpenAI-compatible 适配器**：`@ai-sdk/anthropic` 未接入；`provider: anthropic` 会明确报错。`ai` v7 的 `generateObject` 有 deprecation warning（功能测试通过），后续可迁移 `generateText + Output`。
-3. **`run_command` 不是 OS 级沙箱**：只在 `runs/<traceId>/workspace` 作为 cwd 运行、清理环境变量（不暴露 API key）、60s 超时、8KB 输出截断；shell 本身仍能读取宿主文件系统（`../` 或绝对路径）——真实模型场景建议后续加容器/namespace 隔离。文件工具 `read_file/write_file/list_dir` 有严格的相对路径与 symlink 越界拒绝并记 `tool.rejected`。隐藏测试仅在 verifier 阶段存在且命令后清理，降低泄露面，但 verifier 命令本身在 workspace 内执行。
+3. **`run_command` 不是 OS 级沙箱**：只在 `runs/<traceId>/workspace` 作为 cwd 运行、清理环境变量（不暴露 API key）、60s 超时、8KB 输出截断；并尽力拒绝命令中的路径穿越（`../`、`..\`、单独的 `..` 路径段）和明显指向工作区外的绝对路径读（记 `tool.rejected`）。但 shell 通过变量、编码、脚本等仍可能绕过，**真正的隔离靠「工作区内没有秘密」**：API key 不进 workspace，隐藏测试在模型执行阶段不存在于 `runs/<traceId>/`，只在模型结束后的 verifier 阶段从 tasksets 源目录读出到 `fs.mkdtemp` 随机临时目录（workspace 副本 + verifiers 副本）运行并立即删除；真实模型场景仍建议后续加容器/namespace 隔离。文件工具 `read_file/write_file/list_dir` 有严格的相对路径与 symlink 越界拒绝并记 `tool.rejected`。
 4. **FakeModel 的 `solution/` 是演示参考解**：只用于离线演示/测试，真实模型与 verifier 不使用；不要把 FakeModel 通过率当作任务难度或模型能力证据。
 5. **Router v0 语义**：`DispatchDecision.utility` 目前存的是 `composite`（**越小越好**）；文案与 trace 中已注明选择的 composite。`qualityTolerance` 只在至少一个候选达到 qualityFloor 且达标候选多于一个时裁剪；无人达标时选最高 `P_success` 并设置更强模型 fallback（若已是最强模型则无更强 fallback）。`irreversible` 硬约束按模型 `tier: strong`（或未标 tier 时静态分≥0.85）+ medium/tight harness 过滤。
 6. **评分合成口径**：`measured` 的标量用于合成的只有 `successRate`（`firstPassRate/toolFailureRate/escalationRate/costPerSuccessUsd/p95LatencyMs/samples` 都落盘可查）；`modelId === "unassigned"` 或 `outcome === "human"` 的报告不进入模型分/校准；`costPerSuccessUsd = 总成本 / 成功次数`；`p95LatencyMs` 用 nearest-rank；calibration 里的 `difficultyError = observedDifficulty - estimate.difficulty`（正数表示估计偏低）。
@@ -260,4 +260,4 @@ pnpm exec biome check .                   # 通过（0 error / 0 warning）
 8. **FakeModel 模式下 Reporter 默认确定性**：无 key 演示时默认 `--reporter deterministic` 路径（模型版由测试覆盖）；`--reporter auto` 在 Fake 模式下会尝试模型（脚本为空）后回退确定性。真实模型下默认 auto。
 9. **预算/不可逆**：不可逆任务只有命令行开关 `--allow-irreversible`，没有交互式人工 gate（P1 明确不做）；预算超限在每轮开始/模型调用后检查并 aborted，按轮数预算耗尽记 `budget.exceeded`。
 10. **未做 P2/P3**：没有 harness 生成、没有小模型打分/utility 优化路由、没有 ACP/委派/AgentScore、没有 Web/UI、没有持久化队列、没有 streaming、没有多 provider 真实重试/退避策略、没有真实多轮重复评测（`repeats` 支持但默认 1）。
-11. **任务集范围**：12 个零依赖 JS/JSON 任务只覆盖 code-fix/data-extract/refactor 三类，不涉及网络/安装依赖/大型仓库；隐藏测试以 `../verifiers/hidden.test.js` 临时拷贝运行。
+11. **任务集范围**：12 个零依赖 JS/JSON 任务只覆盖 code-fix/data-extract/refactor 三类，不涉及网络/安装依赖/大型仓库；隐藏测试由 verifier 命令以 `../verifiers/hidden.test.js` 引用，运行时只在隔离的随机临时目录中临时拷贝执行，验证结束即清理。

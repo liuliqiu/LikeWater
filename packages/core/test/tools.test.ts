@@ -86,6 +86,38 @@ describe("ToolRegistry", () => {
     expect(big.output).not.toContain("a".repeat(9000));
   });
 
+  it("run_command rejects traversal and absolute paths outside the workspace", async () => {
+    const registry = new ToolRegistry();
+    const ctx = { workspaceDir: workspace, allowedTools: ["run_command"] };
+    const rejected = [
+      "cat ../outside/secret.txt",
+      "cat ..\\outside\\secret.txt",
+      "ls ..",
+      "cat /etc/passwd",
+      "cat ~/secret.txt",
+      "find / -name secret.txt",
+    ];
+    for (const cmd of rejected) {
+      await expect(registry.execute("run_command", { cmd }, ctx)).rejects.toBeInstanceOf(
+        ToolRejectedError,
+      );
+    }
+    fs.writeFileSync(path.join(workspace, "ok.txt"), "visible");
+    const absoluteInside = await registry.execute(
+      "run_command",
+      { cmd: `cat ${path.join(workspace, "ok.txt")}` },
+      ctx,
+    );
+    expect(absoluteInside.ok).toBe(true);
+    expect(absoluteInside.output).toContain("visible");
+    const devNull = await registry.execute(
+      "run_command",
+      { cmd: "echo ok >/dev/null && echo done" },
+      ctx,
+    );
+    expect(devNull.ok).toBe(true);
+  });
+
   it("run_command enforces timeout", async () => {
     const registry = new ToolRegistry({ commandTimeoutMs: 200 });
     const started = Date.now();

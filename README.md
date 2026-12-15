@@ -147,7 +147,7 @@ tests/fixtures/cassettes/sample.json
 ### 数据与产物
 
 - trace：`traces/<YYYY-MM-DD>/<traceId>.jsonl`（13 种事件 JSONL）
-- 运行工作区：`runs/<traceId>/workspace/`；隐藏测试仅在 verifier 执行时临时拷入 `runs/<traceId>/verifiers/`，命令结束即清理
+- 运行工作区：`runs/<traceId>/` 下只有 `workspace/`（及非任务文件）；隐藏测试不在模型执行阶段出现，只在模型结束后的 verifier 执行时从 `tasksets/<set>/<task>/verifiers/` 源目录读出，临时写入 `fs.mkdtemp` 创建的随机目录（workspace 副本 + verifiers 副本）运行，结束后立即删除
 - 复盘/估计对照：`data/reports.jsonl`、`data/estimates.jsonl`
 - 评分/校准缓存：`data/scores/models.json`、`data/calibration.json`（均可从 reports.jsonl 重算）
 - 评测报告：`results/<name>/report.md`、`report.json`
@@ -167,4 +167,4 @@ pnpm lint
 
 ## 已知限制
 
-见 [`docs/p1-report.md`](docs/p1-report.md) 的“已知限制”一节；要点：P1 未真调付费 API（真实模型路径用类型检查 + 本地 mock OpenAI-compatible 服务 + cassette 回放覆盖）；`run_command` 只在工作区 cwd 运行并清理环境变量，不是 OS 级沙箱；未做 P2/P3；FakeModel 矩阵数据不是真实模型效果。
+见 [`docs/p1-report.md`](docs/p1-report.md) 的“已知限制”一节；要点：P1 未真调付费 API（真实模型路径用类型检查 + 本地 mock OpenAI-compatible 服务 + cassette 回放覆盖）；`run_command` 只在工作区 cwd 运行并清理环境变量，会尽力拒绝 `../`、`..\` 和指向工作区外的绝对路径（记 `tool.rejected`），但 **shell 不是安全沙箱**，绕过方式仍存在，真正隔离靠「工作区内没有秘密（key/隐藏测试等不放进模型可达路径）」以及后续容器/namespace 隔离；未做 P2/P3；FakeModel 矩阵数据不是真实模型效果。
