@@ -1,0 +1,7 @@
+2026-12-01 08:12:03 INFO  starting service
+2026-12-01 08:12:04 INFO  loading config
+2026-12-01 08:12:05 WARN  cache size below recommended
+2026-12-01 08:12:06 WARN  retrying health check
+2026-12-01 08:12:07 ERROR failed to connect db host=db1
+2026-12-01 08:12:08 INFO  request served in 12ms
+2026-12-01 08:12:09 ERROR failed to connect db host=db1
