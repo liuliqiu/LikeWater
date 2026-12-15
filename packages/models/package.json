@@ -1,0 +1,26 @@
+{
+  "name": "@likewater/models",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p .",
+    "typecheck": "tsc -p . --noEmit",
+    "test": "vitest run --config ../../vitest.config.ts --passWithNoTests"
+  },
+  "dependencies": {
+    "@ai-sdk/openai-compatible": "^3.0.105",
+    "@likewater/core": "workspace:*",
+    "ai": "^7.1.5",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  }
+}

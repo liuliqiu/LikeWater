@@ -1,0 +1,21 @@
+id: cf-clamp
+kind: code-fix
+difficulty: 2
+input: |
+  Fix clamp(value, min, max) in clamp.js. It should return min when value is below min, max when value is above max, and value otherwise. The current implementation swaps the clamped bounds and fails the visible tests. Keep the export shape unchanged.
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - list_dir
+  - run_command
+budget:
+  maxUsd: 0.5
+  maxTurns: 12
+  maxLatencyMs: 180000
+workspace: workspace
+verifiers:
+  - type: command
+    cmd: |
+      cp ../verifiers/hidden.test.js .hidden.test.js && node --test clamp.test.js .hidden.test.js; code=$?; rm -f .hidden.test.js; exit $code
+    timeoutMs: 60000

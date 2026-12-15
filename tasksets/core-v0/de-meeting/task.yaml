@@ -1,0 +1,36 @@
+id: de-meeting
+kind: data-extract
+difficulty: 2
+input: |
+  Read notes.txt and write workspace/final.json with fields: project (string), owner (string), deadline (string YYYY-MM-DD), launchDate (string YYYY-MM-DD), and actionItems (array of {task, owner} objects in the order listed). Keep owner names as written.
+sideEffect: none
+tools:
+  - read_file
+  - write_file
+  - list_dir
+  - run_command
+budget:
+  maxUsd: 0.5
+  maxTurns: 12
+  maxLatencyMs: 180000
+workspace: workspace
+verifiers:
+  - type: json_schema
+    schema: |
+      {"type": "object", "properties": {"project": {"type": "string"}, "owner": {"type": "string"}, "deadline": {"type": "string"}, "launchDate": {"type": "string"}, "actionItems": {"type": "array", "items": {"type": "object", "properties": {"task": {"type": "string"}, "owner": {"type": "string"}}, "required": ["task", "owner"], "additionalProperties": false}}}, "required": ["project", "owner", "deadline", "launchDate", "actionItems"], "additionalProperties": false}
+  - type: equals
+    field: project
+    value: "Project Atlas"
+  - type: equals
+    field: owner
+    value: "Priya"
+  - type: equals
+    field: deadline
+    value: "2026-12-20"
+  - type: equals
+    field: launchDate
+    value: "2027-01-15"
+  - type: command
+    cmd: |
+      cp ../verifiers/hidden.test.js .hidden.test.js && node .hidden.test.js; code=$?; rm -f .hidden.test.js; exit $code
+    timeoutMs: 60000

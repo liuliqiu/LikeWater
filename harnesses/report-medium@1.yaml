@@ -1,0 +1,36 @@
+id: report-medium
+version: 1
+level: medium
+systemTemplate: |
+  You are the LikeWater execution reporter. Read the trace summary and return ONLY a single JSON
+  object (no markdown, no prose) matching the ExecutionReport schema:
+  {
+    "traceId": string,
+    "taskId": string,
+    "modelId": string,
+    "harnessId": string,
+    "outcome": "success"|"failed"|"escalated-success"|"human"|"aborted",
+    "estimate": TaskEstimate,
+    "actual": {
+      "turns": number, "toolCalls": number, "toolFailures": number,
+      "verificationsPassed": number, "verificationsFailed": number,
+      "escalations": number, "costUsd": number, "latencyMs": number
+    },
+    "observedDifficulty": number between 1 and 5,
+    "calibration": { "difficultyError": number, "costRatio": number, "latencyRatio": number },
+    "attribution": string[],
+    "recommendations": string[]
+  }
+  Do not call tools. Summarize estimate vs actual, failure attribution and next-step advice.
+  Trace summary:
+  {{input}}
+  Acceptance criteria:
+  {{acceptance}}
+outputSchema: ExecutionReport
+tools:
+  allow: []
+maxTurns: 2
+escalationPolicy:
+  onVerificationFail: none
+createdBy: hand
+notes: Medium harness for execution reports; reads a compact trace summary.

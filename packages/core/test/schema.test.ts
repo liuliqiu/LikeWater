@@ -1,0 +1,248 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  buildDeterministicReport,
+  DispatchDecisionSchema,
+  ExecutionReportSchema,
+  fallbackEstimate,
+  generateTraceId,
+  HarnessSpecSchema,
+  readTrace,
+  TaskEstimateSchema,
+  TaskSpecSchema,
+  TRACE_EVENT_TYPES,
+  TraceEventSchema,
+  TraceWriter,
+  VerifierSpecSchema,
+} from "../src/index.js";
+
+export const SAMPLE_TASK = {
+  id: "t1",
+  kind: "code-fix",
+  input: "Fix the bug",
+  sideEffect: "reversible" as const,
+  verifiers: [{ type: "command" as const, cmd: "node --test" }],
+};
+
+export const SAMPLE_ESTIMATE = {
+  difficulty: 3 as const,
+  risk: "medium" as const,
+  verifiability: "objective" as const,
+  expectedTurns: 4,
+  neededCapabilities: ["tools"],
+  expectedCostUsd: 0.01,
+  expectedLatencyMs: 2000,
+  confidence: 0.5,
+  reasons: ["test"],
+};
+
+export const SAMPLE_REPORT = {
+  traceId: "tr1",
+  taskId: "t1",
+  modelId: "m1",
+  harnessId: "execute-medium@1",
+  outcome: "success" as const,
+  estimate: SAMPLE_ESTIMATE,
+  actual: {
+    turns: 2,
+    toolCalls: 1,
+    toolFailures: 0,
+    verificationsPassed: 1,
+    verificationsFailed: 0,
+    escalations: 0,
+    costUsd: 0.005,
+    latencyMs: 900,
+  },
+  observedDifficulty: 3,
+  calibration: { difficultyError: 0, costRatio: 0.5, latencyRatio: 0.45 },
+  attribution: [],
+  recommendations: [],
+};
+
+describe("zod schemas", () => {
+  it("parses a TaskSpec and defaults verifiers", () => {
+    const parsed = TaskSpecSchema.parse({
+      ...SAMPLE_TASK,
+      verifiers: undefined,
+    });
+    expect(parsed.verifiers).toEqual([]);
+    expect(() => TaskSpecSchema.parse({ ...SAMPLE_TASK, sideEffect: "dangerous" })).toThrow();
+  });
+
+  it("parses all three verifier kinds", () => {
+    expect(VerifierSpecSchema.parse({ type: "command", cmd: "true" }).type).toBe("command");
+    expect(VerifierSpecSchema.parse({ type: "json_schema", schema: "{}" }).type).toBe(
+      "json_schema",
+    );
+    expect(VerifierSpecSchema.parse({ type: "equals", field: "a.b", value: 3 }).type).toBe(
+      "equals",
+    );
+  });
+
+  it("validates TaskEstimate difficulty and confidence ranges", () => {
+    expect(TaskEstimateSchema.parse(SAMPLE_ESTIMATE).difficulty).toBe(3);
+    expect(() => TaskEstimateSchema.parse({ ...SAMPLE_ESTIMATE, difficulty: 6 })).toThrow();
+    expect(() => TaskEstimateSchema.parse({ ...SAMPLE_ESTIMATE, confidence: 1.5 })).toThrow();
+  });
+
+  it("parses DispatchDecision and HarnessSpec", () => {
+    const decision = DispatchDecisionSchema.parse({
+      modelId: "strong-a",
+      harnessId: "execute-medium@1",
+      delegate: false,
+      utility: 0.1,
+      reasons: ["ok"],
+    });
+    expect(decision.delegate).toBe(false);
+    const harness = HarnessSpecSchema.parse({
+      id: "h",
+      version: 1,
+      level: "medium",
+      systemTemplate: "{{input}} {{acceptance}}",
+      tools: { allow: [] },
+      maxTurns: 3,
+      createdBy: "hand",
+    });
+    expect(harness.maxTurns).toBe(3);
+    expect(() => DispatchDecisionSchema.parse({ ...decision, delegate: true })).toThrow();
+  });
+
+  it("has exactly 13 trace event types and validates events", () => {
+    expect(TRACE_EVENT_TYPES).toHaveLength(13);
+    expect(new Set(TRACE_EVENT_TYPES).size).toBe(13);
+    const event = TraceEventSchema.parse({
+      traceId: "t",
+      seq: 0,
+      at: new Date().toISOString(),
+      type: "model.called",
+      modelId: "m",
+      tokens: { input: 1, output: 2 },
+      costUsd: 0,
+      latencyMs: 1,
+      finishReason: "stop",
+    });
+    expect(event.type).toBe("model.called");
+    expect(() =>
+      TraceEventSchema.parse({
+        traceId: "t",
+        seq: 0,
+        at: new Date().toISOString(),
+        type: "nope",
+      }),
+    ).toThrow();
+  });
+
+  it("parses ExecutionReport", () => {
+    expect(ExecutionReportSchema.parse(SAMPLE_REPORT).outcome).toBe("success");
+    expect(() => ExecutionReportSchema.parse({ ...SAMPLE_REPORT, outcome: "great" })).toThrow();
+  });
+});
+
+describe("trace writer/reader", () => {
+  it("writes and reads all 13 event types in sequence (golden trace)", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "lw-trace-"));
+    try {
+      const traceId = generateTraceId("test");
+      const writer = new TraceWriter({ traceId, rootDir: root, date: "2026-12-15" });
+      expect(writer.emit({ type: "run.started", taskId: "t1", taskKind: "code-fix" }).seq).toBe(0);
+      writer.emit({ type: "estimate.produced", estimate: SAMPLE_ESTIMATE });
+      writer.emit({
+        type: "dispatch.decided",
+        decision: {
+          modelId: "m1",
+          harnessId: "execute-medium@1",
+          delegate: false,
+          utility: 0.1,
+          reasons: ["selected"],
+        },
+      });
+      writer.emit({
+        type: "harness.loaded",
+        harnessId: "execute-medium",
+        version: 1,
+        level: "medium",
+      });
+      writer.emit({ type: "turn.started", turn: 1, modelId: "m1" });
+      writer.emit({
+        type: "model.called",
+        modelId: "m1",
+        tokens: { input: 10, output: 5 },
+        costUsd: 0.001,
+        latencyMs: 100,
+        finishReason: "tool-calls",
+      });
+      writer.emit({ type: "tool.called", name: "list_dir", args: "{}", ok: true, latencyMs: 1 });
+      writer.emit({
+        type: "tool.rejected",
+        name: "read_file",
+        args: "{}",
+        reason: "escapes workspace",
+      });
+      writer.emit({
+        type: "verification.result",
+        pass: true,
+        checks: [{ type: "command", pass: true, detail: "exit 0" }],
+      });
+      writer.emit({ type: "escalated", fromModelId: "cheap", toModelId: "strong", reason: "fail" });
+      writer.emit({ type: "budget.exceeded", kind: "cost", limit: 0.01, actual: 0.02 });
+      writer.emit({ type: "report.produced", report: SAMPLE_REPORT });
+      writer.emit({ type: "run.finished", outcome: "success", costUsd: 0.001, latencyMs: 100 });
+      expect(writer.events).toHaveLength(13);
+      const lines = fs
+        .readFileSync(writer.filePath, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(lines).toHaveLength(13);
+      const read = readTrace(writer.filePath);
+      expect(read).toHaveLength(13);
+      expect(read.map((e) => e.type)).toEqual(TRACE_EVENT_TYPES);
+      expect(read.map((e) => e.seq)).toEqual([...Array(13).keys()]);
+      expect(read.every((e) => e.traceId === traceId)).toBe(true);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("deterministic fallback helpers", () => {
+  it("fallbackEstimate marks source fallback and uses defaults", () => {
+    const estimate = fallbackEstimate(SAMPLE_TASK);
+    expect(estimate.difficulty).toBe(3);
+    expect(estimate.confidence).toBe(0.2);
+    expect(estimate.reasons).toContain("fallback");
+    expect(estimate.source).toBe("fallback");
+  });
+
+  it("buildDeterministicReport applies difficulty and attribution rules", () => {
+    const report = buildDeterministicReport({
+      traceId: "tr",
+      task: SAMPLE_TASK,
+      modelId: "m1",
+      harnessId: "execute-medium@1",
+      outcome: "failed",
+      estimate: SAMPLE_ESTIMATE,
+      actual: {
+        turns: 8,
+        toolCalls: 3,
+        toolFailures: 1,
+        verificationsPassed: 0,
+        verificationsFailed: 1,
+        escalations: 0,
+        costUsd: 0.02,
+        latencyMs: 5000,
+      },
+      maxTurns: 8,
+      events: [],
+    });
+    expect(report.observedDifficulty).toBe(5);
+    expect(report.attribution).toContain("verification-failed");
+    expect(report.attribution).toContain("tool-failures>0");
+    expect(report.attribution).toContain("turns-exhausted");
+    expect(report.recommendations.length).toBeGreaterThan(0);
+    expect(report.calibration.difficultyError).toBe(2);
+    expect(report.calibration.costRatio).toBe(2);
+  });
+});

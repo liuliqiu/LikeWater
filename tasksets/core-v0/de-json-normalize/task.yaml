@@ -1,0 +1,36 @@
+id: de-json-normalize
+kind: data-extract
+difficulty: 2
+input: |
+  Read records.json and write workspace/final.json with: totalUsers (count of all users), activeUsers (count where active is true), uniqueCities (distinct city names sorted alphabetically as strings), and activeIds (ids of active users sorted ascending as integers).
+sideEffect: none
+tools:
+  - read_file
+  - write_file
+  - list_dir
+  - run_command
+budget:
+  maxUsd: 0.5
+  maxTurns: 12
+  maxLatencyMs: 180000
+workspace: workspace
+verifiers:
+  - type: json_schema
+    schema: |
+      {"type": "object", "properties": {"totalUsers": {"type": "integer"}, "activeUsers": {"type": "integer"}, "uniqueCities": {"type": "array", "items": {"type": "string"}}, "activeIds": {"type": "array", "items": {"type": "integer"}}}, "required": ["totalUsers", "activeUsers", "uniqueCities", "activeIds"], "additionalProperties": false}
+  - type: equals
+    field: totalUsers
+    value: 4
+  - type: equals
+    field: activeUsers
+    value: 3
+  - type: equals
+    field: uniqueCities
+    value: ["Berlin", "London", "Paris"]
+  - type: equals
+    field: activeIds
+    value: [2, 3, 4]
+  - type: command
+    cmd: |
+      cp ../verifiers/hidden.test.js .hidden.test.js && node .hidden.test.js; code=$?; rm -f .hidden.test.js; exit $code
+    timeoutMs: 60000

@@ -1,0 +1,21 @@
+id: rf-split-validate
+kind: refactor
+difficulty: 3
+input: |
+  Split validateUser(user) in validate.js into three exported helpers: validateName(user), validateEmail(user), validateAge(user), each returning a boolean (true = valid). Keep validateUser(user) returning the array of invalid field names in the order ["name", "email", "age"], implemented using the helpers. The validation rules must stay identical. The visible test checks the new helper exports.
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - list_dir
+  - run_command
+budget:
+  maxUsd: 0.5
+  maxTurns: 12
+  maxLatencyMs: 180000
+workspace: workspace
+verifiers:
+  - type: command
+    cmd: |
+      cp ../verifiers/hidden.test.js .hidden.test.js && node --test validate.test.js .hidden.test.js; code=$?; rm -f .hidden.test.js; exit $code
+    timeoutMs: 60000

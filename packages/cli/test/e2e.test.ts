@@ -1,0 +1,160 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { cleanupTempRoot, createTempRoot, REPO_ROOT } from "../../../tests/helpers/temp-root.js";
+
+let root: string;
+let cliPath: string;
+
+function ensureBuilt(): void {
+  const dist = path.join(REPO_ROOT, "packages", "cli", "dist", "index.js");
+  if (!fs.existsSync(dist)) {
+    execFileSync("pnpm", ["-r", "build"], { cwd: REPO_ROOT, stdio: "pipe" });
+  }
+}
+
+function runCli(args: string[], env: Record<string, string | undefined> = {}) {
+  const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
+  delete cleanEnv.LW_CASSETTE;
+  delete cleanEnv.LW_CASSETTE_FILE;
+  delete cleanEnv.LW_FAKE_MODEL;
+  delete cleanEnv.LW_BASE_URL;
+  delete cleanEnv.LW_API_KEY;
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) delete cleanEnv[key];
+    else cleanEnv[key] = value;
+  }
+  return spawnSync(process.execPath, [cliPath, ...args], {
+    cwd: root,
+    env: cleanEnv,
+    encoding: "utf8",
+    timeout: 60000,
+  });
+}
+
+beforeEach(() => {
+  ensureBuilt();
+  cliPath = path.join(REPO_ROOT, "packages", "cli", "dist", "index.js");
+  root = createTempRoot("lw-cli-");
+});
+
+afterEach(() => {
+  cleanupTempRoot(root);
+});
+
+const taskPath = (id: string) => path.join(root, "tasksets", "core-v0", id, "task.yaml");
+
+describe("likewater CLI e2e (FakeModel, offline)", () => {
+  it("run --task completes end-to-end and writes trace/report/scores", () => {
+    const res = runCli(["run", "--root", root, "--task", taskPath("cf-sum-range")], {
+      LW_FAKE_MODEL: "1",
+    });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain("outcome: success");
+    expect(res.stdout).toContain("dispatch: strong-a × execute-medium@1");
+    expect(res.stdout).toContain("traceId: run-");
+    const traceMatch = /^trace:\s+(.+)$/m.exec(res.stdout);
+    expect(traceMatch?.[1]).toBeTruthy();
+    expect(fs.existsSync(traceMatch![1]!.trim())).toBe(true);
+    expect(fs.existsSync(path.join(root, "data", "reports.jsonl"))).toBe(true);
+    const scoreFile = path.join(root, "data", "scores", "models.json");
+    expect(fs.existsSync(scoreFile)).toBe(true);
+    const scores = JSON.parse(fs.readFileSync(scoreFile, "utf8"));
+    expect(scores.entries.some((e: { modelId: string }) => e.modelId === "strong-a")).toBe(true);
+    expect(fs.existsSync(path.join(root, "data", "calibration.json"))).toBe(true);
+
+    const show = runCli(["score", "show", "--root", root]);
+    expect(show.status, show.stderr).toBe(0);
+    expect(show.stdout).toContain("strong-a");
+    expect(show.stdout).toContain("blended");
+    expect(show.stdout).toContain("source");
+
+    const calib = runCli(["calibration", "show", "--root", root]);
+    expect(calib.status, calib.stderr).toBe(0);
+    expect(calib.stdout).toContain("code-fix");
+
+    const replay = runCli(["replay", "--root", root, "--trace", traceMatch![1]!.trim()]);
+    expect(replay.status, replay.stderr).toBe(0);
+    expect(replay.stdout).toContain("run.finished");
+    expect(replay.stdout).toContain("outcome: success");
+  });
+
+  it("supports --model fake:* and estimate --json / harness commands", () => {
+    const res = runCli([
+      "run",
+      "--root",
+      root,
+      "--task",
+      taskPath("de-invoice"),
+      "--model",
+      "fake:cheap-b",
+      "--reporter",
+      "deterministic",
+    ]);
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain("outcome: success");
+    expect(res.stdout).toContain("dispatch: cheap-b × execute-medium@1");
+
+    const est = runCli(["estimate", "--root", root, "--task", taskPath("de-invoice"), "--json"], {
+      LW_FAKE_MODEL: "1",
+    });
+    expect(est.status, est.stderr).toBe(0);
+    const estimate = JSON.parse(est.stdout);
+    expect(estimate.difficulty).toBeGreaterThanOrEqual(1);
+    expect(estimate.source).toBe("model");
+
+    const list = runCli(["harness", "list", "--root", root]);
+    expect(list.status).toBe(0);
+    expect(list.stdout).toContain("execute-medium");
+    expect(list.stdout).toContain("estimate-tight");
+
+    const show = runCli(["harness", "show", "execute-medium@1", "--root", root]);
+    expect(show.status).toBe(0);
+    expect(show.stdout).toContain("id: execute-medium");
+    expect(show.stdout).toContain("maxTurns: 8");
+  });
+
+  it("dry-run reports estimate and dispatch without executing", () => {
+    const res = runCli(["run", "--root", root, "--task", taskPath("cf-sum-range"), "--dry-run"], {
+      LW_FAKE_MODEL: "1",
+    });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain("outcome: aborted");
+    expect(res.stdout).toContain("dispatch:");
+    expect(res.stdout).toContain("dry-run");
+    expect(fs.existsSync(path.join(root, "data", "reports.jsonl"))).toBe(false);
+  });
+
+  it("eval run --matrix on a 3-task subset generates report.md and report.json", () => {
+    const matrixPath = path.join(root, "matrix-small.yaml");
+    fs.writeFileSync(
+      matrixPath,
+      [
+        "taskset: core-v0",
+        "models: [strong-a, cheap-b]",
+        "harnesses: [execute-medium@1]",
+        "repeats: 1",
+        "reporter: deterministic",
+        "tasks: [cf-sum-range, de-invoice, rf-extract-helper]",
+      ].join("\n"),
+    );
+    const outDir = path.join(root, "results", "small");
+    const res = runCli(["eval", "run", "--root", root, "--matrix", matrixPath, "--out", outDir], {
+      LW_FAKE_MODEL: "1",
+    });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain("success");
+    expect(res.stdout).toContain("report.md");
+    const mdPath = path.join(outDir, "report.md");
+    const jsonPath = path.join(outDir, "report.json");
+    expect(fs.existsSync(mdPath)).toBe(true);
+    expect(fs.existsSync(jsonPath)).toBe(true);
+    const md = fs.readFileSync(mdPath, "utf8");
+    expect(md).toContain("FakeModel offline data");
+    expect(md).toContain("| Model | Harness | Runs |");
+    const parsed = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+    expect(parsed.rows).toHaveLength(6);
+    expect(parsed.summary).toHaveLength(2);
+  }, 60000);
+});

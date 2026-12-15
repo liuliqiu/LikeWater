@@ -4,6 +4,12 @@ coverage/
 *.tsbuildinfo
 .env
 .env.*
+!.env.example
 .DS_Store
 traces/
+runs/
+results/
+data/*
+!data/public-benchmarks/
+!data/public-benchmarks/**
 *.log

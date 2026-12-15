@@ -1,0 +1,21 @@
+id: cf-slugify
+kind: code-fix
+difficulty: 2
+input: |
+  slugify(text) in slugify.js should trim, lowercase, replace runs of non-alphanumeric characters with a single hyphen, and strip leading/trailing hyphens. The current version leaves repeated spaces and punctuation in place and fails the visible tests. Keep the export name slugify.
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - list_dir
+  - run_command
+budget:
+  maxUsd: 0.5
+  maxTurns: 12
+  maxLatencyMs: 180000
+workspace: workspace
+verifiers:
+  - type: command
+    cmd: |
+      cp ../verifiers/hidden.test.js .hidden.test.js && node --test slugify.test.js .hidden.test.js; code=$?; rm -f .hidden.test.js; exit $code
+    timeoutMs: 60000

@@ -1,0 +1,41 @@
+# Static model configuration for LikeWater P1.
+# API keys and base URLs are NEVER stored here; only the names of env vars.
+# See .env.example. Default model names below are examples for OpenAI-compatible
+# providers; edit `model:` to match the models offered by your endpoint.
+models:
+  - id: strong-a
+    provider: openai-compatible
+    baseUrlEnv: LW_BASE_URL
+    apiKeyEnv: LW_API_KEY
+    model: gpt-5
+    contextWindow: 400000
+    maxOutputTokens: 32768
+    costPerMTok: { in: 1.25, out: 10.0 }
+    capabilities: { tools: true, structuredOutput: true, streaming: false }
+    latencyP95Ms: 12000
+    tier: strong
+    notes: Strong execution + reporting model. Illustrative pricing; edit to your provider.
+  - id: mid-c
+    provider: openai-compatible
+    baseUrlEnv: LW_BASE_URL
+    apiKeyEnv: LW_API_KEY
+    model: gpt-5-mini
+    contextWindow: 200000
+    maxOutputTokens: 16384
+    costPerMTok: { in: 0.4, out: 1.6 }
+    capabilities: { tools: true, structuredOutput: true, streaming: false }
+    latencyP95Ms: 7000
+    tier: medium
+    notes: Optional middle-tier model (used if configured). Edit to your provider.
+  - id: cheap-b
+    provider: openai-compatible
+    baseUrlEnv: LW_BASE_URL
+    apiKeyEnv: LW_API_KEY
+    model: deepseek-chat
+    contextWindow: 128000
+    maxOutputTokens: 8192
+    costPerMTok: { in: 0.14, out: 0.28 }
+    capabilities: { tools: true, structuredOutput: true, streaming: false }
+    latencyP95Ms: 4000
+    tier: cheap
+    notes: Cheap model for estimation and cost-sensitive execution. Edit to your provider.

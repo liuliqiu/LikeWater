@@ -1,0 +1,21 @@
+id: cf-parse-query
+kind: code-fix
+difficulty: 2
+input: |
+  parseQuery(query) in query.js should parse a URL query string into an object of string values. Strip an optional leading "?", decode percent-escapes with decodeURIComponent, treat "+" as a space, and return {} for an empty string. The current version fails the visible tests. Keep the export name parseQuery.
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - list_dir
+  - run_command
+budget:
+  maxUsd: 0.5
+  maxTurns: 12
+  maxLatencyMs: 180000
+workspace: workspace
+verifiers:
+  - type: command
+    cmd: |
+      cp ../verifiers/hidden.test.js .hidden.test.js && node --test query.test.js .hidden.test.js; code=$?; rm -f .hidden.test.js; exit $code
+    timeoutMs: 60000

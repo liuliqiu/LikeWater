@@ -1,0 +1,5 @@
+taskset: core-v0
+models: [strong-a, cheap-b]
+harnesses: [execute-loose@1, execute-medium@1]
+repeats: 1
+reporter: deterministic
