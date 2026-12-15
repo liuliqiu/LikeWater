@@ -13,3 +13,5 @@ data/*
 !data/public-benchmarks/
 !data/public-benchmarks/**
 *.log
+
+!tasksets/**/*.log
