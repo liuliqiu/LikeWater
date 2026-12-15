@@ -1,0 +1,26 @@
+id: execute-freehand
+version: 1
+level: loose
+systemTemplate: |
+  Goal:
+  {{input}}
+  Workspace: {{workspace}}
+  Available tools:
+  {{tools}}
+  Acceptance criteria:
+  {{acceptance}}
+  How you do this is up to you: there are no prescribed steps or checkpoints, and the task is complete as soon as the acceptance criteria pass.
+tools:
+  allow:
+    - read_file
+    - write_file
+    - edit_file
+    - list_dir
+    - glob
+    - grep
+    - run_command
+maxTurns: 16
+escalationPolicy:
+  onVerificationFail: stronger-model
+createdBy: hand
+notes: Freehand harness; minimal scaffolding, maximum autonomy, all 7 tools, no prescribed process.

@@ -105,14 +105,18 @@ describe("HarnessCompiler", () => {
 });
 
 describe("harness templates in repo", () => {
-  it("loads the 4 hand-written templates", () => {
-    const library = new HarnessLibrary({ dir: path.join(REPO_ROOT, "harnesses") });
+  const library = new HarnessLibrary({ dir: path.join(REPO_ROOT, "harnesses") });
+
+  it("loads the 7 hand-written templates", () => {
     const specs = library.listSpecs();
     const refs = specs.map((s) => `${s.id}@${s.version}`);
     expect(refs).toEqual([
       "estimate-tight@1",
+      "execute-freehand@1",
       "execute-loose@1",
       "execute-medium@1",
+      "execute-opencode@1",
+      "execute-pi@1",
       "report-medium@1",
     ]);
     for (const spec of specs) {
@@ -125,5 +129,96 @@ describe("harness templates in repo", () => {
       "stronger-model",
     );
     expect(library.load("report-medium@1").spec.level).toBe("medium");
+  });
+
+  it("compiles execute-opencode with full tool set and environment guidance", () => {
+    const compiled = library.load("execute-opencode@1");
+    const spec = compiled.spec;
+    expect(spec.level).toBe("medium");
+    expect(spec.maxTurns).toBe(10);
+    expect(spec.tools.allow).toEqual([
+      "read_file",
+      "write_file",
+      "edit_file",
+      "list_dir",
+      "glob",
+      "grep",
+      "run_command",
+    ]);
+    expect(spec.escalationPolicy?.onVerificationFail).toBe("stronger-model");
+    expect(spec.steps).toBeUndefined();
+    expect(compiled.slots).toEqual(
+      expect.arrayContaining(["input", "workspace", "tools", "acceptance"]),
+    );
+    expect(spec.systemTemplate).toContain("OpenCode");
+    expect(spec.systemTemplate).toMatch(/read before you edit/i);
+    expect(spec.systemTemplate).toMatch(/date/i);
+    expect(spec.systemTemplate).toMatch(/commit/i);
+    expect(spec.systemTemplate).toMatch(/concise/i);
+  });
+
+  it("compiles execute-pi as a minimal three-sentence prompt", () => {
+    const compiled = library.load("execute-pi@1");
+    const spec = compiled.spec;
+    expect(spec.level).toBe("loose");
+    expect(spec.maxTurns).toBe(12);
+    expect(spec.tools.allow).toEqual(["read_file", "write_file", "edit_file", "run_command"]);
+    expect(spec.escalationPolicy?.onVerificationFail).toBe("stronger-model");
+    expect(spec.steps).toBeUndefined();
+    expect(spec.checkpoints).toBeUndefined();
+    const rendered = compiled.render({
+      input: "TASK",
+      workspace: "/w",
+      tools: "read_file",
+      acceptance: "tests pass",
+    });
+    const withoutSlotContent = rendered
+      .replace("TASK", "")
+      .replace("/w", "")
+      .replace("read_file", "")
+      .replace("tests pass", "");
+    const sentences = withoutSlotContent
+      .split(/[.!?]+/)
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0);
+    expect(sentences.length).toBeLessThanOrEqual(3);
+    expect(spec.systemTemplate).not.toMatch(/1\.|plan:/i);
+  });
+
+  it("compiles execute-freehand with all tools, no steps and autonomy wording", () => {
+    const compiled = library.load("execute-freehand@1");
+    const spec = compiled.spec;
+    expect(spec.level).toBe("loose");
+    expect(spec.maxTurns).toBe(16);
+    expect(spec.tools.allow).toEqual([
+      "read_file",
+      "write_file",
+      "edit_file",
+      "list_dir",
+      "glob",
+      "grep",
+      "run_command",
+    ]);
+    expect(spec.escalationPolicy?.onVerificationFail).toBe("stronger-model");
+    expect(spec.steps).toBeUndefined();
+    expect(spec.checkpoints).toBeUndefined();
+    expect(spec.systemTemplate).toMatch(/no prescribed steps/i);
+    expect(spec.systemTemplate).toMatch(/acceptance criteria pass/i);
+  });
+
+  it("lists the new harnesses through the library index", () => {
+    const entries = library.list();
+    expect(entries).toHaveLength(7);
+    expect(entries.map((e) => e.id)).toEqual([
+      "estimate-tight",
+      "execute-freehand",
+      "execute-loose",
+      "execute-medium",
+      "execute-opencode",
+      "execute-pi",
+      "report-medium",
+    ]);
+    const loaded = library.load("execute-freehand");
+    expect(loaded.allowedTools).toContain("grep");
   });
 });
