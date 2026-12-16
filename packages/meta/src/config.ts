@@ -27,6 +27,24 @@ export const MetaRoleConfigSchema = z.object({
   budgetUsd: z.number().nonnegative().optional(),
 });
 
+export const MetaModeSchema = z.enum(["fast", "thorough"]);
+export type MetaMode = z.infer<typeof MetaModeSchema>;
+
+export const ThoroughTriggerSchema = z.object({
+  difficultyErrorAbs: z.number().positive().default(2),
+  costRatio: z.number().positive().default(5),
+  latencyRatio: z.number().positive().default(5),
+});
+export type ThoroughTrigger = z.infer<typeof ThoroughTriggerSchema>;
+
+const META_DEFAULTS = {
+  estimator: { modelId: "cheap-b", harnessId: "estimate-tight@1" },
+  reporter: { modelId: "strong-a", harnessId: "report-medium@1" },
+  mode: "fast" as const,
+  explorationRate: 0.1,
+  thoroughTrigger: { difficultyErrorAbs: 2, costRatio: 5, latencyRatio: 5 },
+};
+
 export const ScoringConfigSchema = z
   .object({
     router: RouterConfigSchema.default({
@@ -42,11 +60,11 @@ export const ScoringConfigSchema = z
       .object({
         estimator: MetaRoleConfigSchema,
         reporter: MetaRoleConfigSchema,
+        mode: MetaModeSchema.default("fast"),
+        explorationRate: z.number().min(0).max(1).default(0.1),
+        thoroughTrigger: ThoroughTriggerSchema.default(META_DEFAULTS.thoroughTrigger),
       })
-      .default({
-        estimator: { modelId: "cheap-b", harnessId: "estimate-tight@1" },
-        reporter: { modelId: "strong-a", harnessId: "report-medium@1" },
-      }),
+      .default(META_DEFAULTS),
     scoring: z
       .object({
         samplePrior: z.number().positive().default(10),

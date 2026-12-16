@@ -24,6 +24,9 @@ meta:
     modelId: strong-a
     harnessId: report-medium@1
     budgetUsd: 0.05
+  mode: fast
+  explorationRate: 0.1
+  thoroughTrigger: { difficultyErrorAbs: 2, costRatio: 5, latencyRatio: 5 }
 
 scoring:
   # w_meas = n / (n + samplePrior); n=10 → 0.5 measured weight
