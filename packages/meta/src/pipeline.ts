@@ -13,12 +13,16 @@ import {
 } from "@likewater/core";
 import { HarnessLibrary } from "@likewater/harness";
 import {
+  allModelsUnavailableMessage,
+  cassetteModeFromEnv,
   createModelAdapter,
   type FakeStep,
   findModelConfig,
   isFakeModelEnv,
   loadModelsConfig,
   type ModelConfig,
+  type ModelPartition,
+  partitionAvailableModels,
 } from "@likewater/models";
 import { loadModelBlendedScores } from "./benchmarks.js";
 import { loadScoringConfig, type ScoringConfig } from "./config.js";
@@ -122,6 +126,7 @@ export class Pipeline {
   readonly library: HarnessLibrary;
   private readonly adapterFactory?: AdapterFactory;
   private readonly solutionDirName: string;
+  private readonly warnedUnavailable = new Set<string>();
 
   constructor(options: PipelineOptions) {
     this.rootDir = path.resolve(options.rootDir);
@@ -136,6 +141,71 @@ export class Pipeline {
 
   modelConfig(modelId: string): ModelConfig {
     return findModelConfig(this.models, modelId);
+  }
+
+  /** Partition configured models into live-usable and missing-credential sets. */
+  modelAvailability(): ModelPartition {
+    return partitionAvailableModels(this.models.models, this.env, {
+      fake: this.fake,
+      cassetteMode: cassetteModeFromEnv(this.env),
+    });
+  }
+
+  warnUnavailableModels(partition: ModelPartition): void {
+    for (const info of partition.unavailable) {
+      const key = `${info.model.id}:${info.availability.missingEnv.join(",")}`;
+      if (this.warnedUnavailable.has(key)) continue;
+      this.warnedUnavailable.add(key);
+      console.warn(
+        `Warning: model ${info.model.id} (provider ${info.availability.provider}) is unavailable: missing env ${info.availability.missingEnv.join(", ")}; excluding it from routing/eval.`,
+      );
+    }
+  }
+
+  private requireAvailableModels(): ModelPartition {
+    const partition = this.modelAvailability();
+    this.warnUnavailableModels(partition);
+    if (partition.available.length === 0) {
+      throw new Error(allModelsUnavailableMessage(partition.unavailable));
+    }
+    return partition;
+  }
+
+  private selectRoleModel(role: "estimator" | "reporter", configuredId: string): ModelConfig {
+    const partition = this.requireAvailableModels();
+    const exact = partition.available.find((model) => model.id === configuredId);
+    if (exact) return exact;
+    const unavailable = partition.unavailable.find((info) => info.model.id === configuredId);
+    const missing = unavailable
+      ? ` (missing ${unavailable.availability.missingEnv.join(", ")})`
+      : "";
+    const tierOrder =
+      role === "estimator" ? ["cheap", "medium", "strong"] : ["strong", "medium", "cheap"];
+    const fallback = [...partition.available].sort((a, b) => {
+      const aTier = tierOrder.indexOf(a.tier ?? "");
+      const bTier = tierOrder.indexOf(b.tier ?? "");
+      const aRank = aTier === -1 ? tierOrder.length : aTier;
+      const bRank = bTier === -1 ? tierOrder.length : bTier;
+      return aRank - bRank || a.id.localeCompare(b.id);
+    })[0]!;
+    console.warn(
+      `Warning: configured ${role} model ${configuredId} is unavailable${missing}; falling back to ${fallback.id}.`,
+    );
+    return fallback;
+  }
+
+  private explainUnavailableOverride(
+    modelId: string,
+    partition: ModelPartition,
+  ): Error | undefined {
+    const configured = this.models.models.some((model) => model.id === modelId);
+    if (!configured) return undefined;
+    if (partition.available.some((model) => model.id === modelId)) return undefined;
+    const info = partition.unavailable.find((entry) => entry.model.id === modelId);
+    if (!info) return undefined;
+    return new Error(
+      `Model "${modelId}" is unavailable: missing env ${info.availability.missingEnv.join(", ")}`,
+    );
   }
 
   createAdapter(
@@ -172,9 +242,9 @@ export class Pipeline {
     taskDir: string,
   ): Promise<import("@likewater/core").TaskEstimate> {
     const estimatorCfg = this.scoring.meta.estimator;
-    const config = this.modelConfig(estimatorCfg.modelId);
+    const config = this.selectRoleModel("estimator", estimatorCfg.modelId);
     const harness = this.library.load(estimatorCfg.harnessId);
-    const adapter = this.createAdapter(estimatorCfg.modelId, "estimate", task, taskDir);
+    const adapter = this.createAdapter(config.id, "estimate", task, taskDir);
     const estimator = new Estimator({
       adapter,
       harness,
@@ -201,9 +271,9 @@ export class Pipeline {
     const deps: RuntimeDeps = {
       estimate: async (ctx) => {
         const estimatorCfg = this.scoring.meta.estimator;
-        const config = this.modelConfig(estimatorCfg.modelId);
+        const config = this.selectRoleModel("estimator", estimatorCfg.modelId);
         const harness = this.library.load(estimatorCfg.harnessId);
-        const adapter = this.createAdapter(estimatorCfg.modelId, "estimate", ctx.task, ctx.taskDir);
+        const adapter = this.createAdapter(config.id, "estimate", ctx.task, ctx.taskDir);
         const estimator = new Estimator({
           adapter,
           harness,
@@ -214,6 +284,11 @@ export class Pipeline {
         return estimator.estimate(ctx);
       },
       route: (ctx) => {
+        const partition = this.requireAvailableModels();
+        if (options.modelId) {
+          const overrideError = this.explainUnavailableOverride(options.modelId, partition);
+          if (overrideError) throw overrideError;
+        }
         const harnesses = this.library.listSpecs();
         const modelScores = loadModelBlendedScores(this.rootDir);
         return routeTask(
@@ -221,7 +296,7 @@ export class Pipeline {
             task: ctx.task,
             estimate: ctx.estimate,
             modelScores,
-            models: this.models.models,
+            models: partition.available,
             harnesses,
             modelOverride: options.modelId,
             harnessOverride: options.harnessId,
@@ -243,13 +318,17 @@ export class Pipeline {
         const harness = this.library.load(reporterCfg.harnessId);
         const mode = ctx.reporterMode;
         let adapter: ModelAdapter | undefined;
+        let config: ModelConfig | undefined;
         if (mode === "auto") {
-          adapter = this.createAdapter(reporterCfg.modelId, "report", ctx.task, ctx.taskDir);
+          config = this.selectRoleModel("reporter", reporterCfg.modelId);
+          adapter = this.createAdapter(config.id, "report", ctx.task, ctx.taskDir);
+        } else {
+          config = this.models.models.find((model) => model.id === reporterCfg.modelId);
         }
         const reporter = new Reporter({
           adapter,
           harness,
-          modelConfig: this.modelConfig(reporterCfg.modelId),
+          modelConfig: config,
           reporterMode: mode,
         });
         return reporter.report(ctx);

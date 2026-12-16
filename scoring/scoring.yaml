@@ -10,6 +10,11 @@ router:
   outputTokensPerTurn: 500
   toolLatencyMs: 2000
 
+# Preferred providers are a tie-break only: they apply among candidates that
+# already passed the quality gate and never change the quality-gate outcome.
+routing:
+  preferredProviders: [aliyun-token-plan]
+
 meta:
   estimator:
     modelId: cheap-b

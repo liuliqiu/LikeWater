@@ -56,6 +56,7 @@ likewater run      --task <task.yaml> [--model m] [--harness h] [--dry-run]
 likewater score recompute [--from data/reports.jsonl]
 likewater score show [--task-class k]
 likewater calibration show [--kind k]
+likewater models list
 likewater harness list
 likewater harness show <id[@version]>
 likewater eval run --matrix <yaml> --out <dir>
@@ -73,22 +74,41 @@ pnpm exec likewater estimate --task tasksets/core-v0/de-invoice/task.yaml --json
 LW_FAKE_MODEL=1 pnpm exec likewater eval run --matrix matrix.yaml --out results/fake-v0
 pnpm exec likewater score show --task-class code-fix
 pnpm exec likewater calibration show --kind code-fix
+pnpm exec likewater models list
 pnpm exec likewater harness show execute-medium@1
 pnpm exec likewater replay --trace traces/2026-12-15/<traceId>.jsonl
 ```
 
-## 真实模型配置
+## 真实模型配置（多 provider / 多组 base URL + key）
 
-真实模型走 `ai` + `@ai-sdk/openai-compatible`（P1 仅实现 OpenAI-compatible 适配器；`models.yaml` 里 `provider: anthropic` 目前会被明确拒绝）。**key 与 base URL 只从环境变量读取，不进仓库**。
+真实模型走 `ai` + `@ai-sdk/openai-compatible`（P1 仅实现 OpenAI-compatible 适配器；`models.yaml` 里 `provider: anthropic` 目前会被明确拒绝）。**key 与 base URL 只从环境变量读取，不进仓库**；`models.yaml` 只保存环境变量名。
 
-1. 复制 `.env.example` 为 `.env`（已 gitignore），填入：
+`models/models.yaml` 用 `providers:` 声明命名凭据组，每个 provider 给出 `baseUrlEnv` / `apiKeyEnv`，模型用 `provider: <provider-id>` 引用。默认配置：
+
+- `aliyun-token-plan`（`ALIYUN_TP_BASE_URL` / `ALIYUN_TP_API_KEY`）：阿里云百炼 Token Plan 个人版，OpenAI 兼容，一个 base URL + 一个 `sk-sp-` 开头的 key。`strong-a` 用 `deepseek-v4.1-flash-1214`，`cheap-b` 用 `qwen3.8-flash`；两者是估计/执行/复盘的主力。
+- `deepseek-direct`（`DEEPSEEK_BASE_URL` / `DEEPSEEK_API_KEY`）：DeepSeek 官方直连，`deepseek-flash-direct`（`deepseek-flash`，tier strong）保留作对比。
+- 旧写法仍兼容：`provider: openai-compatible` + 模型条目自带 `baseUrlEnv` / `apiKeyEnv`（不写 provider 时默认 `LW_BASE_URL` / `LW_API_KEY`）。zod 会校验 `provider` 引用必须存在。
+
+1. 复制 `.env.example` 为 `.env`（已 gitignore），按需填入：
 
    ```sh
-   LW_BASE_URL=https://your-openai-compatible-endpoint/v1
-   LW_API_KEY=...
+   # 阿里云百炼 Token Plan（个人版，OpenAI 兼容）；key 以 sk-sp- 开头
+   ALIYUN_TP_BASE_URL=https://your-aliyun-token-plan-endpoint/v1
+   ALIYUN_TP_API_KEY=...
+   # DeepSeek 官方直连（对比模型 deepseek-flash-direct）
+   DEEPSEEK_BASE_URL=https://api.deepseek.com/v1
+   DEEPSEEK_API_KEY=...
    ```
 
-2. 编辑 `models/models.yaml`：每个模型条目声明 `id`、`provider: openai-compatible`、`baseUrlEnv`/`apiKeyEnv`、`model`（服务商模型名）、`contextWindow`、`costPerMTok{in,out}`、`capabilities{tools,structuredOutput}`、`latencyP95Ms`、`tier`。主人需要提供：一个 base URL、一个 key、强/便宜两个模型名，分别填到 `strong-a` 和 `cheap-b` 的 `model:`（`mid-c` 可选，可删）。价格用于成本估算与 cost_est，请按实际价格改。
+   只配阿里云一组时，`deepseek-flash-direct` 会因缺 `DEEPSEEK_*` 被标为不可用并自动剔除，不影响主力模型运行。`.env.example` 也保留了 fake/cassette 说明。
+
+2. 查看模型与凭据状态：
+
+   ```sh
+   pnpm exec likewater models list
+   ```
+
+   输出每个模型的 id、tier、provider、服务商模型名、凭据是否齐全，以及缺失的 env 名（不打印 key）。`models/models.yaml` 中每个模型还可配 `contextWindow`、`maxOutputTokens`、`costPerMTok{in,out}`、`capabilities{tools,structuredOutput}`、`latencyP95Ms`、`tier`、`notes`。价格用于成本估算与 cost_est：`strong-a` 用阿里云 Token Plan 忙时国际站价（夜间 22:00–08:00 5 折），`cheap-b` 用 ¥1/¥3 折算美元，`deepseek-flash-direct` 沿用原 `deepseek-flash` 价格；请按实际账单调整。
 
 3. 不需要 `LW_FAKE_MODEL`，直接运行：
 
@@ -98,7 +118,9 @@ pnpm exec likewater replay --trace traces/2026-12-15/<traceId>.jsonl
    pnpm exec likewater eval run --matrix matrix.yaml --out results/live-<date>
    ```
 
-`likewater run` 默认先调 `cheap-b` + `estimate-tight@1` 做估计，Router v0 分派执行模型与 harness；执行失败按 harness 的 `escalationPolicy` 升级到更强模型一次；复盘默认 `strong-a` + `report-medium@1`，失败自动回退确定性 Reporter；`--reporter deterministic` 可强制确定性复盘。估计/复盘结构化输出失败会重试一次并最终回退，不会打断链路。
+**缺凭据降级**：配置解析不会因缺 env 崩溃。`models list` 会标出每个模型缺哪个 env；路由与评测时自动剔除不可用模型并向 stderr 打警告；只有全部模型都不可用时才报错，错误信息列出缺失的 env 名。`scoring/scoring.yaml` 的 `routing.preferredProviders: [aliyun-token-plan]` 只作为同质量候选的 tie-break，不改变质量门槛结论。`LW_FAKE_MODEL=1` 演示模式和 cassette replay 不需要任何凭据，不受缺失 env 影响。
+
+`likewater run` 默认先调 `cheap-b` + `estimate-tight@1` 做估计，Router v0 分派执行模型与 harness；执行失败按 harness 的 `escalationPolicy` 升级到更强模型一次；复盘默认 `strong-a` + `report-medium@1`，失败自动回退确定性 Reporter；`--reporter deterministic` 可强制确定性复盘。若配置的估计/复盘模型不可用，会警告并回退到其它可用模型。估计/复盘结构化输出失败会重试一次并最终回退，不会打断链路。
 
 ### Cassette 录制/回放
 
@@ -124,8 +146,8 @@ packages/
   eval/      # taskset 加载、矩阵执行器、report.md/json 渲染
   cli/       # likewater 命令入口
 harnesses/            # 7 个手写模板 estimate-tight@1 / execute-loose@1 / execute-medium@1 / report-medium@1 / execute-opencode@1 / execute-pi@1 / execute-freehand@1 + index.json
-models/models.yaml    # 模型静态配置（仅 env 变量名，无 key）
-scoring/scoring.yaml  # Router 阈值 qualityFloor/qualityTolerance/timeWeight 与 meta 路由模型
+models/models.yaml    # providers 凭据组 + 模型静态配置（仅 env 变量名，无 key）
+scoring/scoring.yaml  # Router 阈值、routing.preferredProviders 与 meta 路由模型
 tasksets/core-v0/     # 12 个任务：code-fix 5 / data-extract 4 / refactor 3
 data/public-benchmarks/models.yaml  # 静态先验分（P1 手填示例值）
 data/ traces/ runs/ results/         # 运行产物（gitignore；保留 data/public-benchmarks）
@@ -163,7 +185,7 @@ pnpm exec tsc --noEmit -p tsconfig.json
 pnpm lint
 ```
 
-当前共 82 个 vitest 测试（core 22、harness 16、models 13、meta 23、eval 4、cli 4），覆盖 schema/trace、compiler lint、library 版本不覆盖、router 字典序与硬约束、scoring/calibration、三种 verifier、工具路径越界/超时/截断、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter 本地 mock 服务与 cassette 回放、taskset 12 题参考解、eval 矩阵小集、CLI e2e。
+当前共 96 个 vitest 测试（core 22、harness 16、models 18、meta 29、eval 4、cli 7），覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/preferred provider tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter 本地 mock 服务与 cassette 回放、taskset 12 题参考解、eval 矩阵小集、CLI e2e 与 `models list`。
 
 ## 已知限制
 

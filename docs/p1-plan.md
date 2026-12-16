@@ -110,7 +110,7 @@ interface ExecutionReport {
 ## 3. 模型适配（models 包）
 
 - `ModelAdapter`：`{ id, capabilities, call(req): Promise<ModelResponse> }`。
-- `AiSdkAdapter`：`ai` + `@ai-sdk/openai-compatible`（P1 主用，覆盖 OpenAI/DeepSeek 等）；`@ai-sdk/anthropic` 可选。`models.yaml` 每项声明：`id, provider, baseUrlEnv, apiKeyEnv, model, contextWindow, costPerMTok{in,out}, capabilities{tools,structuredOutput}`；key 只从环境变量读，不进库。
+- `AiSdkAdapter`：`ai` + `@ai-sdk/openai-compatible`（P1 主用，覆盖 OpenAI/DeepSeek/阿里云 Token Plan 等 OpenAI 兼容端点）；`@ai-sdk/anthropic` 可选。`models.yaml` 的 `providers` 声明命名凭据组（`baseUrlEnv, apiKeyEnv`），每项模型用 `provider` 引用，或沿用旧写法 `provider: openai-compatible` + 模型自带 `baseUrlEnv/apiKeyEnv`。模型另声明 `id, model, contextWindow, costPerMTok{in,out}, capabilities{tools,structuredOutput}` 等；key 只从环境变量读，不进库。缺 env 的模型标记不可用并在路由前剔除。
 - `FakeAdapter`：脚本化响应（按轮次返回预设文本/工具调用），确定性、无网络。
 - `Cassette`：录制真实调用的 request/response 到 `tests/fixtures/cassettes/*.json`，测试里回放（环境变量 `LW_CASSETTE=replay`）。
 - 结构化输出（估计/复盘）：`generateObject` + zod；解析失败重试 1 次（附错误），仍失败 → 走确定性回退（见 §6）。
@@ -169,9 +169,11 @@ latency_est = 模型 p95 延迟 × 预计轮数 + 工具/verifier 预计耗时
    - 保留 `P_success ≥ qualityFloor`（默认 0.8）的候选；
    - 若达标的超过一个，再只保留 `P_success ≥ max(P_success) − qualityTolerance`（默认 0.05）的候选——不为省钱去选明显更可能失败的；
    - 没有人达标 → 取 `P_success` 最高的那个，并把升级目标设为更强模型（`fallback`）。
-3. **成本 + 时间（只在质量达标的候选里比）**：取 `composite = cost_est + timeWeight × latency_est` 最小者；`timeWeight` 默认 0.01 美元/秒（1 分钟 ≈ $0.6，可配）；composite 并列时取 `P_success` 高者。
+3. **成本 + 时间（只在质量达标的候选里比）**：取 `composite = cost_est + timeWeight × latency_est` 最小者；`timeWeight` 默认 0.01 美元/秒（1 分钟 ≈ $0.6，可配）；composite 并列时先按 preferred provider 做 tie-break（见下），再取 `P_success` 高者。
+   - **Preferred provider tie-break**：`scoring/scoring.yaml` 的 `routing.preferredProviders`（当前 `[aliyun-token-plan]`）只在已通过质量门槛、且 `composite` 并列的候选之间优先选择（同质量候选里的并列打破规则），**不改变质量门槛/容差结论**，也不会让低于质量门槛的候选胜出。
+   - 缺凭据的模型在进入 Router 之前就被剔除并打警告，不参与硬约束/质量门槛/成本比较；全部模型都不可用时才报错并列出缺失的 env。
 
-- 三个阈值放 `scoring/scoring.yaml`（`qualityFloor` / `qualityTolerance` / `timeWeight`），可调。
+- 三个阈值放 `scoring/scoring.yaml`（`qualityFloor` / `qualityTolerance` / `timeWeight`），可调；`routing.preferredProviders` 只作 tie-break。
 - `dispatch.decided` 里记录每个候选的 `P_success / cost_est / latency_est / composite`、是否过门槛、被淘汰的理由，以及最终 `reasons[]`。
 - 升级目标：`fallback` = 若存在另一更强模型则选之。
 

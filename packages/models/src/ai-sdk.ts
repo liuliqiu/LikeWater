@@ -140,14 +140,14 @@ export class AiSdkAdapter implements ModelAdapter {
   private readonly aiModel: ReturnType<ReturnType<typeof createOpenAICompatible>>;
 
   constructor(config: ModelConfig, env: NodeJS.ProcessEnv = process.env) {
-    if (config.provider !== "openai-compatible") {
+    if (config.provider === "anthropic" || config.provider === "fake") {
       throw new Error(
-        `AiSdkAdapter only supports provider "openai-compatible" in P1 (got "${config.provider}" for ${config.id})`,
+        `AiSdkAdapter only supports OpenAI-compatible providers in P1 (got "${config.provider}" for ${config.id})`,
       );
     }
     const baseUrlEnv = config.baseUrlEnv ?? "LW_BASE_URL";
     const apiKeyEnv = config.apiKeyEnv ?? "LW_API_KEY";
-    const baseURL = env[baseUrlEnv];
+    const baseURL = env[baseUrlEnv] ?? env.LW_BASE_URL;
     const apiKey = env[apiKeyEnv];
     if (!baseURL) {
       throw new Error(`Missing base URL env var ${baseUrlEnv} for model ${config.id}`);

@@ -15,9 +15,22 @@ export const ModelCapabilitiesConfigSchema = z.object({
   modalities: z.array(z.string()).optional(),
 });
 
+/**
+ * Named provider credentials. Only environment variable names are stored here;
+ * secrets stay in the environment (or a gitignored .env).
+ */
+export const ProviderConfigSchema = z.object({
+  baseUrlEnv: z.string().min(1),
+  apiKeyEnv: z.string().min(1),
+});
+export type ProviderConfig = z.infer<typeof ProviderConfigSchema>;
+
+/** Built-in provider identifiers kept for backward compatibility. */
+export const BUILTIN_PROVIDERS = ["openai-compatible", "anthropic", "fake"] as const;
+
 export const ModelConfigSchema = z.object({
   id: z.string().min(1),
-  provider: z.enum(["openai-compatible", "anthropic", "fake"]).default("openai-compatible"),
+  provider: z.string().min(1).default("openai-compatible"),
   baseUrlEnv: z.string().optional(),
   apiKeyEnv: z.string().optional(),
   model: z.string().min(1),
@@ -31,9 +44,36 @@ export const ModelConfigSchema = z.object({
 });
 export type ModelConfig = z.infer<typeof ModelConfigSchema>;
 
-export const ModelsConfigSchema = z.object({
+const ModelsConfigObjectSchema = z.object({
+  providers: z.record(z.string(), ProviderConfigSchema).default({}),
   models: z.array(ModelConfigSchema).min(1),
 });
+
+export const ModelsConfigSchema = ModelsConfigObjectSchema.superRefine((config, ctx) => {
+  config.models.forEach((model, index) => {
+    const isBuiltin = (BUILTIN_PROVIDERS as readonly string[]).includes(model.provider);
+    if (!isBuiltin && !Object.hasOwn(config.providers, model.provider)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["models", index, "provider"],
+        message: `Model "${model.id}" references unknown provider "${model.provider}". Define it under providers: or use a built-in provider (${BUILTIN_PROVIDERS.join(", ")}).`,
+      });
+    }
+  });
+}).transform((config) => ({
+  ...config,
+  // Normalize named providers into each model's effective env var names so
+  // downstream code can resolve credentials without threading providers around.
+  models: config.models.map((model) => {
+    const provider = config.providers[model.provider];
+    if (!provider) return model;
+    return {
+      ...model,
+      baseUrlEnv: provider.baseUrlEnv,
+      apiKeyEnv: provider.apiKeyEnv,
+    };
+  }),
+}));
 export type ModelsConfig = z.infer<typeof ModelsConfigSchema>;
 
 export function loadModelsConfig(filePath: string): ModelsConfig {
@@ -49,6 +89,89 @@ export function findModelConfig(config: ModelsConfig, modelId: string): ModelCon
     );
   }
   return found;
+}
+
+export interface ModelAvailability {
+  available: boolean;
+  provider: string;
+  baseUrlEnv?: string;
+  apiKeyEnv?: string;
+  missingEnv: string[];
+}
+
+export interface AvailabilityOptions {
+  fake?: boolean;
+  cassetteMode?: "record" | "replay" | "passthrough";
+}
+
+/**
+ * Check whether a model has the environment variables it needs to run live.
+ * Fake mode, the built-in fake provider, and cassette replay need no credentials.
+ */
+export function getModelAvailability(
+  model: ModelConfig,
+  env: NodeJS.ProcessEnv = process.env,
+  options: AvailabilityOptions = {},
+): ModelAvailability {
+  const baseUrlEnv = model.baseUrlEnv ?? "LW_BASE_URL";
+  const apiKeyEnv = model.apiKeyEnv ?? "LW_API_KEY";
+  if (options.fake || model.provider === "fake" || options.cassetteMode === "replay") {
+    return {
+      available: true,
+      provider: model.provider,
+      baseUrlEnv,
+      apiKeyEnv,
+      missingEnv: [],
+    };
+  }
+  const missingEnv: string[] = [];
+  if (!env[baseUrlEnv]?.trim()) missingEnv.push(baseUrlEnv);
+  if (!env[apiKeyEnv]?.trim()) missingEnv.push(apiKeyEnv);
+  return {
+    available: missingEnv.length === 0,
+    provider: model.provider,
+    baseUrlEnv,
+    apiKeyEnv,
+    missingEnv,
+  };
+}
+
+export interface UnavailableModelInfo {
+  model: ModelConfig;
+  availability: ModelAvailability;
+}
+
+export interface ModelPartition {
+  available: ModelConfig[];
+  unavailable: UnavailableModelInfo[];
+}
+
+export function partitionAvailableModels(
+  models: ModelConfig[],
+  env: NodeJS.ProcessEnv = process.env,
+  options: AvailabilityOptions = {},
+): ModelPartition {
+  const available: ModelConfig[] = [];
+  const unavailable: UnavailableModelInfo[] = [];
+  for (const model of models) {
+    const availability = getModelAvailability(model, env, options);
+    if (availability.available) available.push(model);
+    else unavailable.push({ model, availability });
+  }
+  return { available, unavailable };
+}
+
+export function formatMissingCredentials(unavailable: UnavailableModelInfo[]): string {
+  return unavailable
+    .map(
+      ({ model, availability }) =>
+        `${model.id} (provider ${availability.provider}; missing ${availability.missingEnv.join(", ")})`,
+    )
+    .join("; ");
+}
+
+export function allModelsUnavailableMessage(unavailable: UnavailableModelInfo[]): string {
+  return `No usable models: all configured models are missing credentials. ${formatMissingCredentials(unavailable)}. Set the missing environment variables (see .env.example) or enable LW_FAKE_MODEL=1 for offline demo mode.`;
 }
 
 export function resolveModelsConfigPath(rootDir: string): string {

@@ -18,6 +18,7 @@ import {
   Pipeline,
   recomputeScores,
 } from "@likewater/meta";
+import { getModelAvailability, loadModelsConfig } from "@likewater/models";
 
 interface ParsedArgs {
   positional: string[];
@@ -272,6 +273,34 @@ function cmdCalibrationShow(parsed: ParsedArgs): void {
   }
 }
 
+function cmdModelsList(parsed: ParsedArgs): void {
+  const rootDir = resolveRoot(parsed);
+  maybeLoadEnv(rootDir);
+  const config = loadModelsConfig(path.join(rootDir, "models", "models.yaml"));
+  const headers = ["id", "tier", "provider", "model", "credentials", "missing env"];
+  const rows = config.models.map((model) => {
+    const availability = getModelAvailability(model, process.env);
+    return [
+      model.id,
+      model.tier ?? "-",
+      model.provider,
+      model.model,
+      availability.available ? "ready" : "missing",
+      availability.available ? "-" : availability.missingEnv.join(", "),
+    ];
+  });
+  const widths = headers.map((header, index) =>
+    Math.max(header.length, ...rows.map((row) => row[index]?.length ?? 0)),
+  );
+  const formatRow = (row: string[]) =>
+    row
+      .map((cell, index) => cell.padEnd(widths[index] ?? 0))
+      .join("  ")
+      .trimEnd();
+  console.log(formatRow(headers));
+  for (const row of rows) console.log(formatRow(row));
+}
+
 function cmdHarnessList(parsed: ParsedArgs): void {
   const rootDir = resolveRoot(parsed);
   const library = new HarnessLibrary({ dir: path.join(rootDir, "harnesses") });
@@ -366,6 +395,7 @@ Usage:
   likewater score recompute [--from data/reports.jsonl]
   likewater score show [--task-class k]
   likewater calibration show [--kind k]
+  likewater models list
   likewater harness list
   likewater harness show <id[@version]>
   likewater eval run --matrix <yaml> --out <dir>
@@ -410,6 +440,12 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         return 0;
       }
       throw new Error("calibration requires subcommand show");
+    case "models":
+      if (sub === "list") {
+        cmdModelsList(parsed);
+        return 0;
+      }
+      throw new Error("models requires subcommand list");
     case "harness":
       if (sub === "list") {
         cmdHarnessList(parsed);

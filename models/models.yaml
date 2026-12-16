@@ -1,12 +1,53 @@
 # Static model configuration for LikeWater P1.
 # API keys and base URLs are NEVER stored here; only the names of env vars.
-# See .env.example. Default model names below are examples for OpenAI-compatible
-# providers; edit `model:` to match the models offered by your endpoint.
+# See .env.example.
+#
+# Providers hold credential env var names. Models reference a provider by id.
+# Legacy style is also supported: provider: openai-compatible plus per-model
+# baseUrlEnv / apiKeyEnv.
+providers:
+  # Alibaba Cloud Bailian Token Plan (personal subscription), OpenAI-compatible:
+  # one base URL + one API key (starts with sk-sp-).
+  aliyun-token-plan:
+    baseUrlEnv: ALIYUN_TP_BASE_URL
+    apiKeyEnv: ALIYUN_TP_API_KEY
+  # DeepSeek official direct API, kept for comparison runs.
+  deepseek-direct:
+    baseUrlEnv: DEEPSEEK_BASE_URL
+    apiKeyEnv: DEEPSEEK_API_KEY
+
 models:
+  # Primary strong model. Pricing source: Alibaba Cloud Bailian Token Plan
+  # (international site, busy-hours list price, 2026-12): USD 0.283 / 1.131
+  # per million input / output tokens. Night discount 22:00-08:00 is 50% off
+  # (costPerMTok below records the busy-hours price so estimates stay conservative).
   - id: strong-a
-    provider: openai-compatible
-    baseUrlEnv: LW_BASE_URL
-    apiKeyEnv: LW_API_KEY
+    provider: aliyun-token-plan
+    model: deepseek-v4.1-flash-1214
+    contextWindow: 1000000
+    maxOutputTokens: 32768
+    costPerMTok: { in: 0.283, out: 1.131 }
+    capabilities: { tools: true, structuredOutput: true, streaming: false }
+    latencyP95Ms: 12000
+    tier: strong
+    notes: Strong primary model via Alibaba Cloud Token Plan (night 22:00-08:00 50% off; busy-hours price used here).
+  # Primary cheap model. Pricing source: Alibaba Cloud Bailian Token Plan
+  # qwen3.8-flash list price CNY 1 / 3 per million input / output tokens,
+  # converted at ~7.15 CNY/USD to USD 0.14 / 0.42 (rounded up).
+  - id: cheap-b
+    provider: aliyun-token-plan
+    model: qwen3.8-flash
+    contextWindow: 1000000
+    maxOutputTokens: 32768
+    costPerMTok: { in: 0.14, out: 0.42 }
+    capabilities: { tools: true, structuredOutput: true, streaming: false }
+    latencyP95Ms: 6000
+    tier: cheap
+    notes: Cheap primary model via Alibaba Cloud Token Plan (CNY 1/3 per MTok converted to USD).
+  # DeepSeek official direct endpoint, comparison model; pricing unchanged from
+  # the original strong-a deepseek-flash configuration (illustrative list price).
+  - id: deepseek-flash-direct
+    provider: deepseek-direct
     model: deepseek-flash
     contextWindow: 400000
     maxOutputTokens: 32768
@@ -14,28 +55,14 @@ models:
     capabilities: { tools: true, structuredOutput: true, streaming: false }
     latencyP95Ms: 12000
     tier: strong
-    notes: Strong execution + reporting model. Illustrative pricing; edit to your provider.
-  - id: mid-c
-    provider: openai-compatible
-    baseUrlEnv: LW_BASE_URL
-    apiKeyEnv: LW_API_KEY
-    model: gpt-5-mini
-    contextWindow: 200000
-    maxOutputTokens: 16384
-    costPerMTok: { in: 0.4, out: 1.6 }
-    capabilities: { tools: true, structuredOutput: true, streaming: false }
-    latencyP95Ms: 7000
-    tier: medium
-    notes: Optional middle-tier model (used if configured). Edit to your provider.
-  - id: cheap-b
-    provider: openai-compatible
-    baseUrlEnv: LW_BASE_URL
-    apiKeyEnv: LW_API_KEY
-    model: deepseek-chat
-    contextWindow: 128000
-    maxOutputTokens: 8192
-    costPerMTok: { in: 0.14, out: 0.28 }
-    capabilities: { tools: true, structuredOutput: true, streaming: false }
-    latencyP95Ms: 4000
-    tier: cheap
-    notes: Cheap model for estimation and cost-sensitive execution. Edit to your provider.
+    notes: DeepSeek official direct comparison model (same pricing as the original deepseek-flash entry).
+  # Example only (disabled): optional middle-tier model.
+  # - id: mid-c-example
+  #   provider: aliyun-token-plan
+  #   model: replace-with-a-medium-tier-model
+  #   contextWindow: 200000
+  #   maxOutputTokens: 16384
+  #   costPerMTok: { in: 0.4, out: 1.6 }
+  #   capabilities: { tools: true, structuredOutput: true, streaming: false }
+  #   latencyP95Ms: 7000
+  #   tier: medium

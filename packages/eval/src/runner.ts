@@ -9,6 +9,7 @@ import {
   writeTextFile,
 } from "@likewater/core";
 import { type AdapterFactory, Pipeline, recomputeScores } from "@likewater/meta";
+import { allModelsUnavailableMessage } from "@likewater/models";
 import { loadMatrix, loadTaskset, type MatrixConfig } from "./taskset.js";
 
 export interface MatrixRow {
@@ -172,7 +173,7 @@ export async function runMatrix(options: RunMatrixOptions): Promise<{
   reportMdPath: string;
   markdown: string;
 }> {
-  const matrix =
+  let matrix =
     options.matrix ?? loadMatrix(options.matrixPath ?? path.join(options.rootDir, "matrix.yaml"));
   const taskset = loadTaskset(options.rootDir, matrix.taskset, {
     tasks: matrix.tasks,
@@ -187,6 +188,27 @@ export async function runMatrix(options: RunMatrixOptions): Promise<{
     fake: options.fake,
     adapterFactory: options.adapterFactory,
   });
+  const selection = pipeline.modelAvailability();
+  pipeline.warnUnavailableModels(selection);
+  const configuredIds = new Set(pipeline.models.models.map((model) => model.id));
+  const unknown = matrix.models.find((modelId) => !configuredIds.has(modelId));
+  if (unknown) {
+    throw new Error(
+      `Unknown model id "${unknown}". Configured: ${pipeline.models.models.map((m) => m.id).join(", ")}`,
+    );
+  }
+  const availableIds = new Set(selection.available.map((model) => model.id));
+  const requestedModels = [...matrix.models];
+  const usableModels = requestedModels.filter((modelId) => availableIds.has(modelId));
+  if (usableModels.length !== requestedModels.length) {
+    matrix = { ...matrix, models: usableModels };
+  }
+  if (usableModels.length === 0) {
+    const unavailable = selection.unavailable.filter((info) =>
+      requestedModels.includes(info.model.id),
+    );
+    throw new Error(allModelsUnavailableMessage(unavailable));
+  }
   const rows: MatrixRow[] = [];
   for (let repeat = 1; repeat <= matrix.repeats; repeat += 1) {
     for (const entry of taskset.tasks) {
