@@ -223,6 +223,8 @@ export const TraceEventSchema = z.discriminatedUnion("type", [
     ...traceBase,
     type: z.literal("estimate.produced"),
     estimate: TaskEstimateSchema,
+    mode: z.enum(["fast", "thorough"]).optional(),
+    exploration: z.boolean().optional(),
   }),
   z.object({
     ...traceBase,

@@ -47,6 +47,8 @@ export interface PipelineOptions {
   fake?: boolean;
   adapterFactory?: AdapterFactory;
   solutionDirName?: string;
+  /** Optional random source for estimator exploration (tests / determinism). */
+  rng?: () => number;
 }
 
 export interface PipelineRunOptions extends Omit<RunTaskOptions, "rootDir" | "task" | "taskDir"> {
@@ -133,6 +135,7 @@ export class Pipeline {
   readonly library: HarnessLibrary;
   private readonly adapterFactory?: AdapterFactory;
   private readonly solutionDirName: string;
+  private readonly rng?: () => number;
   private readonly warnedUnavailable = new Set<string>();
 
   constructor(options: PipelineOptions) {
@@ -144,6 +147,7 @@ export class Pipeline {
     this.library = new HarnessLibrary({ dir: path.join(this.rootDir, "harnesses") });
     this.adapterFactory = options.adapterFactory;
     this.solutionDirName = options.solutionDirName ?? "solution";
+    this.rng = options.rng;
   }
 
   modelConfig(modelId: string): ModelConfig {
@@ -259,6 +263,8 @@ export class Pipeline {
       routerConfig: this.scoring.router,
       calibration: loadCalibration(this.rootDir),
       mode: this.scoring.meta.mode,
+      explorationRate: this.scoring.meta.explorationRate,
+      rng: this.rng,
       estimatesFile: path.join(this.rootDir, "data", "estimates.jsonl"),
     });
     return estimator.estimate({ task, taskDir });
@@ -306,9 +312,16 @@ export class Pipeline {
           routerConfig: this.scoring.router,
           calibration: loadCalibration(this.rootDir),
           mode: this.scoring.meta.mode,
+          explorationRate: this.scoring.meta.explorationRate,
+          rng: this.rng,
           estimatesFile: path.join(this.rootDir, "data", "estimates.jsonl"),
         });
-        return estimator.estimate(ctx);
+        const estimate = await estimator.estimate(ctx);
+        return {
+          estimate,
+          mode: estimator.lastMeta.mode,
+          exploration: estimator.lastMeta.exploration,
+        };
       },
       route: (ctx) => {
         const partition = this.requireAvailableModels();
