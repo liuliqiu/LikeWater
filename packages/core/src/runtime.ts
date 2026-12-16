@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { loadYamlFile } from "./config.js";
 import type { ModelAdapter, ModelMessage, ModelResponse, ModelToolCall } from "./model.js";
 import { buildDeterministicReport, fallbackEstimate } from "./report.js";
 import {
@@ -10,9 +11,11 @@ import {
   ExecutionReportSchema,
   type HarnessSpec,
   type Outcome,
+  type SessionCounters,
   type SessionState,
   type TaskEstimate,
   type TaskSpec,
+  TaskSpecSchema,
   type TraceEvent,
 } from "./schema.js";
 import { ALL_TOOL_NAMES, ToolRegistry, ToolRejectedError } from "./tools.js";
@@ -81,6 +84,19 @@ export interface RunTaskOptions {
   date?: string;
 }
 
+export interface ResumeTaskOptions {
+  rootDir: string;
+  /** Previously persisted session state (validated by the caller). */
+  session: SessionState;
+  /** Absolute turn cap for this resumed segment; defaults to session.turns + harness.maxTurns. */
+  maxTurns?: number;
+  noReport?: boolean;
+  allowIrreversible?: boolean;
+  reporterMode?: "auto" | "deterministic";
+  signal?: AbortSignal;
+  date?: string;
+}
+
 export interface RunResult {
   traceId: string;
   tracePath: string;
@@ -128,6 +144,88 @@ function copyDirIfExists(src: string, dest: string): void {
   fs.cpSync(src, dest, { recursive: true });
 }
 
+interface MutableSessionState {
+  traceId: string;
+  taskId: string;
+  taskDir: string;
+  workspaceDir: string;
+  modelId: string;
+  harnessId: string;
+  turns: number;
+  maxTurns: number;
+  messages: ModelMessage[];
+  counters: SessionCounters;
+  estimate?: TaskEstimate;
+  decision?: DispatchDecision;
+}
+
+interface ExecutionSetup {
+  rootDir: string;
+  task: TaskSpec;
+  taskDir: string;
+  trace: TraceWriter;
+  runDir: string;
+  workspaceDir: string;
+  sessionFile: string;
+  sessionState: MutableSessionState;
+  decision: DispatchDecision;
+  estimate: TaskEstimate;
+  harness: CompiledHarnessView;
+  startedAt: number;
+  /** Turns already consumed before this segment (0 for fresh runs). */
+  startTurns: number;
+  /** Turn cap for this segment (absolute turn number). */
+  turnLimit: number;
+  /** Cost already present in the trace before this segment started. */
+  baseCostUsd: number;
+  noReport?: boolean;
+  reporterMode: "auto" | "deterministic";
+  signal?: AbortSignal;
+}
+
+interface LoopOutcome {
+  outcome: Outcome;
+  turns: number;
+  actual: ActualMetrics;
+  lastError?: string;
+  reportMaxTurns: number;
+  /** True when the run stopped solely because the turn cap was reached. */
+  paused: boolean;
+}
+
+type FinishFn = (
+  outcome: Outcome,
+  estimate: TaskEstimate,
+  extra?: Partial<Pick<RunResult, "decision" | "report" | "turns">>,
+  status?: "running" | "finished",
+) => RunResult;
+
+function serializeSession(
+  state: MutableSessionState,
+  traceFile: string,
+  status: "running" | "finished",
+  outcome?: Outcome,
+): SessionState {
+  return {
+    version: 1,
+    traceId: state.traceId,
+    taskId: state.taskId,
+    taskDir: path.resolve(state.taskDir),
+    workspaceDir: path.resolve(state.workspaceDir),
+    modelId: state.modelId,
+    harnessId: state.harnessId,
+    turns: state.turns,
+    maxTurns: state.maxTurns,
+    messages: state.messages,
+    counters: { ...state.counters },
+    estimate: state.estimate,
+    decision: state.decision,
+    status,
+    outcome,
+    traceFile: path.resolve(traceFile),
+  };
+}
+
 export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promise<RunResult> {
   const { task, taskDir, rootDir } = options;
   const traceId = options.traceId ?? generateTraceId();
@@ -144,17 +242,18 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
   } else {
     ensureDir(workspaceDir);
   }
-  const taskVerifiersDir = path.join(taskDir, "verifiers");
 
-  // Session state is persisted to runs/<traceId>/session.json so a future
-  // resume can pick up exactly where this run left off. Written atomically at
-  // run start, after every turn, and when the run finishes.
-  const sessionState = {
+  const sessionFile = path.join(runDir, "session.json");
+  const sessionState: MutableSessionState = {
+    traceId,
+    taskId: task.id,
+    taskDir,
+    workspaceDir,
     modelId: options.modelId ?? "unassigned",
     harnessId: options.harnessId ?? "unassigned",
     turns: 0,
     maxTurns: 0,
-    messages: [] as ModelMessage[],
+    messages: [],
     counters: {
       toolCalls: 0,
       toolFailures: 0,
@@ -162,30 +261,14 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
       verificationsFailed: 0,
       escalations: 0,
     },
-    estimate: undefined as TaskEstimate | undefined,
-    decision: undefined as DispatchDecision | undefined,
+    estimate: undefined,
+    decision: undefined,
   };
-  const sessionFile = path.join(runDir, "session.json");
   const writeSession = (status: "running" | "finished", outcome?: Outcome): void => {
-    const state: SessionState = {
-      version: 1,
-      traceId,
-      taskId: task.id,
-      taskDir: path.resolve(taskDir),
-      workspaceDir: path.resolve(workspaceDir),
-      modelId: sessionState.modelId,
-      harnessId: sessionState.harnessId,
-      turns: sessionState.turns,
-      maxTurns: sessionState.maxTurns,
-      messages: sessionState.messages,
-      counters: { ...sessionState.counters },
-      estimate: sessionState.estimate,
-      decision: sessionState.decision,
-      status,
-      outcome,
-      traceFile: path.resolve(trace.filePath),
-    };
-    writeJsonFileAtomic(sessionFile, state);
+    writeJsonFileAtomic(
+      sessionFile,
+      serializeSession(sessionState, trace.filePath, status, outcome),
+    );
   };
 
   trace.emit({
@@ -198,11 +281,7 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
   });
   writeSession("running");
 
-  const finish = (
-    outcome: Outcome,
-    estimate: TaskEstimate,
-    extra: Partial<Pick<RunResult, "decision" | "report" | "turns">> = {},
-  ): RunResult => {
+  const finish: FinishFn = (outcome, estimate, extra = {}, status = "finished") => {
     const costUsd = round(traceCost(trace.events), 6);
     const latencyMs = Date.now() - startedAt;
     const turns = extra.turns ?? sessionState.turns;
@@ -215,7 +294,7 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
       latencyMs,
       turns,
     });
-    writeSession("finished", outcome);
+    writeSession(status, status === "finished" ? outcome : undefined);
     return {
       traceId,
       tracePath: trace.filePath,
@@ -304,6 +383,197 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
     return finish("aborted", estimate, { decision, turns: 0 });
   }
 
+  sessionState.messages = [{ role: "user", content: task.input }];
+  const setup: ExecutionSetup = {
+    rootDir,
+    task,
+    taskDir,
+    trace,
+    runDir,
+    workspaceDir,
+    sessionFile,
+    sessionState,
+    decision,
+    estimate,
+    harness,
+    startedAt,
+    startTurns: 0,
+    turnLimit: harness.spec.maxTurns,
+    baseCostUsd: 0,
+    noReport: options.noReport,
+    reporterMode: options.reporterMode ?? "auto",
+    signal: options.signal,
+  };
+  const loop = await executeLoop(setup, deps);
+  return finalizeRun(setup, loop, deps, finish);
+}
+
+export async function resumeTask(
+  options: ResumeTaskOptions,
+  deps: RuntimeDeps,
+): Promise<RunResult> {
+  const { rootDir, session } = options;
+  if (session.status === "finished") {
+    const outcomeText = session.outcome ? ` (outcome: ${session.outcome})` : "";
+    throw new Error(
+      `Session ${session.traceId} is already finished${outcomeText}; refusing to resume.`,
+    );
+  }
+  if (!session.estimate || !session.decision) {
+    throw new Error(
+      `Session ${session.traceId} is missing estimate/decision and cannot be resumed.`,
+    );
+  }
+  const task = loadResumeTask(session);
+  const startedAt = Date.now();
+  const trace = new TraceWriter({
+    traceId: session.traceId,
+    filePath: session.traceFile,
+    rootDir,
+    date: options.date,
+    resume: true,
+  });
+  const baseCostUsd = traceCost(trace.events);
+  const runDir = path.join(rootDir, "runs", session.traceId);
+  ensureDir(runDir);
+  const workspaceDir = path.resolve(session.workspaceDir);
+  ensureDir(workspaceDir);
+  const sessionFile = path.join(runDir, "session.json");
+
+  const decision = session.decision;
+  const estimate = session.estimate;
+  const harness = deps.loadHarness(decision.harnessId);
+  const startTurns = session.turns;
+  const turnLimit =
+    options.maxTurns !== undefined ? options.maxTurns : startTurns + harness.spec.maxTurns;
+  if (turnLimit <= startTurns) {
+    throw new Error(
+      `Resume max turns (${turnLimit}) must be greater than session turns (${startTurns}).`,
+    );
+  }
+
+  const sessionState: MutableSessionState = {
+    traceId: session.traceId,
+    taskId: session.taskId,
+    taskDir: session.taskDir,
+    workspaceDir,
+    modelId: decision.modelId,
+    harnessId: decision.harnessId,
+    turns: startTurns,
+    maxTurns: turnLimit,
+    messages: session.messages.map((m) => ({ ...m })),
+    counters: { ...session.counters },
+    estimate,
+    decision,
+  };
+  if (sessionState.messages.length === 0) {
+    sessionState.messages = [{ role: "user", content: task.input }];
+  }
+  const writeSession = (status: "running" | "finished", outcome?: Outcome): void => {
+    writeJsonFileAtomic(
+      sessionFile,
+      serializeSession(sessionState, trace.filePath, status, outcome),
+    );
+  };
+
+  trace.emit({
+    type: "run.started",
+    taskId: task.id,
+    taskKind: task.kind,
+    sideEffect: task.sideEffect,
+    resumed: true,
+    previousTurns: startTurns,
+    maxTurns: turnLimit,
+  });
+  trace.emit({
+    type: "harness.loaded",
+    harnessId: harness.spec.id,
+    version: harness.spec.version,
+    level: harness.spec.level,
+  });
+  sessionState.maxTurns = turnLimit;
+  writeSession("running");
+
+  const finish: FinishFn = (outcome, finalEstimate, extra = {}, status = "finished") => {
+    const costUsd = round(traceCost(trace.events), 6);
+    const latencyMs = Date.now() - startedAt;
+    const turns = extra.turns ?? sessionState.turns;
+    sessionState.turns = turns;
+    sessionState.estimate = finalEstimate;
+    trace.emit({
+      type: "run.finished",
+      outcome,
+      costUsd,
+      latencyMs,
+      turns,
+    });
+    writeSession(status, status === "finished" ? outcome : undefined);
+    return {
+      traceId: session.traceId,
+      tracePath: trace.filePath,
+      runDir,
+      workspaceDir,
+      outcome,
+      estimate: finalEstimate,
+      decision: extra.decision,
+      report: extra.report,
+      costUsd,
+      latencyMs,
+      turns,
+      events: trace.events,
+    };
+  };
+
+  const setup: ExecutionSetup = {
+    rootDir,
+    task,
+    taskDir: session.taskDir,
+    trace,
+    runDir,
+    workspaceDir,
+    sessionFile,
+    sessionState,
+    decision,
+    estimate,
+    harness,
+    startedAt,
+    startTurns,
+    turnLimit,
+    baseCostUsd,
+    noReport: options.noReport,
+    reporterMode: options.reporterMode ?? "auto",
+    signal: options.signal,
+  };
+  const loop = await executeLoop(setup, deps);
+  return finalizeRun(setup, loop, deps, finish);
+}
+
+function loadResumeTask(session: SessionState): TaskSpec {
+  const taskFile = path.join(session.taskDir, "task.yaml");
+  if (!fs.existsSync(taskFile)) {
+    throw new Error(`Cannot resume session ${session.traceId}: task file not found at ${taskFile}`);
+  }
+  const parsed = TaskSpecSchema.parse(loadYamlFile<unknown>(taskFile));
+  if (parsed.id !== session.taskId) {
+    throw new Error(`Task id mismatch: session expects ${session.taskId}, file has ${parsed.id}`);
+  }
+  return parsed;
+}
+
+async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<LoopOutcome> {
+  const {
+    task,
+    workspaceDir,
+    trace,
+    sessionState,
+    decision,
+    harness,
+    startedAt,
+    startTurns,
+    baseCostUsd,
+  } = setup;
+  const taskVerifiersDir = path.join(setup.taskDir, "verifiers");
+
   const registry = new ToolRegistry();
   const taskTools = task.tools && task.tools.length > 0 ? task.tools : [...ALL_TOOL_NAMES];
   const allowedTools = harness.spec.tools.allow.filter((tool) => taskTools.includes(tool));
@@ -315,17 +585,17 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
     acceptance: describeVerifiers(task),
   });
 
-  const messages: ModelMessage[] = [{ role: "user", content: task.input }];
-  const originalMaxTurns = harness.spec.maxTurns;
-  let maxTurns = originalMaxTurns;
+  const messages: ModelMessage[] = sessionState.messages;
+  const segmentBudget = setup.turnLimit - startTurns;
+  let maxTurns = setup.turnLimit;
   let currentModelId = decision.modelId;
   let adapter = deps.getAdapter(currentModelId);
-  let turns = 0;
-  let toolCalls = 0;
-  let toolFailures = 0;
-  let verificationsPassed = 0;
-  let verificationsFailed = 0;
-  let escalations = 0;
+  let turns = startTurns;
+  let toolCalls = sessionState.counters.toolCalls;
+  let toolFailures = sessionState.counters.toolFailures;
+  let verificationsPassed = sessionState.counters.verificationsPassed;
+  let verificationsFailed = sessionState.counters.verificationsFailed;
+  let escalations = sessionState.counters.escalations;
   let outcome: Outcome | undefined;
   let lastError: string | undefined;
   let budgetKind: "cost" | "turns" | "latency" | undefined;
@@ -335,7 +605,6 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
   sessionState.modelId = currentModelId;
   sessionState.harnessId = decision.harnessId;
   sessionState.turns = turns;
-  writeSession("running");
 
   const persistTurn = (): void => {
     sessionState.turns = turns;
@@ -348,8 +617,14 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
       verificationsFailed,
       escalations,
     };
-    writeSession("running");
+    writeJsonFileAtomic(
+      setup.sessionFile,
+      serializeSession(sessionState, trace.filePath, "running"),
+    );
   };
+  persistTurn();
+
+  const segmentCost = (): number => Math.max(0, traceCost(trace.events) - baseCostUsd);
 
   const verify = async () => {
     // Hidden verifiers must never live under runs/<traceId>/ where the model can
@@ -373,7 +648,7 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
 
   const checkBudget = (): boolean => {
     const elapsed = Date.now() - startedAt;
-    const cost = traceCost(trace.events);
+    const cost = segmentCost();
     if (task.budget?.maxUsd !== undefined && cost > task.budget.maxUsd) {
       budgetKind = "cost";
       trace.emit({
@@ -394,21 +669,24 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
       });
       return true;
     }
-    if (task.budget?.maxTurns !== undefined && turns >= task.budget.maxTurns) {
-      budgetKind = "turns";
-      trace.emit({
-        type: "budget.exceeded",
-        kind: "turns",
-        limit: task.budget.maxTurns,
-        actual: turns,
-      });
-      return true;
+    if (task.budget?.maxTurns !== undefined) {
+      const segmentTurns = turns - startTurns;
+      if (segmentTurns >= task.budget.maxTurns) {
+        budgetKind = "turns";
+        trace.emit({
+          type: "budget.exceeded",
+          kind: "turns",
+          limit: task.budget.maxTurns,
+          actual: segmentTurns,
+        });
+        return true;
+      }
     }
     return false;
   };
 
   while (turns < maxTurns) {
-    if (options.signal?.aborted) {
+    if (setup.signal?.aborted) {
       lastError = "aborted by signal";
       persistTurn();
       break;
@@ -430,7 +708,7 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
 
     let response: ModelResponse;
     try {
-      response = await adapter.call(request, options.signal);
+      response = await adapter.call(request, setup.signal);
     } catch (error) {
       lastError = (error as Error).message;
       persistTurn();
@@ -459,13 +737,13 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
       stage: "execute",
     });
 
-    if (task.budget?.maxUsd !== undefined && traceCost(trace.events) > task.budget.maxUsd) {
+    if (task.budget?.maxUsd !== undefined && segmentCost() > task.budget.maxUsd) {
       budgetKind = "cost";
       trace.emit({
         type: "budget.exceeded",
         kind: "cost",
         limit: task.budget.maxUsd,
-        actual: round(traceCost(trace.events), 6),
+        actual: round(segmentCost(), 6),
       });
       outcome = "aborted";
       persistTurn();
@@ -553,7 +831,7 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
       currentModelId = fallbackModel;
       adapter = deps.getAdapter(currentModelId);
       escalations += 1;
-      maxTurns = originalMaxTurns * 2;
+      maxTurns = Math.max(maxTurns, setup.turnLimit + segmentBudget);
       const failedDetail = verification.checks
         .filter((c) => !c.pass)
         .map((c) => `${c.type}: ${c.detail ?? "failed"}`)
@@ -577,12 +855,9 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
     break;
   }
 
+  const hitTurnCap = !outcome && turns >= maxTurns && !budgetKind && !lastError;
   if (!outcome) {
-    if (budgetKind) {
-      outcome = "aborted";
-    } else {
-      outcome = "failed";
-    }
+    outcome = budgetKind ? "aborted" : "failed";
   }
 
   const actual: ActualMetrics = {
@@ -596,10 +871,23 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
     latencyMs: Date.now() - startedAt,
   };
 
+  return { outcome, turns, actual, lastError, reportMaxTurns: maxTurns, paused: hitTurnCap };
+}
+
+async function finalizeRun(
+  setup: ExecutionSetup,
+  loop: LoopOutcome,
+  deps: RuntimeDeps,
+  finish: FinishFn,
+): Promise<RunResult> {
+  const { rootDir, task, taskDir, trace, decision, estimate, harness, noReport, reporterMode } =
+    setup;
+  const { outcome, turns, actual, lastError, reportMaxTurns } = loop;
+
   let report: ExecutionReport | undefined;
-  if (!options.noReport) {
+  if (!noReport) {
     const reportCtx: ReportContext = {
-      traceId,
+      traceId: setup.sessionState.traceId,
       task,
       taskDir,
       trace,
@@ -610,30 +898,30 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
       outcome,
       estimate,
       actual,
-      maxTurns,
+      maxTurns: reportMaxTurns,
       events: trace.events,
-      reporterMode: options.reporterMode ?? "auto",
+      reporterMode,
       error: lastError,
     };
     try {
       report = await deps.report(reportCtx);
     } catch {
       report = buildDeterministicReport({
-        traceId,
+        traceId: setup.sessionState.traceId,
         task,
         modelId: decision.modelId,
         harnessId: decision.harnessId,
         outcome,
         estimate,
         actual,
-        maxTurns,
+        maxTurns: reportMaxTurns,
         events: trace.events,
         error: lastError,
       });
     }
     report = ExecutionReportSchema.parse({
       ...report,
-      traceId,
+      traceId: setup.sessionState.traceId,
       taskId: task.id,
       modelId: decision.modelId,
       harnessId: decision.harnessId,
@@ -646,7 +934,12 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
     appendReportArtifacts(rootDir, task, report);
   }
 
-  return finish(outcome, estimate, { decision, report, turns });
+  return finish(
+    outcome,
+    estimate,
+    { decision, report, turns },
+    loop.paused ? "running" : "finished",
+  );
 }
 
 function appendReportArtifacts(rootDir: string, task: TaskSpec, report: ExecutionReport): void {

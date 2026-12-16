@@ -212,6 +212,12 @@ export const TraceEventSchema = z.discriminatedUnion("type", [
     sideEffect: SideEffectSchema.optional(),
     modelOverride: z.string().optional(),
     harnessOverride: z.string().optional(),
+    /** True when this segment resumes an existing session. */
+    resumed: z.boolean().optional(),
+    /** Turns already consumed before this resumed segment started. */
+    previousTurns: z.number().int().nonnegative().optional(),
+    /** Turn cap for this resumed segment. */
+    maxTurns: z.number().int().positive().optional(),
   }),
   z.object({
     ...traceBase,

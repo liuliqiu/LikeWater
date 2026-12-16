@@ -11,6 +11,8 @@ export interface TraceWriterOptions {
   rootDir?: string;
   /** UTC date directory, defaults to today (YYYY-MM-DD). */
   date?: string;
+  /** When true, append to an existing trace file and continue its seq. */
+  resume?: boolean;
 }
 
 export class TraceWriter {
@@ -29,7 +31,13 @@ export class TraceWriter {
       this.filePath = path.join(rootDir, "traces", date, `${options.traceId}.jsonl`);
     }
     ensureDir(path.dirname(this.filePath));
-    fs.writeFileSync(this.filePath, "", "utf8");
+    if (options.resume && fs.existsSync(this.filePath)) {
+      const existing = readTrace(this.filePath);
+      this.events.push(...existing);
+      this.seq = existing.length > 0 ? existing[existing.length - 1]!.seq + 1 : 0;
+    } else {
+      fs.writeFileSync(this.filePath, "", "utf8");
+    }
   }
 
   emit(input: TraceEventInput): TraceEvent {
@@ -91,7 +99,7 @@ export function summarizeTrace(events: TraceEvent[]): string {
       const base = `#${event.seq} ${event.type}`;
       switch (event.type) {
         case "run.started":
-          return `${base} task=${event.taskId} sideEffect=${event.sideEffect ?? ""}`;
+          return `${base} task=${event.taskId} sideEffect=${event.sideEffect ?? ""}${event.resumed ? ` resumed previousTurns=${event.previousTurns ?? 0}` : ""}`;
         case "estimate.produced":
           return `${base} difficulty=${event.estimate.difficulty} risk=${event.estimate.risk} source=${event.estimate.source ?? ""}`;
         case "dispatch.decided":

@@ -7,7 +7,10 @@ import {
   type RunResult,
   type RunTaskOptions,
   type RuntimeDeps,
+  resumeTask,
   runTask,
+  type SessionState,
+  SessionStateSchema,
   type TaskSpec,
   TaskSpecSchema,
 } from "@likewater/core";
@@ -50,6 +53,10 @@ export interface PipelineRunOptions extends Omit<RunTaskOptions, "rootDir" | "ta
   task?: TaskSpec;
   taskDir?: string;
   taskPath?: string;
+  /** Path to a persisted session.json to resume from. */
+  resumePath?: string;
+  /** Absolute turn cap for a resumed run (defaults to session.turns + harness.maxTurns). */
+  maxTurns?: number;
   recompute?: boolean;
 }
 
@@ -256,9 +263,25 @@ export class Pipeline {
   }
 
   async run(options: PipelineRunOptions): Promise<RunResult> {
+    let resumedSession: SessionState | undefined;
     let task = options.task;
     let taskDir = options.taskDir;
-    if (!task || !taskDir) {
+    if (options.resumePath) {
+      const sessionFile = path.resolve(options.resumePath);
+      if (!fs.existsSync(sessionFile)) {
+        throw new Error(`Session file not found: ${sessionFile}`);
+      }
+      resumedSession = SessionStateSchema.parse(JSON.parse(fs.readFileSync(sessionFile, "utf8")));
+      if (resumedSession.status === "finished") {
+        const outcomeText = resumedSession.outcome ? ` (outcome: ${resumedSession.outcome})` : "";
+        throw new Error(
+          `Session ${resumedSession.traceId} is already finished${outcomeText}; refusing to resume.`,
+        );
+      }
+      const loaded = loadTaskFile(path.join(resumedSession.taskDir, "task.yaml"));
+      task = loaded.task;
+      taskDir = resumedSession.taskDir;
+    } else if (!task || !taskDir) {
       if (!options.taskPath) throw new Error("run requires taskPath or task + taskDir");
       const loaded = loadTaskFile(options.taskPath);
       task = loaded.task;
@@ -335,23 +358,37 @@ export class Pipeline {
       },
     };
 
-    const result = await runTask(
-      {
-        rootDir: this.rootDir,
-        task: resolvedTask,
-        taskDir: resolvedTaskDir,
-        traceId: options.traceId,
-        modelId: options.modelId,
-        harnessId: options.harnessId,
-        dryRun: options.dryRun,
-        noReport: options.noReport,
-        allowIrreversible: options.allowIrreversible,
-        reporterMode: options.reporterMode ?? (this.fake ? "deterministic" : "auto"),
-        signal: options.signal,
-        date: options.date,
-      },
-      deps,
-    );
+    const result = resumedSession
+      ? await resumeTask(
+          {
+            rootDir: this.rootDir,
+            session: resumedSession,
+            maxTurns: options.maxTurns,
+            noReport: options.noReport,
+            allowIrreversible: options.allowIrreversible,
+            reporterMode: options.reporterMode ?? (this.fake ? "deterministic" : "auto"),
+            signal: options.signal,
+            date: options.date,
+          },
+          deps,
+        )
+      : await runTask(
+          {
+            rootDir: this.rootDir,
+            task: resolvedTask,
+            taskDir: resolvedTaskDir,
+            traceId: options.traceId,
+            modelId: options.modelId,
+            harnessId: options.harnessId,
+            dryRun: options.dryRun,
+            noReport: options.noReport,
+            allowIrreversible: options.allowIrreversible,
+            reporterMode: options.reporterMode ?? (this.fake ? "deterministic" : "auto"),
+            signal: options.signal,
+            date: options.date,
+          },
+          deps,
+        );
 
     if (options.recompute !== false && !options.dryRun && result.report) {
       recomputeScores(this.rootDir);
