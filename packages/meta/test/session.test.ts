@@ -103,7 +103,10 @@ describe("session persistence", () => {
       if (stage === "estimate") return estimateAdapter(modelId, task);
       if (stage === "execute") {
         if (modelId === "cheap-b") {
-          return new FakeAdapter({ id: modelId, script: [{ text: "I could not finish the task." }] });
+          return new FakeAdapter({
+            id: modelId,
+            script: [{ text: "I could not finish the task." }],
+          });
         }
         return new FakeAdapter({
           id: modelId,
@@ -113,7 +116,11 @@ describe("session persistence", () => {
       return new FakeAdapter({ id: modelId, script: [] });
     };
     const pipeline = new Pipeline({ rootDir: root, fake: true, adapterFactory: factory });
-    const result = await pipeline.run({ taskPath: TASK_PATH(), modelId: "cheap-b", noReport: true });
+    const result = await pipeline.run({
+      taskPath: TASK_PATH(),
+      modelId: "cheap-b",
+      noReport: true,
+    });
     expect(result.outcome).toBe("failed");
 
     const session = readSession(result.traceId);
@@ -122,8 +129,8 @@ describe("session persistence", () => {
     expect(session.turns).toBe(result.turns);
     expect(session.counters.escalations).toBe(1);
     expect(session.counters.verificationsFailed).toBe(2);
-    expect(session.messages.some((m) => m.role === "user" && /Verification failed/.test(m.content))).toBe(
-      true,
-    );
+    expect(
+      session.messages.some((m) => m.role === "user" && /Verification failed/.test(m.content)),
+    ).toBe(true);
   });
 });

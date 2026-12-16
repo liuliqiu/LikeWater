@@ -27,6 +27,8 @@ interface ParsedArgs {
 
 const VALUE_FLAGS = new Set([
   "task",
+  "resume",
+  "max-turns",
   "model",
   "harness",
   "reporter",
@@ -141,8 +143,20 @@ async function cmdEstimate(parsed: ParsedArgs): Promise<void> {
 }
 
 async function cmdRun(parsed: ParsedArgs): Promise<void> {
+  const resumePath = flagString(parsed, "resume");
   const taskPath = flagString(parsed, "task");
-  if (!taskPath) throw new Error("run requires --task <task.yaml>");
+  if (!resumePath && !taskPath) {
+    throw new Error("run requires --task <task.yaml> or --resume <session.json>");
+  }
+  const maxTurnsFlag = flagString(parsed, "max-turns");
+  let maxTurns: number | undefined;
+  if (maxTurnsFlag !== undefined) {
+    const parsedMaxTurns = Number(maxTurnsFlag);
+    if (!Number.isInteger(parsedMaxTurns) || parsedMaxTurns <= 0) {
+      throw new Error(`Invalid --max-turns: ${maxTurnsFlag} (expected positive integer)`);
+    }
+    maxTurns = parsedMaxTurns;
+  }
   const modelFlag = parseModelFlag(flagString(parsed, "model"));
   const pipeline = createPipeline(parsed, modelFlag.fake);
   const reporterFlag = flagString(parsed, "reporter");
@@ -150,7 +164,9 @@ async function cmdRun(parsed: ParsedArgs): Promise<void> {
     throw new Error(`Invalid --reporter: ${reporterFlag} (expected auto|deterministic)`);
   }
   const result = await pipeline.run({
-    taskPath: path.resolve(taskPath),
+    taskPath: taskPath ? path.resolve(taskPath) : undefined,
+    resumePath: resumePath ? path.resolve(resumePath) : undefined,
+    maxTurns,
     modelId: modelFlag.modelId,
     harnessId: flagString(parsed, "harness"),
     dryRun: flagBool(parsed, "dry-run"),
@@ -392,6 +408,8 @@ Usage:
   likewater run      --task <task.yaml> [--model m] [--harness h] [--dry-run]
                      [--no-report] [--no-score] [--allow-irreversible]
                      [--reporter auto|deterministic]
+  likewater run      --resume <session.json> [--max-turns n] [--no-report]
+                     [--no-score] [--reporter auto|deterministic]
   likewater score recompute [--from data/reports.jsonl]
   likewater score show [--task-class k]
   likewater calibration show [--kind k]
