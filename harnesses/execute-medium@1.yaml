@@ -35,7 +35,7 @@ tools:
     - write_file
     - list_dir
     - run_command
-maxTurns: 8
+maxTurns: 50
 escalationPolicy:
   onVerificationFail: stronger-model
 createdBy: hand

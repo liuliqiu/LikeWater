@@ -55,9 +55,9 @@ describe("HarnessCompiler", () => {
     );
   });
 
-  it("rejects maxTurns > 30", () => {
-    expect(() => compileHarness(baseSpec({ maxTurns: 31 }))).toThrow(HarnessCompileError);
-    expect(() => compileHarness(baseSpec({ maxTurns: 30 }))).not.toThrow();
+  it("rejects maxTurns > 50", () => {
+    expect(() => compileHarness(baseSpec({ maxTurns: 51 }))).toThrow(HarnessCompileError);
+    expect(() => compileHarness(baseSpec({ maxTurns: 50 }))).not.toThrow();
   });
 
   it("requires steps for tight harness", () => {
@@ -123,8 +123,8 @@ describe("harness templates in repo", () => {
       expect(spec.createdBy).toBe("hand");
     }
     expect(library.load("estimate-tight").spec.level).toBe("tight");
-    expect(library.load("execute-loose@1").spec.maxTurns).toBe(12);
-    expect(library.load("execute-medium@1").spec.maxTurns).toBe(8);
+    expect(library.load("execute-loose@1").spec.maxTurns).toBe(50);
+    expect(library.load("execute-medium@1").spec.maxTurns).toBe(50);
     expect(library.load("execute-medium@1").spec.escalationPolicy?.onVerificationFail).toBe(
       "stronger-model",
     );
@@ -135,7 +135,7 @@ describe("harness templates in repo", () => {
     const compiled = library.load("execute-opencode@1");
     const spec = compiled.spec;
     expect(spec.level).toBe("medium");
-    expect(spec.maxTurns).toBe(10);
+    expect(spec.maxTurns).toBe(50);
     expect(spec.tools.allow).toEqual([
       "read_file",
       "write_file",
@@ -161,7 +161,7 @@ describe("harness templates in repo", () => {
     const compiled = library.load("execute-pi@1");
     const spec = compiled.spec;
     expect(spec.level).toBe("loose");
-    expect(spec.maxTurns).toBe(12);
+    expect(spec.maxTurns).toBe(50);
     expect(spec.tools.allow).toEqual(["read_file", "write_file", "edit_file", "run_command"]);
     expect(spec.escalationPolicy?.onVerificationFail).toBe("stronger-model");
     expect(spec.steps).toBeUndefined();
@@ -189,7 +189,7 @@ describe("harness templates in repo", () => {
     const compiled = library.load("execute-freehand@1");
     const spec = compiled.spec;
     expect(spec.level).toBe("loose");
-    expect(spec.maxTurns).toBe(16);
+    expect(spec.maxTurns).toBe(50);
     expect(spec.tools.allow).toEqual([
       "read_file",
       "write_file",
