@@ -61,8 +61,20 @@ export interface ReportContext {
   error?: string;
 }
 
+export interface EstimateOutput {
+  estimate: TaskEstimate;
+  mode?: "fast" | "thorough";
+  exploration?: boolean;
+}
+
+export type EstimateResult = TaskEstimate | EstimateOutput;
+
+function isEstimateOutput(result: EstimateResult): result is EstimateOutput {
+  return typeof result === "object" && result !== null && "estimate" in result;
+}
+
 export interface RuntimeDeps {
-  estimate: (ctx: EstimateContext) => Promise<TaskEstimate> | TaskEstimate;
+  estimate: (ctx: EstimateContext) => Promise<EstimateResult> | EstimateResult;
   route: (ctx: RouteContext) => Promise<DispatchDecision> | DispatchDecision;
   loadHarness: (id: string) => CompiledHarnessView;
   report: (ctx: ReportContext) => Promise<ExecutionReport> | ExecutionReport;
@@ -349,12 +361,26 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
   }
 
   let estimate: TaskEstimate;
+  let estimateMode: "fast" | "thorough" | undefined;
+  let estimateExploration: boolean | undefined;
   try {
-    estimate = await deps.estimate({ task, taskDir, trace });
+    const result = await deps.estimate({ task, taskDir, trace });
+    if (isEstimateOutput(result)) {
+      estimate = result.estimate;
+      estimateMode = result.mode;
+      estimateExploration = result.exploration;
+    } else {
+      estimate = result;
+    }
   } catch (error) {
     estimate = fallbackEstimate(task, ["fallback", `estimator-error: ${(error as Error).message}`]);
   }
-  trace.emit({ type: "estimate.produced", estimate });
+  trace.emit({
+    type: "estimate.produced",
+    estimate,
+    mode: estimateMode,
+    exploration: estimateExploration,
+  });
   sessionState.estimate = estimate;
 
   const decision = await deps.route({

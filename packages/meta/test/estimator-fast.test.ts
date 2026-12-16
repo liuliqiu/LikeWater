@@ -78,4 +78,85 @@ describe("Estimator mode", () => {
     expect(defaultAdapter.callCount).toBe(1);
     expect(defaultEstimate.source).toBe("model");
   });
+
+  it("fast mode with explorationRate=0 stays fast and records non-exploration meta", async () => {
+    const loaded = loadTaskFile(TASK_PATH());
+    const adapter = new FakeAdapter({
+      id: "cheap-b",
+      script: () => {
+        throw new Error("adapter must not be called when not exploring");
+      },
+    });
+    const estimator = new Estimator({
+      adapter,
+      harness: harness(),
+      mode: "fast",
+      explorationRate: 0,
+      rng: () => 0,
+    });
+    const estimate = await estimator.estimate({ task: loaded.task, taskDir: loaded.taskDir });
+    expect(adapter.callCount).toBe(0);
+    expect(estimate.source).toBe("rules");
+    expect(estimator.lastMeta).toEqual({ mode: "fast", exploration: false });
+  });
+
+  it("fast mode with explorationRate=1 explores via the LLM path", async () => {
+    const loaded = loadTaskFile(TASK_PATH());
+    const adapter = new FakeAdapter({
+      id: "cheap-b",
+      script: [{ text: JSON.stringify(VALID_ESTIMATE) }],
+    });
+    const estimator = new Estimator({
+      adapter,
+      harness: harness(),
+      mode: "fast",
+      explorationRate: 1,
+      rng: () => 0,
+    });
+    const estimate = await estimator.estimate({ task: loaded.task, taskDir: loaded.taskDir });
+    expect(adapter.callCount).toBe(1);
+    expect(estimate.source).toBe("model");
+    expect(estimate.difficulty).toBe(4);
+    expect(estimator.lastMeta).toEqual({ mode: "thorough", exploration: true });
+  });
+
+  it("fast mode respects rng >= explorationRate and skips exploration", async () => {
+    const loaded = loadTaskFile(TASK_PATH());
+    const adapter = new FakeAdapter({
+      id: "cheap-b",
+      script: () => {
+        throw new Error("adapter must not be called when rng >= rate");
+      },
+    });
+    const estimator = new Estimator({
+      adapter,
+      harness: harness(),
+      mode: "fast",
+      explorationRate: 0.5,
+      rng: () => 0.5,
+    });
+    const estimate = await estimator.estimate({ task: loaded.task, taskDir: loaded.taskDir });
+    expect(adapter.callCount).toBe(0);
+    expect(estimate.source).toBe("rules");
+    expect(estimator.lastMeta).toEqual({ mode: "fast", exploration: false });
+  });
+
+  it("thorough mode records thorough non-exploration meta", async () => {
+    const loaded = loadTaskFile(TASK_PATH());
+    const adapter = new FakeAdapter({
+      id: "cheap-b",
+      script: [{ text: JSON.stringify(VALID_ESTIMATE) }],
+    });
+    const estimator = new Estimator({
+      adapter,
+      harness: harness(),
+      mode: "thorough",
+      explorationRate: 1,
+      rng: () => 0,
+    });
+    const estimate = await estimator.estimate({ task: loaded.task, taskDir: loaded.taskDir });
+    expect(adapter.callCount).toBe(1);
+    expect(estimate.source).toBe("model");
+    expect(estimator.lastMeta).toEqual({ mode: "thorough", exploration: false });
+  });
 });

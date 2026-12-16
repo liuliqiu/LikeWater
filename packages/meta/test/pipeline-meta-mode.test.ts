@@ -4,14 +4,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   cleanupTempRoot,
   createTempRoot,
+  setMetaExplorationRate,
   setMetaMode,
 } from "../../../tests/helpers/temp-root.js";
-import {
-  type AdapterFactory,
-  fakeExecutionScript,
-  loadTaskFile,
-  Pipeline,
-} from "../src/index.js";
+import { type AdapterFactory, fakeExecutionScript, loadTaskFile, Pipeline } from "../src/index.js";
 
 let root: string;
 
@@ -71,6 +67,77 @@ describe("Pipeline meta.mode wiring", () => {
     expect(result.events.some((e) => e.type === "model.called" && e.stage === "estimate")).toBe(
       false,
     );
+    const estimateEvent = result.events.find((e) => e.type === "estimate.produced");
+    expect(estimateEvent).toBeDefined();
+    if (estimateEvent && estimateEvent.type === "estimate.produced") {
+      expect(estimateEvent.mode).toBe("fast");
+      expect(estimateEvent.exploration).toBe(false);
+    }
+  });
+
+  it("fast mode explores via LLM when explorationRate=1 and records it", async () => {
+    setMetaMode(root, "fast");
+    setMetaExplorationRate(root, 1);
+    const { factory, estimateCalls } = countingFactory();
+    const pipeline = new Pipeline({
+      rootDir: root,
+      fake: true,
+      adapterFactory: factory,
+      rng: () => 0,
+    });
+    const result = await pipeline.run({ taskPath: TASK_PATH(), reporterMode: "deterministic" });
+    expect(result.outcome).toBe("success");
+    expect(estimateCalls()).toBe(1);
+    expect(result.estimate.source).toBe("model");
+    const estimateEvent = result.events.find((e) => e.type === "estimate.produced");
+    expect(estimateEvent).toBeDefined();
+    if (estimateEvent && estimateEvent.type === "estimate.produced") {
+      expect(estimateEvent.mode).toBe("thorough");
+      expect(estimateEvent.exploration).toBe(true);
+    }
+  });
+
+  it("fast mode uses injected rng to decide exploration", async () => {
+    setMetaMode(root, "fast");
+    setMetaExplorationRate(root, 0.5);
+
+    const skip = countingFactory();
+    const skipPipeline = new Pipeline({
+      rootDir: root,
+      fake: true,
+      adapterFactory: skip.factory,
+      rng: () => 0.6,
+    });
+    const skipped = await skipPipeline.run({
+      taskPath: TASK_PATH(),
+      reporterMode: "deterministic",
+    });
+    expect(skip.estimateCalls()).toBe(0);
+    expect(skipped.estimate.source).toBe("rules");
+    const skippedEvent = skipped.events.find((e) => e.type === "estimate.produced");
+    if (skippedEvent && skippedEvent.type === "estimate.produced") {
+      expect(skippedEvent.mode).toBe("fast");
+      expect(skippedEvent.exploration).toBe(false);
+    }
+
+    const explore = countingFactory();
+    const explorePipeline = new Pipeline({
+      rootDir: root,
+      fake: true,
+      adapterFactory: explore.factory,
+      rng: () => 0.1,
+    });
+    const explored = await explorePipeline.run({
+      taskPath: TASK_PATH(),
+      reporterMode: "deterministic",
+    });
+    expect(explore.estimateCalls()).toBe(1);
+    expect(explored.estimate.source).toBe("model");
+    const exploredEvent = explored.events.find((e) => e.type === "estimate.produced");
+    if (exploredEvent && exploredEvent.type === "estimate.produced") {
+      expect(exploredEvent.mode).toBe("thorough");
+      expect(exploredEvent.exploration).toBe(true);
+    }
   });
 
   it("thorough mode calls the estimator model and yields a model estimate", async () => {
@@ -85,6 +152,12 @@ describe("Pipeline meta.mode wiring", () => {
     expect(result.events.some((e) => e.type === "model.called" && e.stage === "estimate")).toBe(
       true,
     );
+    const estimateEvent = result.events.find((e) => e.type === "estimate.produced");
+    expect(estimateEvent).toBeDefined();
+    if (estimateEvent && estimateEvent.type === "estimate.produced") {
+      expect(estimateEvent.mode).toBe("thorough");
+      expect(estimateEvent.exploration).toBe(false);
+    }
   });
 
   it("estimate-only path also respects meta.mode", async () => {

@@ -122,49 +122,79 @@ export interface EstimatorOptions {
   calibration?: CalibrationFile;
   mode?: "fast" | "thorough";
   estimatesFile?: string;
+  /** Probability (0..1) of forcing a thorough LLM estimate while in fast mode. */
+  explorationRate?: number;
+  /** Random source used for exploration rolls; defaults to Math.random. */
+  rng?: () => number;
+}
+
+export interface EstimatorMeta {
+  mode: "fast" | "thorough";
+  exploration: boolean;
 }
 
 export class Estimator {
   private readonly options: EstimatorOptions;
+  /** Metadata describing how the most recent estimate was produced. */
+  lastMeta: EstimatorMeta;
 
   constructor(options: EstimatorOptions) {
     this.options = options;
+    this.lastMeta = { mode: options.mode ?? "thorough", exploration: false };
   }
 
   async estimate(ctx: EstimateContext): Promise<TaskEstimate> {
     if (this.options.mode === "fast") {
-      const base = ruleEstimate(ctx.task, {
-        modelConfig: this.options.modelConfig,
-        routerConfig: this.options.routerConfig,
-      });
-      if (!this.options.estimatesFile) return base;
-      try {
-        const records = readHistory(this.options.estimatesFile).filter(
-          (r) => r.kind === ctx.task.kind,
-        );
-        if (records.length === 0) return base;
-        const n = records.length;
-        const mean = (pick: (r: HistoryRecord) => number) =>
-          records.reduce((sum, r) => sum + pick(r), 0) / n;
-        const difficulty = Math.min(
-          5,
-          Math.max(1, Math.round(mean((r) => r.actualDifficulty))),
-        ) as 1 | 2 | 3 | 4 | 5;
-        const kind = ctx.task.kind;
-        return {
-          ...base,
-          difficulty,
-          expectedTurns: Math.max(1, Math.round(mean((r) => r.actualTurns))),
-          expectedCostUsd: mean((r) => r.actualCostUsd),
-          expectedLatencyMs: Math.round(mean((r) => r.actualLatencyMs)),
-          confidence: 0.6,
-          source: "rules",
-          reasons: [...base.reasons, `history:${kind}:n=${n}`],
-        };
-      } catch {
-        return base;
+      const explorationRate = this.options.explorationRate ?? 0;
+      const r = (this.options.rng ?? Math.random)();
+      if (r < explorationRate) {
+        this.lastMeta = { mode: "thorough", exploration: true };
+        return this.estimateWithModel(ctx);
       }
+      this.lastMeta = { mode: "fast", exploration: false };
+      return this.estimateFast(ctx);
     }
+    this.lastMeta = { mode: "thorough", exploration: false };
+    return this.estimateWithModel(ctx);
+  }
+
+  private estimateFast(ctx: EstimateContext): TaskEstimate {
+    const base = ruleEstimate(ctx.task, {
+      modelConfig: this.options.modelConfig,
+      routerConfig: this.options.routerConfig,
+    });
+    if (!this.options.estimatesFile) return base;
+    try {
+      const records = readHistory(this.options.estimatesFile).filter(
+        (r) => r.kind === ctx.task.kind,
+      );
+      if (records.length === 0) return base;
+      const n = records.length;
+      const mean = (pick: (r: HistoryRecord) => number) =>
+        records.reduce((sum, r) => sum + pick(r), 0) / n;
+      const difficulty = Math.min(5, Math.max(1, Math.round(mean((r) => r.actualDifficulty)))) as
+        | 1
+        | 2
+        | 3
+        | 4
+        | 5;
+      const kind = ctx.task.kind;
+      return {
+        ...base,
+        difficulty,
+        expectedTurns: Math.max(1, Math.round(mean((r) => r.actualTurns))),
+        expectedCostUsd: mean((r) => r.actualCostUsd),
+        expectedLatencyMs: Math.round(mean((r) => r.actualLatencyMs)),
+        confidence: 0.6,
+        source: "rules",
+        reasons: [...base.reasons, `history:${kind}:n=${n}`],
+      };
+    } catch {
+      return base;
+    }
+  }
+
+  private async estimateWithModel(ctx: EstimateContext): Promise<TaskEstimate> {
     try {
       const note = calibrationNote(this.options.calibration, ctx.task.kind);
       const input = note ? `${ctx.task.input}\n\nCalibration notes:\n${note}` : ctx.task.input;
