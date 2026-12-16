@@ -31,7 +31,7 @@ function estimateAdapter(modelId: string, task: Parameters<typeof ruleEstimate>[
 
 describe("session persistence", () => {
   it("success path: session.json records finished state, turns and messages", async () => {
-    const pipeline = new Pipeline({ rootDir: root, fake: true });
+    const pipeline = new Pipeline({ rootDir: root, fake: true, rng: () => 1 });
     const result = await pipeline.run({ taskPath: TASK_PATH() });
     expect(result.outcome).toBe("success");
 
@@ -79,7 +79,12 @@ describe("session persistence", () => {
       }
       return new FakeAdapter({ id: modelId, script: [] });
     };
-    const pipeline = new Pipeline({ rootDir: root, fake: true, adapterFactory: factory });
+    const pipeline = new Pipeline({
+      rootDir: root,
+      fake: true,
+      adapterFactory: factory,
+      rng: () => 1,
+    });
     const result = await pipeline.run({ taskPath: TASK_PATH() });
     expect(result.outcome).toBe("failed");
     expect(result.turns).toBe(2);
@@ -115,7 +120,12 @@ describe("session persistence", () => {
       }
       return new FakeAdapter({ id: modelId, script: [] });
     };
-    const pipeline = new Pipeline({ rootDir: root, fake: true, adapterFactory: factory });
+    const pipeline = new Pipeline({
+      rootDir: root,
+      fake: true,
+      adapterFactory: factory,
+      rng: () => 1,
+    });
     const result = await pipeline.run({
       taskPath: TASK_PATH(),
       modelId: "cheap-b",

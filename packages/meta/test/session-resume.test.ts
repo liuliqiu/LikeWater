@@ -4,7 +4,7 @@ import { readTrace, type SessionState, SessionStateSchema } from "@likewater/cor
 import { FakeAdapter, type FakeStep } from "@likewater/models";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanupTempRoot, createTempRoot } from "../../../tests/helpers/temp-root.js";
-import { type AdapterFactory, Pipeline, ruleEstimate } from "../src/index.js";
+import { type AdapterFactory, loadTaskFile, Pipeline, ruleEstimate } from "../src/index.js";
 
 let root: string;
 
@@ -66,7 +66,12 @@ describe("session resume", () => {
       return new FakeAdapter({ id: modelId, script: [] });
     };
 
-    const pipeline = new Pipeline({ rootDir: root, fake: true, adapterFactory: factory });
+    const pipeline = new Pipeline({
+      rootDir: root,
+      fake: true,
+      adapterFactory: factory,
+      rng: () => 1,
+    });
     const first = await pipeline.run({
       taskPath: TASK_PATH(),
       harnessId: "execute-tiny@1",
@@ -120,7 +125,7 @@ describe("session resume", () => {
   });
 
   it("refuses to resume a finished session", async () => {
-    const pipeline = new Pipeline({ rootDir: root, fake: true });
+    const pipeline = new Pipeline({ rootDir: root, fake: true, rng: () => 1 });
     const done = await pipeline.run({ taskPath: TASK_PATH(), noReport: true });
     expect(done.outcome).toBe("success");
     const session = readSession(done.traceId);
@@ -137,6 +142,103 @@ describe("session resume", () => {
     );
     expect(started).toHaveLength(1);
     expect(started[0]!.resumed).toBeUndefined();
+  });
+
+  it("resumes a finished session whose outcome is failed", async () => {
+    let phase: "first" | "resume" = "first";
+    const factory: AdapterFactory = (modelId, { stage, task }) => {
+      if (stage === "estimate") return estimateAdapter(modelId, task);
+      if (stage === "execute") {
+        if (phase === "first") {
+          return new FakeAdapter({
+            id: modelId,
+            script: [{ toolCalls: [{ name: "list_dir", arguments: { path: "." } }] }],
+          });
+        }
+        return new FakeAdapter({
+          id: modelId,
+          script: [solutionStep(), { text: "Done." }],
+        });
+      }
+      return new FakeAdapter({ id: modelId, script: [] });
+    };
+    const pipeline = new Pipeline({
+      rootDir: root,
+      fake: true,
+      adapterFactory: factory,
+      rng: () => 1,
+    });
+    const first = await pipeline.run({
+      taskPath: TASK_PATH(),
+      harnessId: "execute-tiny@1",
+      noReport: true,
+    });
+    expect(first.outcome).toBe("failed");
+    expect(first.turns).toBe(2);
+    const failedSession = readSession(first.traceId);
+    expect(failedSession.status).toBe("finished");
+    expect(failedSession.outcome).toBe("failed");
+
+    phase = "resume";
+    const resumed = await pipeline.run({
+      resumePath: sessionPath(first.traceId),
+      maxTurns: 4,
+      noReport: true,
+    });
+    expect(resumed.outcome).toBe("success");
+    expect(resumed.traceId).toBe(first.traceId);
+    expect(resumed.turns).toBe(4);
+    const finalSession = readSession(first.traceId);
+    expect(finalSession.status).toBe("finished");
+    expect(finalSession.outcome).toBe("success");
+  });
+
+  it("resumes a finished session whose outcome is aborted", async () => {
+    const loaded = loadTaskFile(TASK_PATH());
+    const task = {
+      ...loaded.task,
+      budget: { maxUsd: 0.01, maxTurns: 12, maxLatencyMs: 180000 },
+    };
+    let phase: "first" | "resume" = "first";
+    const factory: AdapterFactory = (modelId, { stage, task: ctxTask }) => {
+      if (stage === "estimate") return estimateAdapter(modelId, ctxTask);
+      if (stage === "execute") {
+        if (phase === "first") {
+          return new FakeAdapter({
+            id: modelId,
+            script: [{ text: "expensive response", costUsd: 0.05 }],
+          });
+        }
+        return new FakeAdapter({
+          id: modelId,
+          script: [solutionStep(), { text: "Done." }],
+        });
+      }
+      return new FakeAdapter({ id: modelId, script: [] });
+    };
+    const pipeline = new Pipeline({
+      rootDir: root,
+      fake: true,
+      adapterFactory: factory,
+      rng: () => 1,
+    });
+    const first = await pipeline.run({ task, taskDir: loaded.taskDir, noReport: true });
+    expect(first.outcome).toBe("aborted");
+    const abortedSession = readSession(first.traceId);
+    expect(abortedSession.status).toBe("finished");
+    expect(abortedSession.outcome).toBe("aborted");
+
+    phase = "resume";
+    const resumed = await pipeline.run({
+      resumePath: sessionPath(first.traceId),
+      noReport: true,
+    });
+    expect(resumed.outcome).toBe("success");
+    expect(resumed.traceId).toBe(first.traceId);
+    expect(resumed.turns).toBeGreaterThan(first.turns);
+    const finalSession = readSession(first.traceId);
+    expect(finalSession.status).toBe("finished");
+    expect(finalSession.outcome).toBe("success");
   });
 
   it("uses session.turns + harness.maxTurns as default resume turn cap", async () => {
@@ -160,7 +262,12 @@ describe("session resume", () => {
       }
       return new FakeAdapter({ id: modelId, script: [] });
     };
-    const pipeline = new Pipeline({ rootDir: root, fake: true, adapterFactory: factory });
+    const pipeline = new Pipeline({
+      rootDir: root,
+      fake: true,
+      adapterFactory: factory,
+      rng: () => 1,
+    });
     const first = await pipeline.run({
       taskPath: TASK_PATH(),
       harnessId: "execute-tiny@1",
@@ -193,7 +300,12 @@ describe("session resume", () => {
       }
       return new FakeAdapter({ id: modelId, script: [] });
     };
-    const pipeline = new Pipeline({ rootDir: root, fake: true, adapterFactory: factory });
+    const pipeline = new Pipeline({
+      rootDir: root,
+      fake: true,
+      adapterFactory: factory,
+      rng: () => 1,
+    });
     const first = await pipeline.run({
       taskPath: TASK_PATH(),
       harnessId: "execute-tiny@1",

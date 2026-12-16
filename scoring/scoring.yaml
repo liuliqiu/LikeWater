@@ -25,7 +25,7 @@ meta:
     harnessId: report-medium@1
     budgetUsd: 0.05
   mode: fast
-  explorationRate: 0
+  explorationRate: 0.1
   thoroughTrigger: { difficultyErrorAbs: 2, costRatio: 5, latencyRatio: 5 }
 
 scoring:

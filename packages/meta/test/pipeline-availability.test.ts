@@ -43,6 +43,7 @@ describe("Pipeline credential degradation", () => {
       },
       fake: false,
       adapterFactory: fakeFactory(),
+      rng: () => 1,
     });
     const availability = pipeline.modelAvailability();
     expect(availability.available.map((model) => model.id)).toEqual(["strong-a", "cheap-b"]);
@@ -78,6 +79,7 @@ describe("Pipeline credential degradation", () => {
       env: {},
       fake: false,
       adapterFactory: fakeFactory(),
+      rng: () => 1,
     });
     await expect(
       pipeline.run({ taskPath: TASK_PATH(), reporterMode: "deterministic" }),
