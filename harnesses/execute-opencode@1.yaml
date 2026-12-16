@@ -29,7 +29,7 @@ tools:
     - glob
     - grep
     - run_command
-maxTurns: 10
+maxTurns: 50
 escalationPolicy:
   onVerificationFail: stronger-model
 createdBy: hand

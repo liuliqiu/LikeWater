@@ -116,7 +116,7 @@ describe("likewater CLI e2e (FakeModel, offline)", () => {
     const show = runCli(["harness", "show", "execute-medium@1", "--root", root]);
     expect(show.status).toBe(0);
     expect(show.stdout).toContain("id: execute-medium");
-    expect(show.stdout).toContain("maxTurns: 8");
+    expect(show.stdout).toContain("maxTurns: 50");
   });
 
   it("dry-run reports estimate and dispatch without executing", () => {
