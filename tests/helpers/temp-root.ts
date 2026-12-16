@@ -29,5 +29,13 @@ export function cleanupTempRoot(root: string): void {
   fs.rmSync(root, { recursive: true, force: true });
 }
 
+/** Override meta.mode in a temp root's scoring/scoring.yaml. */
+export function setMetaMode(root: string, mode: "fast" | "thorough"): void {
+  const file = path.join(root, "scoring", "scoring.yaml");
+  const yaml = fs.readFileSync(file, "utf8");
+  const updated = yaml.replace(/^(\s*mode:\s*)(fast|thorough)\s*$/m, `$1${mode}`);
+  fs.writeFileSync(file, updated, "utf8");
+}
+
 export const REPO_TASK = (taskset: string, id: string) =>
   path.join(REPO_ROOT, "tasksets", taskset, id, "task.yaml");

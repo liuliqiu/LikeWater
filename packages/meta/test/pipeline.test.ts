@@ -10,7 +10,11 @@ import {
 import { HarnessLibrary } from "@likewater/harness";
 import { FakeAdapter } from "@likewater/models";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { cleanupTempRoot, createTempRoot } from "../../../tests/helpers/temp-root.js";
+import {
+  cleanupTempRoot,
+  createTempRoot,
+  setMetaMode,
+} from "../../../tests/helpers/temp-root.js";
 import {
   type AdapterFactory,
   Estimator,
@@ -277,6 +281,7 @@ describe("FakeModel pipeline integration", () => {
   });
 
   it("estimator failure falls back to a default estimate and the run still completes", async () => {
+    setMetaMode(root, "thorough");
     const factory: AdapterFactory = (modelId, { stage, taskDir }) => {
       if (stage === "estimate") {
         return new FakeAdapter({
