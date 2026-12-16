@@ -50,7 +50,7 @@ describe("taskset core-v0", () => {
 
   it("all 12 reference solutions pass under FakeModel", async () => {
     const taskset = loadTaskset(root, "core-v0");
-    const pipeline = new Pipeline({ rootDir: root, fake: true });
+    const pipeline = new Pipeline({ rootDir: root, fake: true, rng: () => 1 });
     for (const entry of taskset.tasks) {
       const result = await pipeline.run({
         task: entry.task,

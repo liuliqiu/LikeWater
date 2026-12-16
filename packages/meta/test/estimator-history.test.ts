@@ -156,7 +156,7 @@ describe("Pipeline fast mode uses history", () => {
       record({ kind: loaded.task.kind, actualDifficulty: 5, actualTurns: 7 }),
       record({ kind: loaded.task.kind, actualDifficulty: 5, actualTurns: 7 }),
     ]);
-    const pipeline = new Pipeline({ rootDir: root, fake: true });
+    const pipeline = new Pipeline({ rootDir: root, fake: true, rng: () => 1 });
     const estimate = await pipeline.estimateTask(loaded.task, loaded.taskDir);
     expect(estimate.source).toBe("rules");
     expect(estimate.difficulty).toBe(5);

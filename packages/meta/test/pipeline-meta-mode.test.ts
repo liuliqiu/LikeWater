@@ -59,7 +59,12 @@ describe("Pipeline meta.mode wiring", () => {
   it("fast mode skips the estimator model and yields a rules estimate", async () => {
     setMetaMode(root, "fast");
     const { factory, estimateCalls } = countingFactory();
-    const pipeline = new Pipeline({ rootDir: root, fake: true, adapterFactory: factory });
+    const pipeline = new Pipeline({
+      rootDir: root,
+      fake: true,
+      adapterFactory: factory,
+      rng: () => 1,
+    });
     const result = await pipeline.run({ taskPath: TASK_PATH(), reporterMode: "deterministic" });
     expect(result.outcome).toBe("success");
     expect(estimateCalls()).toBe(0);
@@ -167,6 +172,7 @@ describe("Pipeline meta.mode wiring", () => {
       rootDir: root,
       fake: true,
       adapterFactory: fast.factory,
+      rng: () => 1,
     });
     const loadedFast = loadTaskFile(TASK_PATH());
     const fastEstimate = await fastPipeline.estimateTask(loadedFast.task, loadedFast.taskDir);

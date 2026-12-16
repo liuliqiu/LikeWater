@@ -35,7 +35,7 @@ const TASK_PATH = () => path.join(root, "tasksets", "core-v0", "cf-sum-range", "
 
 describe("FakeModel pipeline integration", () => {
   it("success path: trace events, report, workspace, scores and calibration", async () => {
-    const pipeline = new Pipeline({ rootDir: root, fake: true });
+    const pipeline = new Pipeline({ rootDir: root, fake: true, rng: () => 1 });
     const result = await pipeline.run({ taskPath: TASK_PATH() });
     expect(result.outcome).toBe("success");
     expect(result.report).toBeDefined();
@@ -80,7 +80,7 @@ describe("FakeModel pipeline integration", () => {
 
   it("runs the opencode, pi and freehand harnesses end-to-end under FakeModel", async () => {
     for (const harnessId of ["execute-opencode@1", "execute-pi@1", "execute-freehand@1"]) {
-      const pipeline = new Pipeline({ rootDir: root, fake: true });
+      const pipeline = new Pipeline({ rootDir: root, fake: true, rng: () => 1 });
       const result = await pipeline.run({ taskPath: TASK_PATH(), harnessId });
       expect(result.outcome, harnessId).toBe("success");
       expect(result.report?.harnessId).toBe(harnessId);
@@ -150,7 +150,12 @@ describe("FakeModel pipeline integration", () => {
     const previousTmpDir = process.env.TMPDIR;
     process.env.TMPDIR = stagingTmp;
     try {
-      const pipeline = new Pipeline({ rootDir: root, fake: true, adapterFactory: factory });
+      const pipeline = new Pipeline({
+        rootDir: root,
+        fake: true,
+        adapterFactory: factory,
+        rng: () => 1,
+      });
       const result = await pipeline.run({ taskPath: TASK_PATH() });
       expect(result.outcome).toBe("success");
       expect(leaks).toEqual([]);
@@ -207,7 +212,12 @@ describe("FakeModel pipeline integration", () => {
       }
       return new FakeAdapter({ id: modelId, script: [] });
     };
-    const pipeline = new Pipeline({ rootDir: root, fake: true, adapterFactory: factory });
+    const pipeline = new Pipeline({
+      rootDir: root,
+      fake: true,
+      adapterFactory: factory,
+      rng: () => 1,
+    });
     const result = await pipeline.run({ taskPath: TASK_PATH(), modelId: "cheap-b" });
     expect(result.outcome).toBe("escalated-success");
     expect(result.report?.outcome).toBe("escalated-success");
@@ -241,7 +251,12 @@ describe("FakeModel pipeline integration", () => {
         script: [{ text: "expensive response", costUsd: 0.05 }],
       });
     };
-    const pipeline = new Pipeline({ rootDir: root, fake: true, adapterFactory: factory });
+    const pipeline = new Pipeline({
+      rootDir: root,
+      fake: true,
+      adapterFactory: factory,
+      rng: () => 1,
+    });
     const result = await pipeline.run({ task, taskDir: loaded.taskDir });
     expect(result.outcome).toBe("aborted");
     expect(result.report?.outcome).toBe("aborted");
@@ -260,7 +275,12 @@ describe("FakeModel pipeline integration", () => {
     const factory: AdapterFactory = () => {
       throw new Error("model adapter must not be called for blocked irreversible task");
     };
-    const pipeline = new Pipeline({ rootDir: root, fake: true, adapterFactory: factory });
+    const pipeline = new Pipeline({
+      rootDir: root,
+      fake: true,
+      adapterFactory: factory,
+      rng: () => 1,
+    });
     const result = await pipeline.run({ task, taskDir: loaded.taskDir });
     expect(result.outcome).toBe("human");
     expect(result.report?.outcome).toBe("human");
@@ -268,7 +288,7 @@ describe("FakeModel pipeline integration", () => {
     expect(result.events.some((e) => e.type === "model.called")).toBe(false);
     expect(result.costUsd).toBe(0);
 
-    const allowed = await new Pipeline({ rootDir: root, fake: true }).run({
+    const allowed = await new Pipeline({ rootDir: root, fake: true, rng: () => 1 }).run({
       task,
       taskDir: loaded.taskDir,
       allowIrreversible: true,
@@ -287,7 +307,12 @@ describe("FakeModel pipeline integration", () => {
       }
       return new FakeAdapter({ id: modelId, script: fakeExecutionScript(taskDir) });
     };
-    const pipeline = new Pipeline({ rootDir: root, fake: true, adapterFactory: factory });
+    const pipeline = new Pipeline({
+      rootDir: root,
+      fake: true,
+      adapterFactory: factory,
+      rng: () => 1,
+    });
     const result = await pipeline.run({ taskPath: TASK_PATH() });
     expect(result.outcome).toBe("success");
     expect(result.estimate.source).toBe("fallback");
