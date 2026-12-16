@@ -260,14 +260,33 @@ export function routeTask(input: RouterInput, routerConfig: RouterConfig): Dispa
     }
   }
 
+  const preferredProviders = routerConfig.preferredProviders ?? [];
+  const providerPreference = (provider: string): number =>
+    preferredProviders.includes(provider) ? 0 : 1;
   qualityPool.sort(
     (a, b) =>
       a.composite - b.composite ||
+      providerPreference(a.model.provider) - providerPreference(b.model.provider) ||
       b.pSuccess - a.pSuccess ||
       a.modelId.localeCompare(b.modelId) ||
       a.harnessId.localeCompare(b.harnessId),
   );
   const selected = qualityPool[0]!;
+  const tieBrokenByProvider =
+    preferredProviders.length > 0 &&
+    qualityPool
+      .slice(1)
+      .some(
+        (candidate) =>
+          candidate.composite === selected.composite &&
+          providerPreference(candidate.model.provider) > 0 &&
+          providerPreference(selected.model.provider) === 0,
+      );
+  if (tieBrokenByProvider) {
+    reasons.push(
+      `preferredProviders=${preferredProviders.join(",")} tie-break favors ${selected.model.provider} among equal-composite quality candidates`,
+    );
+  }
 
   const fallbackScores: Record<string, number> = {};
   for (const model of models) {
