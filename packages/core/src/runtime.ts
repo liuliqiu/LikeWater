@@ -10,13 +10,14 @@ import {
   ExecutionReportSchema,
   type HarnessSpec,
   type Outcome,
+  type SessionState,
   type TaskEstimate,
   type TaskSpec,
   type TraceEvent,
 } from "./schema.js";
 import { ALL_TOOL_NAMES, ToolRegistry, ToolRejectedError } from "./tools.js";
 import { generateTraceId, TraceWriter, traceCost } from "./trace.js";
-import { appendJsonl, ensureDir, round, toTokenCount } from "./util.js";
+import { appendJsonl, ensureDir, round, toTokenCount, writeJsonFileAtomic } from "./util.js";
 import { runVerifiers } from "./verifier.js";
 
 export interface CompiledHarnessView {
@@ -145,6 +146,48 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
   }
   const taskVerifiersDir = path.join(taskDir, "verifiers");
 
+  // Session state is persisted to runs/<traceId>/session.json so a future
+  // resume can pick up exactly where this run left off. Written atomically at
+  // run start, after every turn, and when the run finishes.
+  const sessionState = {
+    modelId: options.modelId ?? "unassigned",
+    harnessId: options.harnessId ?? "unassigned",
+    turns: 0,
+    maxTurns: 0,
+    messages: [] as ModelMessage[],
+    counters: {
+      toolCalls: 0,
+      toolFailures: 0,
+      verificationsPassed: 0,
+      verificationsFailed: 0,
+      escalations: 0,
+    },
+    estimate: undefined as TaskEstimate | undefined,
+    decision: undefined as DispatchDecision | undefined,
+  };
+  const sessionFile = path.join(runDir, "session.json");
+  const writeSession = (status: "running" | "finished", outcome?: Outcome): void => {
+    const state: SessionState = {
+      version: 1,
+      traceId,
+      taskId: task.id,
+      taskDir: path.resolve(taskDir),
+      workspaceDir: path.resolve(workspaceDir),
+      modelId: sessionState.modelId,
+      harnessId: sessionState.harnessId,
+      turns: sessionState.turns,
+      maxTurns: sessionState.maxTurns,
+      messages: sessionState.messages,
+      counters: { ...sessionState.counters },
+      estimate: sessionState.estimate,
+      decision: sessionState.decision,
+      status,
+      outcome,
+      traceFile: path.resolve(trace.filePath),
+    };
+    writeJsonFileAtomic(sessionFile, state);
+  };
+
   trace.emit({
     type: "run.started",
     taskId: task.id,
@@ -153,6 +196,7 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
     modelOverride: options.modelId,
     harnessOverride: options.harnessId,
   });
+  writeSession("running");
 
   const finish = (
     outcome: Outcome,
@@ -161,7 +205,9 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
   ): RunResult => {
     const costUsd = round(traceCost(trace.events), 6);
     const latencyMs = Date.now() - startedAt;
-    const turns = extra.turns ?? 0;
+    const turns = extra.turns ?? sessionState.turns;
+    sessionState.turns = turns;
+    sessionState.estimate = estimate;
     trace.emit({
       type: "run.finished",
       outcome,
@@ -169,6 +215,7 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
       latencyMs,
       turns,
     });
+    writeSession("finished", outcome);
     return {
       traceId,
       tracePath: trace.filePath,
@@ -229,6 +276,7 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
     estimate = fallbackEstimate(task, ["fallback", `estimator-error: ${(error as Error).message}`]);
   }
   trace.emit({ type: "estimate.produced", estimate });
+  sessionState.estimate = estimate;
 
   const decision = await deps.route({
     task,
@@ -239,6 +287,9 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
     harnessId: options.harnessId,
   });
   trace.emit({ type: "dispatch.decided", decision });
+  sessionState.decision = decision;
+  sessionState.modelId = decision.modelId;
+  sessionState.harnessId = decision.harnessId;
 
   const harness = deps.loadHarness(decision.harnessId);
   trace.emit({
@@ -248,6 +299,7 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
     level: harness.spec.level,
   });
 
+  sessionState.maxTurns = harness.spec.maxTurns;
   if (options.dryRun) {
     return finish("aborted", estimate, { decision, turns: 0 });
   }
@@ -277,6 +329,27 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
   let outcome: Outcome | undefined;
   let lastError: string | undefined;
   let budgetKind: "cost" | "turns" | "latency" | undefined;
+
+  sessionState.messages = messages;
+  sessionState.maxTurns = maxTurns;
+  sessionState.modelId = currentModelId;
+  sessionState.harnessId = decision.harnessId;
+  sessionState.turns = turns;
+  writeSession("running");
+
+  const persistTurn = (): void => {
+    sessionState.turns = turns;
+    sessionState.maxTurns = maxTurns;
+    sessionState.modelId = currentModelId;
+    sessionState.counters = {
+      toolCalls,
+      toolFailures,
+      verificationsPassed,
+      verificationsFailed,
+      escalations,
+    };
+    writeSession("running");
+  };
 
   const verify = async () => {
     // Hidden verifiers must never live under runs/<traceId>/ where the model can
@@ -337,10 +410,12 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
   while (turns < maxTurns) {
     if (options.signal?.aborted) {
       lastError = "aborted by signal";
+      persistTurn();
       break;
     }
     if (checkBudget()) {
       outcome = "aborted";
+      persistTurn();
       break;
     }
     turns += 1;
@@ -358,6 +433,7 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
       response = await adapter.call(request, options.signal);
     } catch (error) {
       lastError = (error as Error).message;
+      persistTurn();
       break;
     }
 
@@ -392,6 +468,7 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
         actual: round(traceCost(trace.events), 6),
       });
       outcome = "aborted";
+      persistTurn();
       break;
     }
 
@@ -444,6 +521,7 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
           }
         }
       }
+      persistTurn();
       continue;
     }
 
@@ -459,6 +537,7 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
 
     if (verification.pass) {
       outcome = escalations > 0 ? "escalated-success" : "success";
+      persistTurn();
       break;
     }
 
@@ -489,10 +568,12 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
         role: "user",
         content: `Verification failed: ${failedDetail}. Retrying with a stronger model; fix the issues and deliver the result again.`,
       });
+      persistTurn();
       continue;
     }
 
     outcome = "failed";
+    persistTurn();
     break;
   }
 
