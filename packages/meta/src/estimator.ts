@@ -78,6 +78,7 @@ export interface EstimatorOptions {
   modelConfig?: ModelConfig;
   routerConfig?: RouterConfig;
   calibration?: CalibrationFile;
+  mode?: "fast" | "thorough";
 }
 
 export class Estimator {
@@ -88,6 +89,12 @@ export class Estimator {
   }
 
   async estimate(ctx: EstimateContext): Promise<TaskEstimate> {
+    if (this.options.mode === "fast") {
+      return ruleEstimate(ctx.task, {
+        modelConfig: this.options.modelConfig,
+        routerConfig: this.options.routerConfig,
+      });
+    }
     try {
       const note = calibrationNote(this.options.calibration, ctx.task.kind);
       const input = note ? `${ctx.task.input}\n\nCalibration notes:\n${note}` : ctx.task.input;
