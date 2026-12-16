@@ -2,7 +2,12 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { cleanupTempRoot, createTempRoot, REPO_ROOT } from "../../../tests/helpers/temp-root.js";
+import {
+  cleanupTempRoot,
+  createTempRoot,
+  REPO_ROOT,
+  setMetaMode,
+} from "../../../tests/helpers/temp-root.js";
 
 let root: string;
 let cliPath: string;
@@ -81,6 +86,7 @@ describe("likewater CLI e2e (FakeModel, offline)", () => {
   });
 
   it("supports --model fake:* and estimate --json / harness commands", () => {
+    setMetaMode(root, "thorough");
     const res = runCli([
       "run",
       "--root",
