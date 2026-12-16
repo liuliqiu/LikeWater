@@ -329,6 +329,50 @@ export const TRACE_EVENT_TYPES: TraceEventType[] = [
   "run.finished",
 ];
 
+export const SessionToolCallSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  arguments: z.unknown(),
+});
+
+export const SessionMessageSchema = z.object({
+  role: z.enum(["system", "user", "assistant", "tool"]),
+  content: z.string(),
+  toolCalls: z.array(SessionToolCallSchema).optional(),
+  toolCallId: z.string().optional(),
+  name: z.string().optional(),
+});
+export type SessionMessage = z.infer<typeof SessionMessageSchema>;
+
+export const SessionCountersSchema = z.object({
+  toolCalls: z.number().int().nonnegative(),
+  toolFailures: z.number().int().nonnegative(),
+  verificationsPassed: z.number().int().nonnegative(),
+  verificationsFailed: z.number().int().nonnegative(),
+  escalations: z.number().int().nonnegative(),
+});
+export type SessionCounters = z.infer<typeof SessionCountersSchema>;
+
+export const SessionStateSchema = z.object({
+  version: z.literal(1),
+  traceId: z.string(),
+  taskId: z.string(),
+  taskDir: z.string(),
+  workspaceDir: z.string(),
+  modelId: z.string(),
+  harnessId: z.string(),
+  turns: z.number().int().nonnegative(),
+  maxTurns: z.number().int().nonnegative(),
+  messages: z.array(SessionMessageSchema),
+  counters: SessionCountersSchema,
+  estimate: TaskEstimateSchema.optional(),
+  decision: DispatchDecisionSchema.optional(),
+  status: z.enum(["running", "finished"]),
+  outcome: OutcomeSchema.optional(),
+  traceFile: z.string(),
+});
+export type SessionState = z.infer<typeof SessionStateSchema>;
+
 export const ModelCapabilitiesSchema = z.object({
   tools: z.boolean(),
   structuredOutput: z.boolean(),

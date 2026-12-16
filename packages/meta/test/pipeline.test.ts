@@ -156,7 +156,7 @@ describe("FakeModel pipeline integration", () => {
       expect(leaks).toEqual([]);
       expect(promptLeaks).toEqual([]);
       const runDir = path.join(root, "runs", result.traceId);
-      expect(fs.readdirSync(runDir)).toEqual(["workspace"]);
+      expect(fs.readdirSync(runDir).sort()).toEqual(["session.json", "workspace"]);
       expect(fs.existsSync(path.join(runDir, "verifiers"))).toBe(false);
       expect(fs.existsSync(path.join(result.workspaceDir, ".hidden.test.js"))).toBe(false);
       const rejected = result.events.find((e) => e.type === "tool.rejected");

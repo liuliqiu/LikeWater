@@ -18,6 +18,14 @@ export function writeJsonFile(filePath: string, data: unknown): void {
   fs.writeFileSync(filePath, `${JSON.stringify(data, null, 2)}\n`, "utf8");
 }
 
+/** Write JSON via a temp file + rename so readers never observe partial content. */
+export function writeJsonFileAtomic(filePath: string, data: unknown): void {
+  ensureDir(path.dirname(filePath));
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, "utf8");
+  fs.renameSync(tmpPath, filePath);
+}
+
 export function writeTextFile(filePath: string, data: string): void {
   ensureDir(path.dirname(filePath));
   fs.writeFileSync(filePath, data, "utf8");
