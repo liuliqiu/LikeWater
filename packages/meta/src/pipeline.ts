@@ -259,6 +259,7 @@ export class Pipeline {
       routerConfig: this.scoring.router,
       calibration: loadCalibration(this.rootDir),
       mode: this.scoring.meta.mode,
+      estimatesFile: path.join(this.rootDir, "data", "estimates.jsonl"),
     });
     return estimator.estimate({ task, taskDir });
   }
@@ -305,6 +306,7 @@ export class Pipeline {
           routerConfig: this.scoring.router,
           calibration: loadCalibration(this.rootDir),
           mode: this.scoring.meta.mode,
+          estimatesFile: path.join(this.rootDir, "data", "estimates.jsonl"),
         });
         return estimator.estimate(ctx);
       },

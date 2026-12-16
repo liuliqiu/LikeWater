@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import {
   type EstimateContext,
   fallbackEstimate,
@@ -72,6 +73,47 @@ export function ruleEstimate(
   };
 }
 
+interface HistoryRecord {
+  kind: string;
+  actualDifficulty: number;
+  actualTurns: number;
+  actualCostUsd: number;
+  actualLatencyMs: number;
+}
+
+function readHistory(estimatesFile: string): HistoryRecord[] {
+  const raw = fs.readFileSync(estimatesFile, "utf8");
+  const records: HistoryRecord[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const parsed: unknown = JSON.parse(trimmed);
+    if (typeof parsed !== "object" || parsed === null) {
+      throw new Error("invalid history record");
+    }
+    const rec = parsed as Record<string, unknown>;
+    if (typeof rec.kind !== "string") throw new Error("invalid history kind");
+    for (const field of [
+      "actualDifficulty",
+      "actualTurns",
+      "actualCostUsd",
+      "actualLatencyMs",
+    ] as const) {
+      if (typeof rec[field] !== "number" || !Number.isFinite(rec[field] as number)) {
+        throw new Error(`invalid history field: ${field}`);
+      }
+    }
+    records.push({
+      kind: rec.kind,
+      actualDifficulty: rec.actualDifficulty as number,
+      actualTurns: rec.actualTurns as number,
+      actualCostUsd: rec.actualCostUsd as number,
+      actualLatencyMs: rec.actualLatencyMs as number,
+    });
+  }
+  return records;
+}
+
 export interface EstimatorOptions {
   adapter: ModelAdapter;
   harness: CompiledHarness;
@@ -79,6 +121,7 @@ export interface EstimatorOptions {
   routerConfig?: RouterConfig;
   calibration?: CalibrationFile;
   mode?: "fast" | "thorough";
+  estimatesFile?: string;
 }
 
 export class Estimator {
@@ -90,10 +133,37 @@ export class Estimator {
 
   async estimate(ctx: EstimateContext): Promise<TaskEstimate> {
     if (this.options.mode === "fast") {
-      return ruleEstimate(ctx.task, {
+      const base = ruleEstimate(ctx.task, {
         modelConfig: this.options.modelConfig,
         routerConfig: this.options.routerConfig,
       });
+      if (!this.options.estimatesFile) return base;
+      try {
+        const records = readHistory(this.options.estimatesFile).filter(
+          (r) => r.kind === ctx.task.kind,
+        );
+        if (records.length === 0) return base;
+        const n = records.length;
+        const mean = (pick: (r: HistoryRecord) => number) =>
+          records.reduce((sum, r) => sum + pick(r), 0) / n;
+        const difficulty = Math.min(
+          5,
+          Math.max(1, Math.round(mean((r) => r.actualDifficulty))),
+        ) as 1 | 2 | 3 | 4 | 5;
+        const kind = ctx.task.kind;
+        return {
+          ...base,
+          difficulty,
+          expectedTurns: Math.max(1, Math.round(mean((r) => r.actualTurns))),
+          expectedCostUsd: mean((r) => r.actualCostUsd),
+          expectedLatencyMs: Math.round(mean((r) => r.actualLatencyMs)),
+          confidence: 0.6,
+          source: "rules",
+          reasons: [...base.reasons, `history:${kind}:n=${n}`],
+        };
+      } catch {
+        return base;
+      }
     }
     try {
       const note = calibrationNote(this.options.calibration, ctx.task.kind);
