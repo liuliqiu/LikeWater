@@ -385,6 +385,7 @@ export class Pipeline {
             reporterMode: options.reporterMode ?? (this.fake ? "deterministic" : "auto"),
             signal: options.signal,
             date: options.date,
+            thoroughTrigger: this.scoring.meta.thoroughTrigger,
           },
           deps,
         )
@@ -402,6 +403,7 @@ export class Pipeline {
             reporterMode: options.reporterMode ?? (this.fake ? "deterministic" : "auto"),
             signal: options.signal,
             date: options.date,
+            thoroughTrigger: this.scoring.meta.thoroughTrigger,
           },
           deps,
         );

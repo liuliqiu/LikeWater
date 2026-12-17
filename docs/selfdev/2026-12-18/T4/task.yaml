@@ -1,0 +1,41 @@
+id: selfdev-t4-deviation-trigger
+kind: feature
+difficulty: 3
+input: |
+  在 LikeWater 仓库做一个小功能（最多 50 轮；读必要文件后尽快动手，别通读全仓）。
+
+  目标：实现「偏差触发细致复盘」并把每次 run 的估计-实际对照追加进 data/estimates.jsonl（为 fast 估计提供历史经验）。
+
+  要求：
+  1. 每次 run 结束（有 report 时），按 scoring/scoring.yaml 里已有的 meta.thoroughTrigger 阈值（difficultyErrorAbs=2, costRatio=5, latencyRatio=5；配置已在 meta 的 zod schema 里，scoring.meta.thoroughTrigger）判断：
+     needsThoroughReview = outcome !== "success" OR |difficultyError| >= thoroughTrigger.difficultyErrorAbs OR costRatio >= thoroughTrigger.costRatio OR latencyRatio >= thoroughTrigger.latencyRatio
+     （difficultyError = estimate.difficulty − observedDifficulty（report.calibration.difficultyError 已是这个语义）；costRatio = actual costUsd / estimate.expectedCostUsd；latencyRatio = actual latencyMs / estimate.expectedLatencyMs；分母 ≤ 0 时 ratio 用 999 哨兵。）
+  2. 把一条 JSON 记录追加到 `<rootDir>/data/estimates.jsonl`（每行一个 JSON，目录不存在则创建）。字段名必须与已有读取方兼容（packages/meta/src/estimator.ts 的 readHistory）：必须包含
+     kind, actualDifficulty, actualTurns, actualCostUsd, actualLatencyMs
+     以及 taskId, difficulty, expectedTurns, expectedCostUsd, expectedLatencyMs, difficultyError, costRatio, latencyRatio, outcome(string), needsThoroughReview(boolean), reasons(string[])
+     （difficulty/expectedTurns/expectedCostUsd/expectedLatencyMs 来自 estimate；actualDifficulty=report.observedDifficulty 或 actual.difficulty 等，用 report 里已有字段；reasons 写出触发原因，如 "outcome:aborted"、"difficultyError:3>=2"、"costRatio:...>=5" 等）。
+  3. 在报告/事件里体现：在 report 上或 trace 加可选字段均可，至少 trace/ report 里能查到 needsThoroughReview 与触发原因（例如 ExecutionReportSchema 加可选 needsThoroughReview?: boolean 与 thoroughReasons?: string[]；如加字段注意旧记录兼容）。
+  4. 测试（packages/meta/test/ 新文件或扩展）：
+     - FakeModel run 一次后 data/estimates.jsonl 有且仅有一条记录、字段齐全且 kind/actual* 数值正确；
+     - 构造大偏差（如 estimate difficulty 很低但实际失败/或 actual cost 远大于 estimate）时 needsThoroughReview=true 且 reasons 非空；正常成功且偏差小时 false；
+     - 第二次同 kind 的 fast estimate 能读取到这条历史（estimator-history.test.ts 已有读取逻辑，可验证 estimate.difficulty 来自该记录）。
+  5. pnpm build && pnpm -r test 全绿（现有 127 个测试不能坏）。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.5
+  maxLatencyMs: 1800000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

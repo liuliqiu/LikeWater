@@ -1,0 +1,28 @@
+{
+  "task": "T4 deviation trigger + estimates.jsonl",
+  "traceId": "run-20261217160553-f363e5",
+  "outcome": "success",
+  "turns": 36,
+  "tokens": {
+    "input": 1498722,
+    "output": 33978
+  },
+  "costUsd": 0.462567,
+  "latencyMs": 630762,
+  "preEstimate": {
+    "source": "rules",
+    "difficulty": 3,
+    "expectedTurns": 6,
+    "expectedCostUsd": 0.00294,
+    "expectedLatencyMs": 36000
+  },
+  "changedFiles": [
+    "packages/core/src/report.ts",
+    "packages/core/src/runtime.ts",
+    "packages/core/src/schema.ts",
+    "packages/meta/src/pipeline.ts",
+    "packages/meta/test/estimates-jsonl.test.ts"
+  ],
+  "verification": "pnpm build && pnpm -r test (131 passed); biome check clean",
+  "accepted": true
+}
