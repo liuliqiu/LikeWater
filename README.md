@@ -52,7 +52,7 @@ scores: .../data/scores/models.json (.../data/calibration.json)
 likewater estimate --task <task.yaml> [--json]
 likewater run      --task <task.yaml> [--model m] [--harness h] [--dry-run]
                    [--no-report] [--no-score] [--allow-irreversible]
-                   [--reporter auto|deterministic]
+                   [--reporter auto|deterministic] [--context-mode on|off]
 likewater score recompute [--from data/reports.jsonl]
 likewater score show [--task-class k]
 likewater calibration show [--kind k]
@@ -132,6 +132,46 @@ LW_CASSETTE=replay LW_CASSETTE_FILE=tests/fixtures/cassettes/my-run.json \
 ```
 
 Cassette 按请求内容哈希保存 request/response JSON；回放不需要 key 和网络。仓库里的 `tests/fixtures/cassettes/sample.json` 是通过本地 mock OpenAI-compatible 服务录制的一次 `AiSdkAdapter` 交互样例。
+
+## context_tool
+
+`context_tool` 是 Agent 侧的长对话上下文压缩与检索机制（`packages/core/src/context/`）。开启后，运行循环在每轮开始前检查上下文占用比例与剩余轮数：跨过 checkpoint（或在 `forceAt`/`hardAt` 阈值）时，把较早的完整 turn group 切块、去重、建簇并归档到 `<run>/context/`，同时把一段压缩后的 **Archived 蓝图** 注入回上下文窗口；模型需要早先细节时可调用 `context_query` 工具按 token 预算检索被压缩历史。注入的块带锚点并有 TTL（`injectTtlTurns`），过期后自动驱逐，原始消息与归档数据不受影响。
+
+开启方式（默认 `off`，保持旧行为）：
+
+```sh
+likewater run --task tasksets/core-v0/cf-sum-range/task.yaml --context-mode on
+LW_FAKE_MODEL=1 pnpm exec likewater run --task tasksets/core-v0/cf-sum-range/task.yaml --context-mode on
+```
+
+eval 矩阵可按模式对比：在 `matrix.yaml` 里设置 `contextModes: [off, on]`（缺省 `["off"]`），`report.md` / `report.json` / 控制台汇总都会带 `Context Mode` 列并分模式汇总。
+
+配置位于仓库根 `context.yaml`（不存在时使用内置默认值，zod 严格校验，未知字段报错）：
+
+```yaml
+compressionRatio: 0.125 # 蓝图相对被压缩上下文的压缩比
+checkpoints: [0.40, 0.60, 0.80]
+forceAt: 0.80 # 达到 checkpoint 且比例 ≥ forceAt 时强制压缩
+hardAt: 0.95 # 达到即无条件压缩
+sigmoidA: 4 # 概率调度 sigmoid 参数（A/B/G/C）
+sigmoidB: 2
+sigmoidG: 2
+sigmoidC: 0
+largeGroupThreshold: 0.05 # 单个 turn group 占比超过即额外触发检查
+keepRecentTurnGroups: 2 # 保留最近 N 组不压缩
+cooldownTurns: 3
+injectTtlTurns: 6 # 注入块存活轮数
+dedupThreshold: 0.97
+clusterJoinThreshold: 0.75
+blueprintMaxTokens: 2000
+queryTopK: 5
+queryDefaultBudget: 1500
+entityRegex: ["[A-Za-z_][A-Za-z0-9_]{2,}", "[\\w.]+\\.(?:ts|js|yaml|json)"]
+```
+
+单个任务可在其 `task.yaml` 中用可选 `context:` 块部分覆盖根配置（同样拒绝未知字段），例如 `context: { hardAt: 0.9, queryTopK: 3 }`。合并顺序为 内置默认值 → 根 `context.yaml` → `task.context`。
+
+trace 中会记录 5 种 context 事件：`context.checked`（每轮检查的比例/阈值/概率与是否掷中）、`context.compacted`（压缩了哪些组、块数、压缩前后 token）、`context.queried`（`context_query` 检索问题、预算、命中数与分数）、`context.injected`（注入的蓝图/查询结果锚点与 token）、`context.evicted`（TTL 到期驱逐的锚点）。
 
 ## 架构与包结构
 

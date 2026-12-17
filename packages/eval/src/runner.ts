@@ -10,13 +10,20 @@ import {
 } from "@likewater/core";
 import { type AdapterFactory, Pipeline, recomputeScores } from "@likewater/meta";
 import { allModelsUnavailableMessage } from "@likewater/models";
-import { loadMatrix, loadTaskset, type MatrixConfig } from "./taskset.js";
+import {
+  type ContextMode,
+  loadMatrix,
+  loadTaskset,
+  type MatrixConfig,
+  matrixContextModes,
+} from "./taskset.js";
 
 export interface MatrixRow {
   taskId: string;
   taskKind: string;
   modelId: string;
   harnessId: string;
+  contextMode: ContextMode;
   repeat: number;
   traceId: string;
   outcome: string;
@@ -37,6 +44,7 @@ export interface MatrixRow {
 export interface MatrixSummaryRow {
   modelId: string;
   harnessId: string;
+  contextMode: ContextMode;
   runs: number;
   successes: number;
   escalatedSuccesses: number;
@@ -72,28 +80,34 @@ export interface RunMatrixOptions {
 
 export function summarizeRows(rows: MatrixRow[], matrix: MatrixConfig): MatrixSummaryRow[] {
   const summaries: MatrixSummaryRow[] = [];
-  for (const modelId of matrix.models) {
-    for (const harnessId of matrix.harnesses) {
-      const group = rows.filter((r) => r.modelId === modelId && r.harnessId === harnessId);
-      const successes = group.filter((r) => r.success).length;
-      const firstPasses = group.filter((r) => r.firstPass).length;
-      const escalated = group.filter((r) => r.outcome === "escalated-success").length;
-      const totalCost = group.reduce((acc, r) => acc + r.costUsd, 0);
-      summaries.push({
-        modelId,
-        harnessId,
-        runs: group.length,
-        successes,
-        escalatedSuccesses: escalated,
-        successRate: round(safeDivide(successes, group.length, 0), 4),
-        firstPassRate: round(safeDivide(firstPasses, group.length, 0), 4),
-        avgTurns: round(mean(group.map((r) => r.turns)), 2),
-        avgCostUsd: round(safeDivide(totalCost, group.length, 0), 6),
-        costPerSuccessUsd: round(safeDivide(totalCost, successes, 0), 6),
-        p95LatencyMs: round(p95(group.map((r) => r.latencyMs)), 2),
-        escalations: group.reduce((acc, r) => acc + r.escalations, 0),
-        meanDifficultyError: round(mean(group.map((r) => r.difficultyError)), 4),
-      });
+  for (const contextMode of matrixContextModes(matrix)) {
+    for (const modelId of matrix.models) {
+      for (const harnessId of matrix.harnesses) {
+        const group = rows.filter(
+          (r) =>
+            r.modelId === modelId && r.harnessId === harnessId && r.contextMode === contextMode,
+        );
+        const successes = group.filter((r) => r.success).length;
+        const firstPasses = group.filter((r) => r.firstPass).length;
+        const escalated = group.filter((r) => r.outcome === "escalated-success").length;
+        const totalCost = group.reduce((acc, r) => acc + r.costUsd, 0);
+        summaries.push({
+          modelId,
+          harnessId,
+          contextMode,
+          runs: group.length,
+          successes,
+          escalatedSuccesses: escalated,
+          successRate: round(safeDivide(successes, group.length, 0), 4),
+          firstPassRate: round(safeDivide(firstPasses, group.length, 0), 4),
+          avgTurns: round(mean(group.map((r) => r.turns)), 2),
+          avgCostUsd: round(safeDivide(totalCost, group.length, 0), 6),
+          costPerSuccessUsd: round(safeDivide(totalCost, successes, 0), 6),
+          p95LatencyMs: round(p95(group.map((r) => r.latencyMs)), 2),
+          escalations: group.reduce((acc, r) => acc + r.escalations, 0),
+          meanDifficultyError: round(mean(group.map((r) => r.difficultyError)), 4),
+        });
+      }
     }
   }
   return summaries;
@@ -109,6 +123,7 @@ export function renderMatrixMarkdown(report: MatrixReport): string {
   lines.push(`- Harnesses: ${report.matrix.harnesses.map((h) => `\`${h}\``).join(", ")}`);
   lines.push(`- Repeats: ${report.matrix.repeats}`);
   lines.push(`- Reporter: ${report.matrix.reporter}`);
+  lines.push(`- Context Modes: ${matrixContextModes(report.matrix).join(", ")}`);
   if (report.mode === "fake") {
     lines.push("");
     lines.push(
@@ -119,24 +134,24 @@ export function renderMatrixMarkdown(report: MatrixReport): string {
   lines.push("## Summary");
   lines.push("");
   lines.push(
-    "| Model | Harness | Runs | Success Rate | First-Pass Rate | Avg Turns | Avg Cost (USD) | Cost/Success (USD) | P95 Latency (ms) | Escalations | Mean Difficulty Error |",
+    "| Model | Harness | Context Mode | Runs | Success Rate | First-Pass Rate | Avg Turns | Avg Cost (USD) | Cost/Success (USD) | P95 Latency (ms) | Escalations | Mean Difficulty Error |",
   );
-  lines.push("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+  lines.push("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
   for (const s of report.summary) {
     lines.push(
-      `| ${s.modelId} | ${s.harnessId} | ${s.runs} | ${(s.successRate * 100).toFixed(1)}% | ${(s.firstPassRate * 100).toFixed(1)}% | ${s.avgTurns} | $${s.avgCostUsd.toFixed(6)} | $${s.costPerSuccessUsd.toFixed(6)} | ${s.p95LatencyMs} | ${s.escalations} | ${s.meanDifficultyError} |`,
+      `| ${s.modelId} | ${s.harnessId} | ${s.contextMode} | ${s.runs} | ${(s.successRate * 100).toFixed(1)}% | ${(s.firstPassRate * 100).toFixed(1)}% | ${s.avgTurns} | $${s.avgCostUsd.toFixed(6)} | $${s.costPerSuccessUsd.toFixed(6)} | ${s.p95LatencyMs} | ${s.escalations} | ${s.meanDifficultyError} |`,
     );
   }
   lines.push("");
   lines.push("## Runs");
   lines.push("");
   lines.push(
-    "| Task | Kind | Model | Harness | Outcome | Turns | Cost (USD) | Latency (ms) | Estimate/Actual Difficulty | Trace |",
+    "| Task | Kind | Model | Harness | Context Mode | Outcome | Turns | Cost (USD) | Latency (ms) | Estimate/Actual Difficulty | Trace |",
   );
-  lines.push("| --- | --- | --- | --- | --- | ---: | ---: | ---: | --- | --- |");
+  lines.push("| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | --- | --- |");
   for (const row of report.rows) {
     lines.push(
-      `| ${row.taskId} | ${row.taskKind} | ${row.modelId} | ${row.harnessId} | ${row.outcome} | ${row.turns} | $${row.costUsd.toFixed(6)} | ${row.latencyMs} | ${row.estimateDifficulty}/${row.observedDifficulty} | ${row.traceId} |`,
+      `| ${row.taskId} | ${row.taskKind} | ${row.modelId} | ${row.harnessId} | ${row.contextMode} | ${row.outcome} | ${row.turns} | $${row.costUsd.toFixed(6)} | ${row.latencyMs} | ${row.estimateDifficulty}/${row.observedDifficulty} | ${row.traceId} |`,
     );
   }
   lines.push("");
@@ -146,13 +161,14 @@ export function renderMatrixMarkdown(report: MatrixReport): string {
 export function formatMatrixConsole(report: MatrixReport): string {
   const lines: string[] = [];
   lines.push(
-    "model          harness           runs  success  first-pass  avg-turns  avg-cost     p95-ms  escal  diff-err",
+    "model          harness           ctx  runs  success  first-pass  avg-turns  avg-cost     p95-ms  escal  diff-err",
   );
   for (const s of report.summary) {
     lines.push(
       [
         s.modelId.padEnd(14),
         s.harnessId.padEnd(17),
+        s.contextMode.padEnd(3),
         String(s.runs).padStart(4),
         `${(s.successRate * 100).toFixed(1)}%`.padStart(8),
         `${(s.firstPassRate * 100).toFixed(1)}%`.padStart(10),
@@ -210,46 +226,51 @@ export async function runMatrix(options: RunMatrixOptions): Promise<{
     throw new Error(allModelsUnavailableMessage(unavailable));
   }
   const rows: MatrixRow[] = [];
+  const contextModes = matrixContextModes(matrix);
   for (let repeat = 1; repeat <= matrix.repeats; repeat += 1) {
     for (const entry of taskset.tasks) {
       for (const modelId of matrix.models) {
         for (const harnessId of matrix.harnesses) {
-          const result = await pipeline.run({
-            task: entry.task,
-            taskDir: entry.taskDir,
-            modelId,
-            harnessId,
-            reporterMode: matrix.reporter,
-            recompute: false,
-          });
-          const report = result.report;
-          const actual = report?.actual;
-          const row: MatrixRow = {
-            taskId: entry.task.id,
-            taskKind: entry.task.kind,
-            modelId,
-            harnessId,
-            repeat,
-            traceId: result.traceId,
-            outcome: result.outcome,
-            success: result.outcome === "success" || result.outcome === "escalated-success",
-            firstPass: result.outcome === "success",
-            costUsd: result.costUsd,
-            turns: result.turns,
-            latencyMs: result.latencyMs,
-            escalations: actual?.escalations ?? 0,
-            toolCalls: actual?.toolCalls ?? 0,
-            toolFailures: actual?.toolFailures ?? 0,
-            estimateDifficulty: result.estimate.difficulty,
-            observedDifficulty: report?.observedDifficulty ?? result.estimate.difficulty,
-            difficultyError:
-              report?.calibration.difficultyError ??
-              (report?.observedDifficulty ?? result.estimate.difficulty) -
-                result.estimate.difficulty,
-            attribution: report?.attribution ?? [],
-          };
-          rows.push(row);
-          options.onRun?.(row);
+          for (const contextMode of contextModes) {
+            const result = await pipeline.run({
+              task: entry.task,
+              taskDir: entry.taskDir,
+              modelId,
+              harnessId,
+              reporterMode: matrix.reporter,
+              contextMode,
+              recompute: false,
+            });
+            const report = result.report;
+            const actual = report?.actual;
+            const row: MatrixRow = {
+              taskId: entry.task.id,
+              taskKind: entry.task.kind,
+              modelId,
+              harnessId,
+              contextMode,
+              repeat,
+              traceId: result.traceId,
+              outcome: result.outcome,
+              success: result.outcome === "success" || result.outcome === "escalated-success",
+              firstPass: result.outcome === "success",
+              costUsd: result.costUsd,
+              turns: result.turns,
+              latencyMs: result.latencyMs,
+              escalations: actual?.escalations ?? 0,
+              toolCalls: actual?.toolCalls ?? 0,
+              toolFailures: actual?.toolFailures ?? 0,
+              estimateDifficulty: result.estimate.difficulty,
+              observedDifficulty: report?.observedDifficulty ?? result.estimate.difficulty,
+              difficultyError:
+                report?.calibration.difficultyError ??
+                (report?.observedDifficulty ?? result.estimate.difficulty) -
+                  result.estimate.difficulty,
+              attribution: report?.attribution ?? [],
+            };
+            rows.push(row);
+            options.onRun?.(row);
+          }
         }
       }
     }

@@ -1,6 +1,6 @@
 import type { ModelMessage, ToolDefinition } from "../model.js";
 import { generateBlueprint } from "./blueprint.js";
-import { chunkTurnGroup } from "./chunker.js";
+import { chunkTurnGroup, DEFAULT_ENTITY_PATTERNS } from "./chunker.js";
 import {
   buildClusterMap,
   bumpHeat,
@@ -50,6 +50,7 @@ export interface ContextToolConfig {
   dedupThreshold: number;
   blueprintMaxTokens: number;
   clusterJoinThreshold: number;
+  entityRegex: string[];
 }
 
 export const DEFAULT_CONTEXT_TOOL_CONFIG: ContextToolConfig = {
@@ -59,6 +60,7 @@ export const DEFAULT_CONTEXT_TOOL_CONFIG: ContextToolConfig = {
   dedupThreshold: 0.97,
   blueprintMaxTokens: 2000,
   clusterJoinThreshold: 0.75,
+  entityRegex: [...DEFAULT_ENTITY_PATTERNS],
 };
 
 export interface ContextToolServiceOptions {
@@ -114,7 +116,10 @@ export class ContextToolService {
     let deduped = 0;
 
     for (const group of input.groups) {
-      const candidates = chunkTurnGroup(group, input.messages, { startSeq: 0 });
+      const candidates = chunkTurnGroup(group, input.messages, {
+        startSeq: 0,
+        entityRegex: this.config.entityRegex,
+      });
       for (const candidate of candidates) {
         const isDuplicate = knownChunks.some(
           (known) => similarity(candidate, known) > this.config.dedupThreshold,

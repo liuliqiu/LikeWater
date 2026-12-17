@@ -91,7 +91,7 @@ describe("eval matrix runner", () => {
     expect(fs.existsSync(result.reportJsonPath)).toBe(true);
     const md = fs.readFileSync(result.reportMdPath, "utf8");
     expect(md).toContain("FakeModel offline data");
-    expect(md).toContain("| Model | Harness | Runs | Success Rate |");
+    expect(md).toContain("| Model | Harness | Context Mode | Runs | Success Rate |");
     expect(md).toContain("strong-a");
     expect(md).toContain("cheap-b");
     const parsed = JSON.parse(fs.readFileSync(result.reportJsonPath, "utf8"));
@@ -102,4 +102,56 @@ describe("eval matrix runner", () => {
     expect(renderMatrixMarkdown(result.report)).toContain("## Summary");
     expect(summarizeRows(result.report.rows, matrix).length).toBe(4);
   }, 120000);
+
+  it("doubles rows for contextModes [off, on] and separates summaries per context mode", async () => {
+    const matrix = {
+      taskset: "core-v0",
+      models: ["strong-a"],
+      harnesses: ["execute-medium@1"],
+      repeats: 1,
+      reporter: "deterministic" as const,
+      tasks: ["cf-sum-range", "de-invoice"],
+      contextModes: ["off", "on"] as ("off" | "on")[],
+    };
+    const outDir = path.join(root, "results", "context-modes");
+    const result = await runMatrix({ rootDir: root, matrix, outDir, fake: true, env: {} });
+    expect(result.report.rows).toHaveLength(4);
+    expect(new Set(result.report.rows.map((r) => r.contextMode))).toEqual(new Set(["off", "on"]));
+    expect(result.report.summary).toHaveLength(2);
+    expect(result.report.summary.map((s) => s.contextMode).sort()).toEqual(["off", "on"]);
+    for (const summary of result.report.summary) {
+      expect(summary.runs).toBe(2);
+    }
+    const md = fs.readFileSync(result.reportMdPath, "utf8");
+    expect(md).toContain("| Model | Harness | Context Mode | Runs |");
+    expect(md).toContain("| strong-a | execute-medium@1 | off |");
+    expect(md).toContain("| strong-a | execute-medium@1 | on |");
+    const parsed = JSON.parse(fs.readFileSync(result.reportJsonPath, "utf8"));
+    expect(parsed.rows).toHaveLength(4);
+    expect(parsed.rows.every((r: { contextMode?: string }) => r.contextMode !== undefined)).toBe(
+      true,
+    );
+    expect(parsed.summary.map((s: { contextMode: string }) => s.contextMode)).toEqual([
+      "off",
+      "on",
+    ]);
+    expect(summarizeRows(result.report.rows, matrix)).toHaveLength(2);
+  }, 120000);
+
+  it("defaults contextModes to [off] when omitted", async () => {
+    const matrix = {
+      taskset: "core-v0",
+      models: ["strong-a"],
+      harnesses: ["execute-medium@1"],
+      repeats: 1,
+      reporter: "deterministic" as const,
+      tasks: ["cf-sum-range"],
+    };
+    const outDir = path.join(root, "results", "context-default");
+    const result = await runMatrix({ rootDir: root, matrix, outDir, fake: true, env: {} });
+    expect(result.report.rows).toHaveLength(1);
+    expect(result.report.rows[0]?.contextMode).toBe("off");
+    expect(result.report.summary).toHaveLength(1);
+    expect(result.report.summary[0]?.contextMode).toBe("off");
+  }, 60000);
 });

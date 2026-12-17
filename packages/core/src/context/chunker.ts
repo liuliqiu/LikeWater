@@ -24,11 +24,25 @@ interface Atom {
   fenced: boolean;
 }
 
-const ENTITY_PATTERN = /[A-Za-z_][A-Za-z0-9_]{2,}/g;
-const FILENAME_PATTERN = /[\w.]+\.(?:ts|js|yaml|json)/g;
+export const DEFAULT_ENTITY_PATTERNS: string[] = [
+  "[A-Za-z_][A-Za-z0-9_]{2,}",
+  "[\\w.]+\\.(?:ts|js|yaml|json)",
+];
 
-export function extractEntities(text: string): string[] {
-  const matches = [...(text.match(ENTITY_PATTERN) ?? []), ...(text.match(FILENAME_PATTERN) ?? [])];
+export function extractEntities(
+  text: string,
+  patterns: readonly string[] = DEFAULT_ENTITY_PATTERNS,
+): string[] {
+  const matches: string[] = [];
+  for (const pattern of patterns) {
+    let regex: RegExp;
+    try {
+      regex = new RegExp(pattern, "g");
+    } catch {
+      continue;
+    }
+    for (const match of text.matchAll(regex)) matches.push(match[0]);
+  }
   return Array.from(new Set(matches)).slice(0, 20);
 }
 
@@ -138,6 +152,7 @@ function splitMessageText(text: string, maxChars: number): string[] {
 export interface ChunkTurnGroupOptions {
   startSeq?: number;
   maxChars?: number;
+  entityRegex?: readonly string[];
 }
 
 export function chunkTurnGroup(
@@ -149,6 +164,7 @@ export function chunkTurnGroup(
     typeof startSeqOrOptions === "number" ? { startSeq: startSeqOrOptions } : startSeqOrOptions;
   const startSeq = options.startSeq ?? 0;
   const maxChars = options.maxChars ?? DEFAULT_MAX_CHARS;
+  const entityPatterns = options.entityRegex ?? DEFAULT_ENTITY_PATTERNS;
   const createdAt = new Date().toISOString();
   const chunks: Chunk[] = [];
 
@@ -172,7 +188,7 @@ export function chunkTurnGroup(
         turnRange: { from: index, to: index },
         summary: part.slice(0, 80),
         clusterId: null,
-        entities: extractEntities(part),
+        entities: extractEntities(part, entityPatterns),
         source: "conversation",
       });
     }

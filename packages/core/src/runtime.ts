@@ -4,8 +4,13 @@ import path from "node:path";
 import { loadYamlFile } from "./config.js";
 import {
   CONTEXT_QUERY_TOOL_NAME,
+  type ContextConfig,
   ContextManager,
   contextQueryToolDefinition,
+  loadContextConfig,
+  mergeContextConfig,
+  toContextManagerConfig,
+  toSchedulerConfig,
 } from "./context/index.js";
 import type { ModelAdapter, ModelMessage, ModelResponse, ModelToolCall } from "./model.js";
 import {
@@ -110,6 +115,8 @@ export interface RunTaskOptions {
   thoroughTrigger?: ThoroughTriggerConfig;
   /** Optional context_tool integration (default "off" preserves legacy behavior). */
   contextMode?: "off" | "on";
+  /** Optional context_tool configuration (already merged; task.context still applies). */
+  contextConfig?: Partial<ContextConfig>;
 }
 
 export interface ResumeTaskOptions {
@@ -468,7 +475,19 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
     reporterMode: options.reporterMode ?? "auto",
     signal: options.signal,
     thoroughTrigger: options.thoroughTrigger ?? DEFAULT_THOROUGH_TRIGGER,
-    contextManager: options.contextMode === "on" ? new ContextManager({ runDir }) : undefined,
+    contextManager:
+      options.contextMode === "on"
+        ? (() => {
+            const baseConfig = options.contextConfig ?? loadContextConfig(rootDir);
+            const merged = mergeContextConfig(baseConfig, task.context ?? {});
+            return new ContextManager({
+              runDir,
+              config: toContextManagerConfig(merged),
+              schedulerConfig: toSchedulerConfig(merged),
+              rng: undefined,
+            });
+          })()
+        : undefined,
     contextWindow,
   };
   const loop = await executeLoop(setup, deps);
@@ -925,7 +944,9 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
           const question = String(rawArgs.question ?? "");
           const rawBudget = rawArgs.budget;
           const budget =
-            typeof rawBudget === "number" && Number.isFinite(rawBudget) ? rawBudget : 1500;
+            typeof rawBudget === "number" && Number.isFinite(rawBudget)
+              ? rawBudget
+              : contextManager.config.queryDefaultBudget;
           const queryStarted = Date.now();
           const queryResult = await contextManager.queryForTool({ question, budget });
           const parsedQuery = JSON.parse(queryResult.resultJson) as {

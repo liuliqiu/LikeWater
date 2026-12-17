@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  loadContextConfig,
   loadYamlFile,
   type ModelAdapter,
   type ReportContext,
@@ -405,6 +406,7 @@ export class Pipeline {
             date: options.date,
             thoroughTrigger: this.scoring.meta.thoroughTrigger,
             contextMode: options.contextMode,
+            contextConfig: loadContextConfig(this.rootDir),
           },
           deps,
         );
