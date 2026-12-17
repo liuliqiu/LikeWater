@@ -373,6 +373,7 @@ export function clusterHeat(map: ContextMap, clusterId: string, delta = 1): Cont
 
 export * from "./blueprint.js";
 export * from "./chunker.js";
+export * from "./manager.js";
 export * from "./scheduler.js";
 export * from "./store.js";
 export * from "./tool.js";
