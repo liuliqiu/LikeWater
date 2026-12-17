@@ -1,0 +1,26 @@
+{
+  "task": "CT4b ContextManager (inject/evict/compaction orchestration)",
+  "traceId": "run-20261217223655-4af23b",
+  "outcome": "success",
+  "turns": 17,
+  "tokens": {
+    "input": 337335,
+    "output": 19983
+  },
+  "costUsd": 0.118067,
+  "latencyMs": 467353,
+  "preEstimate": {
+    "source": "rules",
+    "difficulty": 3,
+    "expectedTurns": 6,
+    "expectedCostUsd": 0.00294,
+    "expectedLatencyMs": 36000
+  },
+  "changedFiles": [
+    "packages/core/src/context/manager.ts",
+    "packages/core/src/context/index.ts",
+    "packages/core/test/context-manager.test.ts"
+  ],
+  "verification": "pnpm build && pnpm -r test (173 passed)",
+  "accepted": true
+}
