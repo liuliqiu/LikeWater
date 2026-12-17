@@ -1,7 +1,13 @@
 import type { ModelMessage, ToolDefinition } from "../model.js";
 import { generateBlueprint } from "./blueprint.js";
 import { chunkTurnGroup } from "./chunker.js";
-import { buildClusterMap, bumpHeat, LOW_CONFIDENCE_THRESHOLD, searchChunks, similarity } from "./index.js";
+import {
+  buildClusterMap,
+  bumpHeat,
+  LOW_CONFIDENCE_THRESHOLD,
+  searchChunks,
+  similarity,
+} from "./index.js";
 import { ContextStore } from "./store.js";
 import type { Chunk, ContextMap, QueryResult, SaveResult, TurnGroup } from "./types.js";
 
@@ -147,7 +153,9 @@ export class ContextToolService {
       archived: true,
     }));
     const incomingById = new Map(archivedGroups.map((group) => [group.turnGroupId, group]));
-    const mergedGroups = existingGroups.map((group) => incomingById.get(group.turnGroupId) ?? group);
+    const mergedGroups = existingGroups.map(
+      (group) => incomingById.get(group.turnGroupId) ?? group,
+    );
     for (const group of archivedGroups) {
       if (!existingGroups.some((existing) => existing.turnGroupId === group.turnGroupId)) {
         mergedGroups.push(group);
@@ -165,14 +173,12 @@ export class ContextToolService {
     });
 
     const contextTokens =
-      input.opts?.totalContextTokens ??
-      allChunks.reduce((sum, chunk) => sum + chunk.tokens, 0);
+      input.opts?.totalContextTokens ?? allChunks.reduce((sum, chunk) => sum + chunk.tokens, 0);
 
     const blueprint = generateBlueprint({
       totalContextTokens: contextTokens,
       compressionRatio: input.opts?.compressionRatio ?? this.config.compressionRatio,
-      targetBlueprintTokens:
-        input.opts?.targetBlueprintTokens ?? this.config.blueprintMaxTokens,
+      targetBlueprintTokens: input.opts?.targetBlueprintTokens ?? this.config.blueprintMaxTokens,
       groups: archivedGroups,
       topics,
       taskGoal: input.opts?.taskGoal,
