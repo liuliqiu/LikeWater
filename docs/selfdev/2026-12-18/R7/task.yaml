@@ -1,0 +1,43 @@
+id: selfdev-r7-harness-tuning
+kind: feature
+difficulty: 3
+input: |
+  在 LikeWater 仓库实现需求 7：harness 根据任务执行经验动态调整（最多 50 轮；读必要文件后尽快动手）。
+
+  已有：harnesses/<id>@<v>.yaml + HarnessLibrary（load/save，版本递增、拒绝覆盖，见 packages/harness/src/library.ts）；data/reports.jsonl 由 runtime 每次 run 追加（每行 ExecutionReport：harnessId/outcome/attribution/turns/...，见 packages/core/src/schema.ts ExecutionReportSchema 与 runtime 写入逻辑）。
+  新增 packages/meta/src/harness-tuning.ts（并在 meta/src/index.ts 导出）：
+  1. `export interface HarnessTuningProposal { harnessId: string; baseVersion: number; changed: boolean; reasons: string[]; proposed?: HarnessSpec; savedVersion?: number }`
+  2. `export async function proposeHarnessTuning(options: { rootDir: string; harnessId: string; reportsFile?: string }): Promise<HarnessTuningProposal>`：
+     - 读 reportsFile（默认 `<rootDir>/data/reports.jsonl`）；文件不存在/为空/没有该 harnessId 的报告 → { changed:false, baseVersion: 当前版本, reasons:["no reports"] }。
+     - 只看最近 20 条（按文件顺序最后 20 条里该 harnessId 的）。统计：outcome 非 success 比例；attribution 中含 "turns-exhausted" 的次数；含 "tool-failures>0" 的次数。
+     - 调整规则（只增不减、幂等）：
+       a) turnsExhausted >= 2 且 spec.maxTurns < 50 → 新 maxTurns = min(50, spec.maxTurns + 10)，reason 写 "turns-exhausted:<n>"。
+       b) toolFailures >= 3 且 systemTemplate 里还没有 "tool failures" 相关提示 → 在 systemTemplate 末尾追加一行提示（例如 "\n- Note: previous runs had tool failures; read files first and use simple, valid tool arguments."），reason 写 "tool-failures:<n>"。
+       c) 失败比例 >= 0.5 且 systemTemplate 里还没有 "verification" 相关提示 → 追加 "\n- Note: previous runs often failed; re-check acceptance criteria and verify before finishing."，reason "high-failure-rate:<x>"。
+     - 若没有任何规则触发 → changed:false, reasons 写 "no adjustment needed"。
+     - 若触发：用 HarnessLibrary({dir: path.join(rootDir, "harnesses")}).load(`${harnessId}@${baseVersion}`) 拿原 spec → 构造新 spec（改字段；createdBy 可设 "generated"，其余字段保留）→ library.save(newSpec) 生成新版本（v+1，不覆盖旧版）→ 返回 { changed:true, reasons, proposed:newSpec, savedVersion }。
+  3. CLI（packages/cli/src/index.ts）：加 `likewater harness tune <harnessId>` 子命令（解析现有 harness 子命令结构）：调用 proposeHarnessTuning({rootDir, harnessId})，打印 changed/reasons/savedVersion；不改其他命令。
+  4. 测试 packages/meta/test/harness-tuning.test.ts（temp root via createTempRoot；在 root/data/reports.jsonl 写测试数据）：
+     - 2 条 turns-exhausted 的报告 → changed true、新版本 v2 saved、maxTurns 增加到 min(50, old+10)、旧 v1 文件还在且未改；
+     - 3 条 tool-failures 报告 → systemTemplate 多了提示；
+     - 无报告 / 干净报告（全 success 无 attribution）→ changed false、没有新版本。
+  验收：pnpm build && pnpm -r test 全绿（现在 190 个测试）+ biome check 干净。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 2.0
+  maxLatencyMs: 1800000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

@@ -1,0 +1,593 @@
+{
+  "version": 1,
+  "traceId": "run-20261217230834-ef6c61",
+  "taskId": "selfdev-r7-harness-tuning",
+  "taskDir": "/tmp/opencode/night/R7",
+  "workspaceDir": "/home/omar/code/LikeWater/runs/run-20261217230834-ef6c61/workspace",
+  "modelId": "strong-a",
+  "harnessId": "execute-opencode@1",
+  "turns": 16,
+  "maxTurns": 50,
+  "messages": [
+    {
+      "role": "user",
+      "content": "在 LikeWater 仓库实现需求 7：harness 根据任务执行经验动态调整（最多 50 轮；读必要文件后尽快动手）。\n\n已有：harnesses/<id>@<v>.yaml + HarnessLibrary（load/save，版本递增、拒绝覆盖，见 packages/harness/src/library.ts）；data/reports.jsonl 由 runtime 每次 run 追加（每行 ExecutionReport：harnessId/outcome/attribution/turns/...，见 packages/core/src/schema.ts ExecutionReportSchema 与 runtime 写入逻辑）。\n新增 packages/meta/src/harness-tuning.ts（并在 meta/src/index.ts 导出）：\n1. `export interface HarnessTuningProposal { harnessId: string; baseVersion: number; changed: boolean; reasons: string[]; proposed?: HarnessSpec; savedVersion?: number }`\n2. `export async function proposeHarnessTuning(options: { rootDir: string; harnessId: string; reportsFile?: string }): Promise<HarnessTuningProposal>`：\n   - 读 reportsFile（默认 `<rootDir>/data/reports.jsonl`）；文件不存在/为空/没有该 harnessId 的报告 → { changed:false, baseVersion: 当前版本, reasons:[\"no reports\"] }。\n   - 只看最近 20 条（按文件顺序最后 20 条里该 harnessId 的）。统计：outcome 非 success 比例；attribution 中含 \"turns-exhausted\" 的次数；含 \"tool-failures>0\" 的次数。\n   - 调整规则（只增不减、幂等）：\n     a) turnsExhausted >= 2 且 spec.maxTurns < 50 → 新 maxTurns = min(50, spec.maxTurns + 10)，reason 写 \"turns-exhausted:<n>\"。\n     b) toolFailures >= 3 且 systemTemplate 里还没有 \"tool failures\" 相关提示 → 在 systemTemplate 末尾追加一行提示（例如 \"\\n- Note: previous runs had tool failures; read files first and use simple, valid tool arguments.\"），reason 写 \"tool-failures:<n>\"。\n     c) 失败比例 >= 0.5 且 systemTemplate 里还没有 \"verification\" 相关提示 → 追加 \"\\n- Note: previous runs often failed; re-check acceptance criteria and verify before finishing.\"，reason \"high-failure-rate:<x>\"。\n   - 若没有任何规则触发 → changed:false, reasons 写 \"no adjustment needed\"。\n   - 若触发：用 HarnessLibrary({dir: path.join(rootDir, \"harnesses\")}).load(`${harnessId}@${baseVersion}`) 拿原 spec → 构造新 spec（改字段；createdBy 可设 \"generated\"，其余字段保留）→ library.save(newSpec) 生成新版本（v+1，不覆盖旧版）→ 返回 { changed:true, reasons, proposed:newSpec, savedVersion }。\n3. CLI（packages/cli/src/index.ts）：加 `likewater harness tune <harnessId>` 子命令（解析现有 harness 子命令结构）：调用 proposeHarnessTuning({rootDir, harnessId})，打印 changed/reasons/savedVersion；不改其他命令。\n4. 测试 packages/meta/test/harness-tuning.test.ts（temp root via createTempRoot；在 root/data/reports.jsonl 写测试数据）：\n   - 2 条 turns-exhausted 的报告 → changed true、新版本 v2 saved、maxTurns 增加到 min(50, old+10)、旧 v1 文件还在且未改；\n   - 3 条 tool-failures 报告 → systemTemplate 多了提示；\n   - 无报告 / 干净报告（全 success 无 attribution）→ changed false、没有新版本。\n验收：pnpm build && pnpm -r test 全绿（现在 190 个测试）+ biome check 干净。\n完成后列出改动文件。\n"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_fQkSuuWmhL7qiVGELyvb4485",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "find . -path ./node_modules -prune -o -type f -print | grep -v node_modules | head -100"
+          }
+        },
+        {
+          "id": "call_01_wieGjUcINqJqDDPByRrE2005",
+          "name": "read_file",
+          "arguments": {
+            "path": "packages/harness/src/library.ts"
+          }
+        },
+        {
+          "id": "call_02_6oViketYsHs3k6ElFACd7775",
+          "name": "read_file",
+          "arguments": {
+            "path": "packages/core/src/schema.ts"
+          }
+        },
+        {
+          "id": "call_03_IBtdXly8NgLLRkJIX8673047",
+          "name": "read_file",
+          "arguments": {
+            "path": "packages/meta/src/index.ts"
+          }
+        },
+        {
+          "id": "call_04_ouY2IvkkDlgfMrLRKWlZ9264",
+          "name": "read_file",
+          "arguments": {
+            "path": "packages/cli/src/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_fQkSuuWmhL7qiVGELyvb4485",
+      "name": "run_command",
+      "content": "./matrix.yaml\n./tsconfig.json\n./biome.json\n./docs/vision.md\n./docs/tech-plan.md\n./docs/architecture.md\n./docs/p1-report.md\n./docs/p1-plan.md\n./docs/selfdev/2026-12-18/CT2/task.yaml\n./docs/selfdev/2026-12-18/CT2/trace.jsonl\n./docs/selfdev/2026-12-18/CT2/session.json\n./docs/selfdev/2026-12-18/CT2/result.json\n./docs/selfdev/2026-12-18/CT1a/task.yaml\n./docs/selfdev/2026-12-18/CT1a/trace.jsonl\n./docs/selfdev/2026-12-18/CT1a/session.json\n./docs/selfdev/2026-12-18/CT1a/result.json\n./docs/selfdev/2026-12-18/CT4b/task.yaml\n./docs/selfdev/2026-12-18/CT4b/trace.jsonl\n./docs/selfdev/2026-12-18/CT4b/session.json\n./docs/selfdev/2026-12-18/CT4b/result.json\n./docs/selfdev/2026-12-18/CT5/task.yaml\n./docs/selfdev/2026-12-18/CT5/trace.jsonl\n./docs/selfdev/2026-12-18/CT5/session.json\n./docs/selfdev/2026-12-18/CT5/result.json\n./docs/selfdev/2026-12-18/T4/task.yaml\n./docs/selfdev/2026-12-18/T4/trace.jsonl\n./docs/selfdev/2026-12-18/T4/session.json\n./docs/selfdev/2026-12-18/T4/result.json\n./docs/selfdev/2026-12-18/CT1b/task.yaml\n./docs/selfdev/2026-12-18/CT1b/trace.jsonl\n./docs/selfdev/2026-12-18/CT1b/session.json\n./docs/selfdev/2026-12-18/CT1b/result.json\n./docs/selfdev/2026-12-18/CT3/task.yaml\n./docs/selfdev/2026-12-18/CT3/trace.jsonl\n./docs/selfdev/2026-12-18/CT3/session.json\n./docs/selfdev/2026-12-18/CT3/result.json\n./docs/selfdev/2026-12-18/CT4a/task.yaml\n./docs/selfdev/2026-12-18/CT4a/trace.jsonl\n./docs/selfdev/2026-12-18/CT4a/session.json\n./docs/selfdev/2026-12-18/CT4a/result.json\n./docs/selfdev/2026-12-18/CT6/task.yaml\n./docs/selfdev/2026-12-18/CT6/trace.jsonl\n./docs/selfdev/2026-12-18/CT6/session.json\n./docs/selfdev/2026-12-18/CT6/result.json\n./docs/selfdev/2026-12-18.md\n./docs/architecture-v2.md\n./docs/harnesses-eval-detail.md\n./docs/harnesses-eval.md\n./docs/harnesses.md\n./vitest.config.ts\n./tests/fixtures/cassettes/sample.json\n./tests/helpers/temp-root.ts\n./data/public-benchmarks/models.yaml\n./harnesses/execute-medium@1.yaml\n./harnesses/index.json\n./harnesses/execute-loose@1.yaml\n./harnesses/execute-pi@1.yaml\n./harnesses/execute-freehand@1.yaml\n./harnesses/estimate-tight@1.yaml\n./harnesses/execute-opencode@1.yaml\n./harnesses/report-medium@1.yaml\n./models/models.yaml\n./context.yaml\n./pnpm-lock.yaml\n./tsconfig.base.json\n./pnpm-workspace.yaml\n./.gitignore\n./matrix-harnesses.yaml\n./package.json\n./README.md\n./packages/meta/tsconfig.json\n./packages/meta/src/index.ts\n./packages/meta/src/router.ts\n./packages/meta/src/config.ts\n./packages/meta/src/llm.ts\n./packages/meta/src/benchmarks.ts\n./packages/meta/src/estimator.ts\n./packages/meta/src/reporter.ts\n./packages/meta/src/scoring.ts\n./packages/meta/src/pipeline.ts\n./packages/meta/test/router.test.ts\n./packages/meta/test/pipeline-meta-mode.test.ts\n./packages/meta/test/pipeline-availability.test.ts\n./packages/meta/test/config.test.ts\n./packages/meta/test/pipeline.test.ts\n./packages/meta/test/estimates-jsonl.test.ts\n./packages/meta/test/session-resume.test.ts\n./packages/meta/test/scoring.test.ts\n./packages/meta/test/router-preferred.test.ts\n./packages/meta/test/estimator-history.test.ts\n./packages/meta/test/estimator-fast.test.ts\n./packages/meta/test/session.test.ts\n./packages/meta/package.json\n./packages/cli/tsconfig.json\n./packages/cli/src/index.ts\n./packages/cli/test/e2e.test.ts\n./packages/cli/test/models-list.test.ts\n./packages/cli/package.json\n./packages/models/tsconfig.json\n./packages/models/src/index.ts\n\n[exit code 0]"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_01_wieGjUcINqJqDDPByRrE2005",
+      "name": "read_file",
+      "content": "import fs from \"node:fs\";\nimport path from \"node:path\";\nimport type { HarnessSpec } from \"@likewater/core\";\nimport { dumpYaml, loadYamlFile, nowIso, writeJsonFile } from \"@likewater/core\";\nimport { type CompiledHarness, compileHarness } from \"./compiler.js\";\n\nexport interface HarnessIndexEntry {\n  id: string;\n  version: number;\n  level: HarnessSpec[\"level\"];\n  target?: HarnessSpec[\"target\"];\n  createdBy: HarnessSpec[\"createdBy\"];\n  file: string;\n  notes?: string;\n}\n\nexport interface HarnessIndex {\n  version: 1;\n  updatedAt: string;\n  harnesses: HarnessIndexEntry[];\n}\n\nexport interface HarnessLibraryOptions {\n  dir?: string;\n  rootDir?: string;\n}\n\nconst HARNESS_FILE_RE = /^(.+)@(\\d+)\\.yaml$/;\n\nexport class HarnessLibrary {\n  readonly dir: string;\n\n  constructor(options: HarnessLibraryOptions | string = {}) {\n    if (typeof options === \"string\") {\n      this.dir = path.resolve(options);\n    } else if (options.dir) {\n      this.dir = path.resolve(options.dir);\n    } else {\n      this.dir = path.join(path.resolve(options.rootDir ?? process.cwd()), \"harnesses\");\n    }\n    fs.mkdirSync(this.dir, { recursive: true });\n  }\n\n  get indexPath(): string {\n    return path.join(this.dir, \"index.json\");\n  }\n\n  /** Scan harness YAML files in the directory. */\n  listSpecs(): HarnessSpec[] {\n    const files = fs\n      .readdirSync(this.dir)\n      .filter((file) => HARNESS_FILE_RE.test(file))\n      .sort();\n    const specs: HarnessSpec[] = [];\n    for (const file of files) {\n      const spec = loadYamlFile<unknown>(path.join(this.dir, file));\n      specs.push(compileHarness(spec).spec);\n    }\n    return specs.sort((a, b) => a.id.localeCompare(b.id) || a.version - b.version);\n  }\n\n  /** Rebuild index.json from YAML files on disk; returns the index. */\n  rebuildIndex(): HarnessIndex {\n    const specs = this.listSpecs();\n    const entries: HarnessIndexEntry[] = specs.map((spec) => ({\n      id: spec.id,\n      version: spec.version,\n      level: spec.level,\n      target: spec.target,\n      createdBy: spec.createdBy,\n      file: `${spec.id}@${spec.version}.yaml`,\n      notes: spec.notes,\n    }));\n    const index: HarnessIndex = {\n      version: 1,\n      updatedAt: nowIso(),\n      harnesses: entries,\n    };\n    writeJsonFile(this.indexPath, index);\n    return index;\n  }\n\n  /** Read index.json, rebuilding it if missing or stale. */\n  index(): HarnessIndex {\n    const specs = this.listSpecs();\n    const expectedFiles = new Set(specs.map((spec) => `${spec.id}@${spec.version}.yaml`));\n    let index: HarnessIndex | undefined;\n    if (fs.existsSync(this.indexPath)) {\n      try {\n        index = JSON.parse(fs.readFileSync(this.indexPath, \"utf8\")) as HarnessIndex;\n      } catch {\n        index = undefined;\n      }\n    }\n    const indexedFiles = new Set((index?.harnesses ?? []).map((entry) => entry.file));\n    const stale =\n      !index ||\n      indexedFiles.size !== expectedFiles.size ||\n      [...expectedFiles].some((file) => !indexedFiles.has(file));\n    if (stale || !index) return this.rebuildIndex();\n    return index;\n  }\n\n  list(): HarnessIndexEntry[] {\n    return this.index().harnesses;\n  }\n\n  load(idRef: string): CompiledHarness {\n    const file = this.resolveFile(idRef);\n    const raw = loadYamlFile<unknown>(file);\n    return compileHarness(raw);\n  }\n\n  loadSpec(idRef: string): HarnessSpec {\n    return this.load(idRef).spec;\n  }\n\n  resolveFile(idRef: string): string {\n    if (idRef.includes(\"@\")) {\n      const [id, versionText] = idRef.split(\"@\");\n      const version = Number(versionText);\n      if (!id || !Number.isInteger(version) || version <= 0) {\n        throw new Error(`Invalid harness reference: ${idRef}`);\n      }\n      const file = path.join(this.dir, `${id}@${version}.yaml`);\n      if (!fs.existsSync(file)) throw new Error(`Harness not found: ${idRef}`);\n      return file;\n    }\n    const files = fs\n      .readdirSync(this.dir)\n      .map((file) => {\n        const match = HARNESS_FILE_RE.exec(file);\n        return match && match[1] === idRef ? { file, version: Number(match[2]) } : undefined;\n      })\n      .filter((x): x is { file: string; version: number } => Boolean(x))\n      .sort((a, b) => b.version - a.version);\n    const latest = files[0];\n    if (!latest) throw new Error(`Harness not found: ${idRef}`);\n    return path.join(this.dir, latest.file);\n  }\n\n  /** Save a new harness version. Iterating an existing id auto-increments; overwrites are refused. */\n  save(input: Omit<HarnessSpec, \"version\"> & { version?: number }): CompiledHarness {\n    const existing = this.listSpecs().filter((spec) => spec.id === input.id);\n    const maxVersion = existing.reduce((max, spec) => Math.max(max, spec.version), 0);\n    const requestedVersion = input.version;\n    let version: number;\n    if (requestedVersion === undefined) {\n      version = maxVersion + 1;\n    } else {\n      if (!Number.isInteger(requestedVersion) || requestedVersion <= 0) {\n        throw new Error(`Invalid harness version: ${requestedVersion}`);\n      }\n      if (existing.some((spec) => spec.version === requestedVersion)) {\n        throw new Error(`Refusing to overwrite existing harness ${input.id}@${requestedVersion}`);\n      }\n      version = requestedVersion;\n    }\n    const compiled = compileHarness({ ...input, version });\n    const file = path.join(this.dir, `${compiled.spec.id}@${version}.yaml`);\n    if (fs.existsSync(file)) {\n      throw new Error(`Refusing to overwrite existing harness file ${path.basename(file)}`);\n    }\n    fs.writeFileSync(file, dumpYaml(compiled.spec), \"utf8\");\n    this.rebuildIndex();\n    return compiled;\n  }\n}\n"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_02_6oViketYsHs3k6ElFACd7775",
+      "name": "read_file",
+      "content": "import { z } from \"zod\";\nimport { PartialContextConfigSchema } from \"./context/config.js\";\n\n/** A JSON value, used for verifier expected values and tool arguments. */\nexport type JsonValue =\n  string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };\n\nexport const JsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>\n  z.union([\n    z.string(),\n    z.number(),\n    z.boolean(),\n    z.null(),\n    z.array(JsonValueSchema),\n    z.record(z.string(), JsonValueSchema),\n  ]),\n);\n\nexport const SideEffectSchema = z.enum([\"none\", \"reversible\", \"irreversible\"]);\nexport type SideEffect = z.infer<typeof SideEffectSchema>;\n\nexport const BudgetSchema = z.object({\n  maxUsd: z.number().nonnegative().optional(),\n  maxTurns: z.number().int().positive().optional(),\n  maxLatencyMs: z.number().int().positive().optional(),\n});\nexport type Budget = z.infer<typeof BudgetSchema>;\n\nexport const CommandVerifierSchema = z.object({\n  type: z.literal(\"command\"),\n  cmd: z.string().min(1),\n  timeoutMs: z.number().int().positive().optional(),\n});\n\nexport const JsonSchemaVerifierSchema = z.object({\n  type: z.literal(\"json_schema\"),\n  /** Inline JSON Schema object serialized as a string, or a path to a schema file. */\n  schema: z.string().min(1),\n});\n\nexport const EqualsVerifierSchema = z.object({\n  type: z.literal(\"equals\"),\n  /** Dot-separated path into final.json, e.g. \"customer.name\" or \"items.0.id\". */\n  field: z.string().min(1),\n  value: JsonValueSchema,\n});\n\nexport const VerifierSpecSchema = z.discriminatedUnion(\"type\", [\n  CommandVerifierSchema,\n  JsonSchemaVerifierSchema,\n  EqualsVerifierSchema,\n]);\nexport type VerifierSpec = z.infer<typeof VerifierSpecSchema>;\n\nexport const TaskSpecSchema = z.object({\n  id: z.string().min(1),\n  kind: z.string().min(1),\n  input: z.string().min(1),\n  sideEffect: SideEffectSchema,\n  tools: z.array(z.string().min(1)).optional(),\n  budget: BudgetSchema.optional(),\n  /** Workspace fixture path relative to the task directory (default: \"workspace\"). */\n  workspace: z.string().optional(),\n  verifiers: z.array(VerifierSpecSchema).default([]),\n  /** Ground-truth difficulty annotation used by calibration/eval, not shown to the model. */\n  difficulty: z.number().int().min(1).max(5).optional(),\n  /** Optional risk override for the estimator fallback. */\n  risk: z.enum([\"low\", \"medium\", \"high\"]).optional(),\n  /** Optional context_tool config overrides (merged over root context.yaml). */\n  context: PartialContextConfigSchema.optional(),\n});\nexport type TaskSpec = z.infer<typeof TaskSpecSchema>;\n\nexport const DifficultySchema = z.union([\n  z.literal(1),\n  z.literal(2),\n  z.literal(3),\n  z.literal(4),\n  z.literal(5),\n]);\n\nexport const RiskSchema = z.enum([\"low\", \"medium\", \"high\"]);\nexport const VerifiabilitySchema = z.enum([\"objective\", \"weak\", \"none\"]);\n\nexport const TaskEstimateSchema = z.object({\n  difficulty: DifficultySchema,\n  risk: RiskSchema,\n  verifiability: VerifiabilitySchema,\n  expectedTurns: z.number().positive(),\n  neededCapabilities: z.array(z.string()),\n  expectedCostUsd: z.number().nonnegative(),\n  expectedLatencyMs: z.number().nonnegative(),\n  confidence: z.number().min(0).max(1),\n  reasons: z.array(z.string()),\n  source: z.enum([\"model\", \"fallback\", \"rules\"]).optional(),\n});\nexport type TaskEstimate = z.infer<typeof TaskEstimateSchema>;\n\nexport const CandidateEvaluationSchema = z.object({\n  modelId: z.string(),\n  harnessId: z.string(),\n  pSuccess: z.number(),\n  costEst: z.number(),\n  latencyEst: z.number(),\n  composite: z.number(),\n  passedQualityGate: z.boolean(),\n  eliminatedReason: z.string().optional(),\n});\nexport type CandidateEvaluation = z.infer<typeof CandidateEvaluationSchema>;\n\nexport const DispatchDecisionSchema = z.object({\n  modelId: z.string(),\n  harnessId: z.string(),\n  delegate: z.literal(false),\n  utility: z.number(),\n  reasons: z.array(z.string()),\n  fallback: z\n    .object({\n      modelId: z.string().optional(),\n      harnessId: z.string().optional(),\n      reason: z.string(),\n    })\n    .optional(),\n  candidates: z.array(CandidateEvaluationSchema).optional(),\n});\nexport type DispatchDecision = z.infer<typeof DispatchDecisionSchema>;\n\nexport const HarnessStepSchema = z.object({\n  id: z.string().min(1),\n  instruction: z.string().min(1),\n  outputSchema: z.string().optional(),\n});\n\nexport const CheckpointSchema = z.object({\n  afterStep: z.string().min(1).optional(),\n  kind: z.enum([\"self-check\", \"run-verifier\"]),\n});\n\nexport const EscalationPolicySchema = z.object({\n  onVerificationFail: z.enum([\"stronger-model\", \"none\"]).optional(),\n});\n\nexport const HarnessSpecSchema = z.object({\n  id: z.string().min(1),\n  version: z.number().int().positive(),\n  level: z.enum([\"loose\", \"medium\", \"tight\"]),\n  target: z\n    .object({\n      models: z.array(z.string()).optional(),\n      taskKinds: z.array(z.string()).optional(),\n    })\n    .optional(),\n  systemTemplate: z.string().min(1),\n  steps: z.array(HarnessStepSchema).optional(),\n  checkpoints: z.array(CheckpointSchema).optional(),\n  tools: z.object({ allow: z.array(z.string()) }),\n  outputSchema: z.string().optional(),\n  maxTurns: z.number().int().positive(),\n  escalationPolicy: EscalationPolicySchema.optional(),\n  createdBy: z.enum([\"hand\", \"generated\"]),\n  notes: z.string().optional(),\n});\nexport type HarnessSpec = z.infer<typeof HarnessSpecSchema>;\n\nexport const OutcomeSchema = z.enum([\"success\", \"failed\", \"escalated-success\", \"human\", \"aborted\"]);\nexport type Outcome = z.infer<typeof OutcomeSchema>;\n\nexport const ActualMetricsSchema = z.object({\n  turns: z.number().int().nonnegative(),\n  toolCalls: z.number().int().nonnegative(),\n  toolFailures: z.number().int().nonnegative(),\n  verificationsPassed: z.number().int().nonnegative(),\n  verificationsFailed: z.number().int().nonnegative(),\n  escalations: z.number().int().nonnegative(),\n  costUsd: z.number().nonnegative(),\n  latencyMs: z.number().nonnegative(),\n});\nexport type ActualMetrics = z.infer<typeof ActualMetricsSchema>;\n\nexport const ReportCalibrationSchema = z.object({\n  difficultyError: z.number(),\n  costRatio: z.number().nonnegative(),\n  latencyRatio: z.number().nonnegative(),\n});\n\nexport const ExecutionReportSchema = z.object({\n  traceId: z.string(),\n  taskId: z.string(),\n  modelId: z.string(),\n  harnessId: z.string(),\n  outcome: OutcomeSchema,\n  estimate: TaskEstimateSchema,\n  actual: ActualMetricsSchema,\n  observedDifficulty: z.number().min(1).max(5),\n  calibration: ReportCalibrationSchema,\n  attribution: z.array(z.string()),\n  recommendations: z.array(z.string()),\n  taskClass: z.string().optional(),\n  reporter: z.enum([\"model\", \"deterministic\"]).optional(),\n  // Optional: true when estimate-vs-actual deviation should trigger a thorough review.\n  needsThoroughReview: z.boolean().optional(),\n  thoroughReasons: z.array(z.string()).optional(),\n});\nexport type ExecutionReport = z.infer<typeof ExecutionReportSchema>;\n\nconst traceBase = {\n  traceId: z.string(),\n  seq: z.number().int().nonnegative(),\n  at: z.string(),\n};\n\nexport const TraceEventSchema = z.discriminatedUnion(\"type\", [\n  z.object({\n    ...traceBase,\n    type: z.literal(\"run.started\"),\n    taskId: z.string(),\n    taskKind: z.string().optional(),\n    sideEffect: SideEffectSchema.optional(),\n    modelOverride: z.string().optional(),\n    harnessOverride: z.string().optional(),\n    /** True when this segment resumes an existing session. */\n    resumed: z.boolean().optional(),\n    /** Turns already consumed before this resumed segment started. */\n    previousTurns: z.number().int().nonnegative().optional(),\n    /** Turn cap for this resumed segment. */\n    maxTurns: z.number().int().positive().optional(),\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"estimate.produced\"),\n    estimate: TaskEstimateSchema,\n    mode: z.enum([\"fast\", \"thorough\"]).optional(),\n    exploration: z.boolean().optional(),\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"dispatch.decided\"),\n    decision: DispatchDecisionSchema,\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"harness.loaded\"),\n    harnessId: z.string(),\n    version: z.number().int(),\n    level: z.enum([\"loose\", \"medium\", \"tight\"]),\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"turn.started\"),\n    turn: z.number().int().positive(),\n    modelId: z.string().optional(),\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"model.called\"),\n    modelId: z.string(),\n    tokens: z.object({\n      input: z.number().nonnegative(),\n      output: z.number().nonnegative(),\n      total: z.number().nonnegative().optional(),\n    }),\n    costUsd: z.number().nonnegative(),\n    latencyMs: z.number().nonnegative(),\n    finishReason: z.string(),\n    stage: z.string().optional(),\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"tool.called\"),\n    name: z.string(),\n    args: z.string(),\n    ok: z.boolean(),\n    latencyMs: z.number().nonnegative(),\n    error: z.string().optional(),\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"tool.rejected\"),\n    name: z.string(),\n    args: z.string().optional(),\n    reason: z.string(),\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"verification.result\"),\n    pass: z.boolean(),\n    checks: z.array(\n      z.object({\n        type: z.string(),\n        pass: z.boolean(),\n        detail: z.string().optional(),\n      }),\n    ),\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"escalated\"),\n    fromModelId: z.string(),\n    toModelId: z.string(),\n    reason: z.string(),\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"budget.exceeded\"),\n    kind: z.enum([\"cost\", \"turns\", \"latency\"]),\n    limit: z.number(),\n    actual: z.number(),\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"context.checked\"),\n    threshold: z.number(),\n    ratio: z.number(),\n    remainingTurns: z.number(),\n    probability: z.number(),\n    groupCompressible: z.number(),\n    rolled: z.boolean(),\n    paybackOk: z.boolean(),\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"context.compacted\"),\n    groups: z.array(z.string()),\n    chunks: z.number(),\n    contextTokens: z.number(),\n    blueprintTokens: z.number(),\n    ratio: z.number(),\n    reason: z.enum([\"prob\", \"forced\", \"hard\"]),\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"context.queried\"),\n    question: z.string(),\n    budget: z.number(),\n    hits: z.number(),\n    scores: z.array(z.number()),\n    truncated: z.boolean(),\n    latencyMs: z.number(),\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"context.injected\"),\n    anchor: z.string(),\n    kind: z.enum([\"blueprint\", \"query\"]),\n    tokens: z.number(),\n    chunkIds: z.array(z.string()),\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"context.evicted\"),\n    anchor: z.string(),\n    reason: z.enum([\"ttl\", \"pressure\"]),\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"report.produced\"),\n    report: ExecutionReportSchema,\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"run.finished\"),\n    outcome: OutcomeSchema,\n    costUsd: z.number().nonnegative(),\n    latencyMs: z.number().nonnegative(),\n    turns: z.number().int().nonnegative().optional(),\n  }),\n]);\nexport type TraceEvent = z.infer<typeof TraceEventSchema>;\nexport type TraceEventType = TraceEvent[\"type\"];\n\nexport type TraceEventInput = {\n  [K in TraceEventType]: Omit<Extract<TraceEvent, { type: K }>, \"traceId\" | \"seq\" | \"at\">;\n}[TraceEventType];\n\nexport const TRACE_EVENT_TYPES: TraceEventType[] = [\n  \"run.started\",\n  \"estimate.produced\",\n  \"dispatch.decided\",\n  \"harness.loaded\",\n  \"turn.started\",\n  \"model.called\",\n  \"tool.called\",\n  \"tool.rejected\",\n  \"verification.result\",\n  \"escalated\",\n  \"budget.exceeded\",\n  \"context.checked\",\n  \"context.compacted\",\n  \"context.queried\",\n  \"context.injected\",\n  \"context.evicted\",\n  \"report.produced\",\n  \"run.finished\",\n];\n\nexport const SessionToolCallSchema = z.object({\n  id: z.string(),\n  name: z.string(),\n  arguments: z.unknown(),\n});\n\nexport const SessionMessageSchema = z.object({\n  role: z.enum([\"system\", \"user\", \"assistant\", \"tool\"]),\n  content: z.string(),\n  toolCalls: z.array(SessionToolCallSchema).optional(),\n  toolCallId: z.string().optional(),\n  name: z.string().optional(),\n});\nexport type SessionMessage = z.infer<typeof SessionMessageSchema>;\n\nexport const SessionCountersSchema = z.object({\n  toolCalls: z.number().int().nonnegative(),\n  toolFailures: z.number().int().nonnegative(),\n  verificationsPassed: z.number().int().nonnegative(),\n  verificationsFailed: z.number().int().nonnegative(),\n  escalations: z.number().int().nonnegative(),\n});\nexport type SessionCounters = z.infer<typeof SessionCountersSchema>;\n\nexport const SessionStateSchema = z.object({\n  version: z.literal(1),\n  traceId: z.string(),\n  taskId: z.string(),\n  taskDir: z.string(),\n  workspaceDir: z.string(),\n  modelId: z.string(),\n  harnessId: z.string(),\n  turns: z.number().int().nonnegative(),\n  maxTurns: z.number().int().nonnegative(),\n  messages: z.array(SessionMessageSchema),\n  counters: SessionCountersSchema,\n  estimate: TaskEstimateSchema.optional(),\n  decision: DispatchDecisionSchema.optional(),\n  status: z.enum([\"running\", \"finished\"]),\n  outcome: OutcomeSchema.optional(),\n  traceFile: z.string(),\n});\nexport type SessionState = z.infer<typeof SessionStateSchema>;\n\nexport const ModelCapabilitiesSchema = z.object({\n  tools: z.boolean(),\n  structuredOutput: z.boolean(),\n  streaming: z.boolean().optional(),\n  contextWindow: z.number().int().positive(),\n  maxOutputTokens: z.number().int().positive().optional(),\n  modalities: z.array(z.string()).optional(),\n});\n"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_03_IBtdXly8NgLLRkJIX8673047",
+      "name": "read_file",
+      "content": "export * from \"./benchmarks.js\";\nexport * from \"./config.js\";\nexport * from \"./estimator.js\";\nexport * from \"./llm.js\";\nexport * from \"./pipeline.js\";\nexport * from \"./reporter.js\";\nexport * from \"./router.js\";\nexport * from \"./scoring.js\";\n"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_04_ouY2IvkkDlgfMrLRKWlZ9264",
+      "name": "read_file",
+      "content": "#!/usr/bin/env node\nimport fs from \"node:fs\";\nimport path from \"node:path\";\nimport {\n  dumpYaml,\n  findRepoRoot,\n  readTrace,\n  repoPaths,\n  summarizeTrace,\n  traceCost,\n} from \"@likewater/core\";\nimport { formatMatrixConsole, loadMatrix, runMatrix } from \"@likewater/eval\";\nimport { HarnessLibrary } from \"@likewater/harness\";\nimport {\n  loadCalibration,\n  loadModelScores,\n  loadTaskFile,\n  Pipeline,\n  recomputeScores,\n} from \"@likewater/meta\";\nimport { getModelAvailability, loadModelsConfig } from \"@likewater/models\";\n\ninterface ParsedArgs {\n  positional: string[];\n  flags: Record<string, string | boolean>;\n}\n\nconst VALUE_FLAGS = new Set([\n  \"task\",\n  \"resume\",\n  \"max-turns\",\n  \"model\",\n  \"harness\",\n  \"reporter\",\n  \"from\",\n  \"task-class\",\n  \"kind\",\n  \"matrix\",\n  \"out\",\n  \"trace\",\n  \"root\",\n  \"context-mode\",\n]);\n\nfunction parseArgs(argv: string[]): ParsedArgs {\n  const positional: string[] = [];\n  const flags: Record<string, string | boolean> = {};\n  for (let i = 0; i < argv.length; i += 1) {\n    const arg = argv[i];\n    if (arg === undefined) break;\n    if (arg.startsWith(\"--\")) {\n      const body = arg.slice(2);\n      const eq = body.indexOf(\"=\");\n      if (eq >= 0) {\n        flags[body.slice(0, eq)] = body.slice(eq + 1);\n      } else if (VALUE_FLAGS.has(body)) {\n        const next = argv[i + 1];\n        if (next === undefined) throw new Error(`Missing value for --${body}`);\n        flags[body] = next;\n        i += 1;\n      } else {\n        flags[body] = true;\n      }\n    } else {\n      positional.push(arg);\n    }\n  }\n  return { positional, flags };\n}\n\nfunction flagString(parsed: ParsedArgs, name: string): string | undefined {\n  const value = parsed.flags[name];\n  return typeof value === \"string\" ? value : undefined;\n}\n\nfunction flagBool(parsed: ParsedArgs, name: string): boolean {\n  const value = parsed.flags[name];\n  return value === true || value === \"true\" || value === \"1\";\n}\n\nfunction resolveRoot(parsed: ParsedArgs): string {\n  const rootFlag = flagString(parsed, \"root\");\n  if (rootFlag) return path.resolve(rootFlag);\n  return findRepoRoot();\n}\n\nfunction maybeLoadEnv(rootDir: string): void {\n  const envPath = path.join(rootDir, \".env\");\n  if (fs.existsSync(envPath) && typeof process.loadEnvFile === \"function\") {\n    try {\n      process.loadEnvFile(envPath);\n    } catch {\n      // Ignore malformed .env; real env vars still work.\n    }\n  }\n}\n\nfunction parseModelFlag(modelFlag: string | undefined): { modelId?: string; fake: boolean } {\n  if (!modelFlag) return { fake: false };\n  if (modelFlag.startsWith(\"fake:\")) {\n    return { modelId: modelFlag.slice(\"fake:\".length), fake: true };\n  }\n  if (modelFlag === \"fake\") {\n    return { modelId: \"strong-a\", fake: true };\n  }\n  return { modelId: modelFlag, fake: false };\n}\n\nfunction createPipeline(parsed: ParsedArgs, extraFake = false): Pipeline {\n  const rootDir = resolveRoot(parsed);\n  maybeLoadEnv(rootDir);\n  const env = process.env;\n  const fakeEnv = [\"1\", \"true\", \"yes\"].includes((env.LW_FAKE_MODEL ?? \"\").trim().toLowerCase());\n  return new Pipeline({ rootDir, env, fake: extraFake || fakeEnv });\n}\n\nfunction printEstimate(estimate: Awaited<ReturnType<Pipeline[\"estimateTask\"]>>): void {\n  console.log(`difficulty: ${estimate.difficulty}/5`);\n  console.log(`risk: ${estimate.risk}`);\n  console.log(`verifiability: ${estimate.verifiability}`);\n  console.log(`expectedTurns: ${estimate.expectedTurns}`);\n  console.log(`neededCapabilities: ${estimate.neededCapabilities.join(\", \") || \"-\"}`);\n  console.log(`expectedCostUsd: ${estimate.expectedCostUsd}`);\n  console.log(`expectedLatencyMs: ${estimate.expectedLatencyMs}`);\n  console.log(`confidence: ${estimate.confidence}`);\n  console.log(`source: ${estimate.source ?? \"model\"}`);\n  console.log(`reasons: ${estimate.reasons.join(\"; \")}`);\n}\n\nasync function cmdEstimate(parsed: ParsedArgs): Promise<void> {\n  const taskPath = flagString(parsed, \"task\");\n  if (!taskPath) throw new Error(\"estimate requires --task <task.yaml>\");\n  const rootDir = resolveRoot(parsed);\n  maybeLoadEnv(rootDir);\n  const pipeline = createPipeline(parsed);\n  const { task, taskDir } = loadTaskFile(path.resolve(taskPath));\n  const estimate = await pipeline.estimateTask(task, taskDir);\n  if (flagBool(parsed, \"json\")) {\n    console.log(JSON.stringify(estimate, null, 2));\n  } else {\n    console.log(`task: ${task.id} (${task.kind})`);\n    printEstimate(estimate);\n  }\n}\n\nasync function cmdRun(parsed: ParsedArgs): Promise<void> {\n  const resumePath = flagString(parsed, \"resume\");\n  const taskPath = flagString(parsed, \"task\");\n  if (!resumePath && !taskPath) {\n    throw new Error(\"run requires --task <task.yaml> or --resume <session.json>\");\n  }\n  const maxTurnsFlag = flagString(parsed, \"max-turns\");\n  let maxTurns: number | undefined;\n  if (maxTurnsFlag !== undefined) {\n    const parsedMaxTurns = Number(maxTurnsFlag);\n    if (!Number.isInteger(parsedMaxTurns) || parsedMaxTurns <= 0) {\n      throw new Error(`Invalid --max-turns: ${maxTurnsFlag} (expected positive integer)`);\n    }\n    maxTurns = parsedMaxTurns;\n  }\n  const modelFlag = parseModelFlag(flagString(parsed, \"model\"));\n  const pipeline = createPipeline(parsed, modelFlag.fake);\n  const reporterFlag = flagString(parsed, \"reporter\");\n  if (reporterFlag && reporterFlag !== \"auto\" && reporterFlag !== \"deterministic\") {\n    throw new Error(`Invalid --reporter: ${reporterFlag} (expected auto|deterministic)`);\n  }\n  const contextModeFlag = flagString(parsed, \"context-mode\");\n  if (contextModeFlag && contextModeFlag !== \"on\" && contextModeFlag !== \"off\") {\n    throw new Error(`Invalid --context-mode: ${contextModeFlag} (expected on|off)`);\n  }\n  const result = await pipeline.run({\n    taskPath: taskPath ? path.resolve(taskPath) : undefined,\n    resumePath: resumePath ? path.resolve(resumePath) : undefined,\n    maxTurns,\n    modelId: modelFlag.modelId,\n    harnessId: flagString(parsed, \"harness\"),\n    dryRun: flagBool(parsed, \"dry-run\"),\n    noReport: flagBool(parsed, \"no-report\"),\n    allowIrreversible: flagBool(parsed, \"allow-irreversible\"),\n    reporterMode: reporterFlag as \"auto\" | \"deterministic\" | undefined,\n    contextMode: contextModeFlag as \"on\" | \"off\" | undefined,\n    recompute: !flagBool(parsed, \"no-score\"),\n  });\n  const decisionEvent = result.events.find((e) => e.type === \"dispatch.decided\");\n  console.log(`traceId: ${result.traceId}`);\n  console.log(`trace: ${result.tracePath}`);\n  console.log(`workspace: ${result.workspaceDir}`);\n  console.log(`outcome: ${result.outcome}`);\n  if (decisionEvent && decisionEvent.type === \"dispatch.decided\") {\n    console.log(\n      `dispatch: ${decisionEvent.decision.modelId} × ${decisionEvent.decision.harnessId}`,\n    );\n  }\n  console.log(`costUsd: ${result.costUsd}`);\n  console.log(`turns: ${result.turns}`);\n  console.log(`latencyMs: ${result.latencyMs}`);\n  if (flagBool(parsed, \"dry-run\")) {\n    console.log(\"dry-run: execution skipped after estimate + dispatch\");\n    return;\n  }\n  if (result.report) {\n    console.log(`reporter: ${result.report.reporter ?? \"deterministic\"}`);\n    console.log(`observedDifficulty: ${result.report.observedDifficulty}/5`);\n    console.log(`calibration: ${JSON.stringify(result.report.calibration)}`);\n    console.log(`attribution: ${result.report.attribution.join(\", \") || \"-\"}`);\n    console.log(`recommendations: ${result.report.recommendations.join(\"; \")}`);\n  }\n  if (!flagBool(parsed, \"no-score\") && result.report) {\n    console.log(\n      `scores: ${repoPaths(pipeline.rootDir).modelsScoresPath} (${pipeline.rootDir}/data/calibration.json)`,\n    );\n  }\n  if (result.outcome === \"human\") {\n    console.log(\"blocked: irreversible task requires --allow-irreversible\");\n  }\n}\n\nfunction cmdScoreRecompute(parsed: ParsedArgs): void {\n  const rootDir = resolveRoot(parsed);\n  maybeLoadEnv(rootDir);\n  const from = flagString(parsed, \"from\");\n  const result = recomputeScores(rootDir, {\n    reportsPath: from ? path.resolve(from) : undefined,\n  });\n  console.log(`scores: ${result.scoresPath} (${result.scores.entries.length} entries)`);\n  console.log(\n    `calibration: ${result.calibrationPath} (${Object.keys(result.calibration.kinds).length} kinds)`,\n  );\n}\n\nfunction cmdScoreShow(parsed: ParsedArgs): void {\n  const rootDir = resolveRoot(parsed);\n  maybeLoadEnv(rootDir);\n  let scores = loadModelScores(rootDir);\n  if (!scores) {\n    recomputeScores(rootDir);\n    scores = loadModelScores(rootDir);\n  }\n  if (!scores) {\n    console.log(\"No scores available.\");\n    return;\n  }\n  const classFilter = flagString(parsed, \"task-class\");\n  const entries = scores.entries.filter((e) => !classFilter || e.taskClass === classFilter);\n  console.log(\n    \"model       taskClass     static  measured                samples  w_meas  blended  source\",\n  );\n  for (const e of entries) {\n    const staticText = e.static ? e.static.value.toFixed(3) : \"-\";\n    const measuredText = e.measured\n      ? `${(e.measured.successRate * 100).toFixed(1)}% (first-pass ${(e.measured.firstPassRate * 100).toFixed(1)}%)`\n      : \"-\";\n    console.log(\n      [\n        e.modelId.padEnd(11),\n        e.taskClass.padEnd(13),\n        staticText.padStart(6),\n        measuredText.padEnd(23),\n        String(e.measured?.samples ?? 0).padStart(7),\n        e.weightMeasured.toFixed(3).padStart(7),\n        e.blended.toFixed(4).padStart(8),\n        e.source,\n      ].join(\"  \"),\n    );\n  }\n}\n\nfunction cmdCalibrationShow(parsed: ParsedArgs): void {\n  const rootDir = resolveRoot(parsed);\n  maybeLoadEnv(rootDir);\n  let calibration = loadCalibration(rootDir);\n  if (!calibration && fs.existsSync(repoPaths(rootDir).reportsJsonl)) {\n    recomputeScores(rootDir);\n    calibration = loadCalibration(rootDir);\n  }\n  if (!calibration || Object.keys(calibration.kinds).length === 0) {\n    console.log(\"No calibration data yet (run some tasks first).\");\n    return;\n  }\n  const kindFilter = flagString(parsed, \"kind\");\n  const kinds = Object.entries(calibration.kinds).filter(\n    ([kind]) => !kindFilter || kind === kindFilter,\n  );\n  console.log(\"kind          samples  meanDifficultyError  meanCostRatio  meanLatencyRatio\");\n  for (const [kind, stats] of kinds) {\n    console.log(\n      [\n        kind.padEnd(13),\n        String(stats.samples).padStart(7),\n        stats.meanDifficultyError.toFixed(3).padStart(20),\n        stats.meanCostRatio.toFixed(3).padStart(14),\n        stats.meanLatencyRatio.toFixed(3).padStart(17),\n      ].join(\"  \"),\n    );\n  }\n}\n\nfunction cmdModelsList(parsed: ParsedArgs): void {\n  const rootDir = resolveRoot(parsed);\n  maybeLoadEnv(rootDir);\n  const config = loadModelsConfig(path.join(rootDir, \"models\", \"models.yaml\"));\n  const headers = [\"id\", \"tier\", \"provider\", \"model\", \"credentials\", \"missing env\"];\n  const rows = config.models.map((model) => {\n    const availability = getModelAvailability(model, process.env);\n    return [\n      model.id,\n      model.tier ?? \"-\",\n      model.provider,\n      model.model,\n      availability.available ? \"ready\" : \"missing\",\n      availability.available ? \"-\" : availability.missingEnv.join(\", \"),\n    ];\n  });\n  const widths = headers.map((header, index) =>\n    Math.max(header.length, ...rows.map((row) => row[index]?.length ?? 0)),\n  );\n  const formatRow = (row: string[]) =>\n    row\n      .map((cell, index) => cell.padEnd(widths[index] ?? 0))\n      .join(\"  \")\n      .trimEnd();\n  console.log(formatRow(headers));\n  for (const row of rows) console.log(formatRow(row));\n}\n\nfunction cmdHarnessList(parsed: ParsedArgs): void {\n  const rootDir = resolveRoot(parsed);\n  const library = new HarnessLibrary({ dir: path.join(rootDir, \"harnesses\") });\n  const entries = library.list();\n  console.log(\"id                 version  level   createdBy  target\");\n  for (const entry of entries) {\n    const target = entry.target ? JSON.stringify(entry.target) : \"-\";\n    console.log(\n      [\n        entry.id.padEnd(18),\n        String(entry.version).padStart(7),\n        entry.level.padEnd(7),\n        entry.createdBy.padEnd(10),\n        target,\n      ].join(\"  \"),\n    );\n  }\n}\n\nfunction cmdHarnessShow(parsed: ParsedArgs): void {\n  const rootDir = resolveRoot(parsed);\n  const idRef = parsed.positional[2];\n  if (!idRef) throw new Error(\"harness show requires <id or id@version>\");\n  const library = new HarnessLibrary({ dir: path.join(rootDir, \"harnesses\") });\n  const compiled = library.load(idRef);\n  console.log(dumpYaml(compiled.spec).trimEnd());\n  console.log(`\\n# compiled slots: ${compiled.slots.join(\", \")}`);\n  console.log(`# allowed tools: ${compiled.allowedTools.join(\", \") || \"(none)\"}`);\n}\n\nasync function cmdEvalRun(parsed: ParsedArgs): Promise<void> {\n  const matrixPath = flagString(parsed, \"matrix\");\n  const outDir = flagString(parsed, \"out\");\n  if (!matrixPath) throw new Error(\"eval run requires --matrix <matrix.yaml>\");\n  if (!outDir) throw new Error(\"eval run requires --out <dir>\");\n  const rootDir = resolveRoot(parsed);\n  maybeLoadEnv(rootDir);\n  const env = process.env;\n  const fakeEnv = [\"1\", \"true\", \"yes\"].includes((env.LW_FAKE_MODEL ?? \"\").trim().toLowerCase());\n  const matrix = loadMatrix(path.resolve(matrixPath));\n  console.log(\n    `Running matrix: taskset=${matrix.taskset} models=[${matrix.models.join(\", \")}] harnesses=[${matrix.harnesses.join(\", \")}] repeats=${matrix.repeats} mode=${fakeEnv ? \"fake\" : \"live\"}`,\n  );\n  const result = await runMatrix({\n    rootDir,\n    matrix,\n    outDir: path.resolve(outDir),\n    env,\n    fake: fakeEnv,\n    onRun: (row) => {\n      console.log(\n        `  ${row.taskId} ${row.modelId}×${row.harnessId} r${row.repeat}: ${row.outcome} turns=${row.turns} cost=$${row.costUsd.toFixed(6)}`,\n      );\n    },\n  });\n  console.log(\"\");\n  console.log(formatMatrixConsole(result.report));\n  console.log(\"\");\n  console.log(`report.json: ${result.reportJsonPath}`);\n  console.log(`report.md:   ${result.reportMdPath}`);\n}\n\nfunction cmdReplay(parsed: ParsedArgs): void {\n  const tracePath = flagString(parsed, \"trace\");\n  if (!tracePath) throw new Error(\"replay requires --trace <trace.jsonl>\");\n  const events = readTrace(path.resolve(tracePath));\n  console.log(`Trace replay: ${path.resolve(tracePath)} (${events.length} events)`);\n  console.log(summarizeTrace(events));\n  const finished = [...events].reverse().find((e) => e.type === \"run.finished\");\n  const report = [...events].reverse().find((e) => e.type === \"report.produced\");\n  console.log(\"\");\n  console.log(`total model cost: $${traceCost(events).toFixed(6)}`);\n  if (finished && finished.type === \"run.finished\") {\n    console.log(\n      `outcome: ${finished.outcome} latencyMs=${finished.latencyMs} turns=${finished.turns ?? 0}`,\n    );\n  }\n  if (report && report.type === \"report.produced\") {\n    console.log(`observedDifficulty: ${report.report.observedDifficulty}/5`);\n    console.log(`attribution: ${report.report.attribution.join(\", \") || \"-\"}`);\n  }\n}\n\nfunction printHelp(): void {\n  console.log(`likewater — LikeWater P1 CLI\n\nUsage:\n  likewater estimate --task <task.yaml> [--json]\n  likewater run      --task <task.yaml> [--model m] [--harness h] [--dry-run]\n                     [--no-report] [--no-score] [--allow-irreversible]\n                     [--reporter auto|deterministic] [--context-mode on|off]\n  likewater run      --resume <session.json> [--max-turns n] [--no-report]\n                     [--no-score] [--reporter auto|deterministic]\n  likewater score recompute [--from data/reports.jsonl]\n  likewater score show [--task-class k]\n  likewater calibration show [--kind k]\n  likewater models list\n  likewater harness list\n  likewater harness show <id[@version]>\n  likewater eval run --matrix <yaml> --out <dir>\n  likewater replay --trace <jsonl>\n\nGlobal options:\n  --root <dir>   Override repository root (default: discover pnpm-workspace.yaml or LW_ROOT)\n  --help         Show this help\n\nOffline demo mode:\n  LW_FAKE_MODEL=1 likewater run --task tasksets/core-v0/cf-sum-range/task.yaml\n  likewater run --model fake:strong-a --task tasksets/core-v0/cf-sum-range/task.yaml`);\n}\n\nexport async function main(argv = process.argv.slice(2)): Promise<number> {\n  const parsed = parseArgs(argv);\n  if (flagBool(parsed, \"help\") || parsed.positional.length === 0) {\n    printHelp();\n    return 0;\n  }\n  const [cmd, sub] = parsed.positional;\n  switch (cmd) {\n    case \"estimate\":\n      await cmdEstimate(parsed);\n      return 0;\n    case \"run\":\n      await cmdRun(parsed);\n      return 0;\n    case \"score\":\n      if (sub === \"recompute\") {\n        cmdScoreRecompute(parsed);\n        return 0;\n      }\n      if (sub === \"show\") {\n        cmdScoreShow(parsed);\n        return 0;\n      }\n      throw new Error(\"score requires subcommand recompute|show\");\n    case \"calibration\":\n      if (sub === \"show\" || sub === undefined) {\n        cmdCalibrationShow(parsed);\n        return 0;\n      }\n      throw new Error(\"calibration requires subcommand show\");\n    case \"models\":\n      if (sub === \"list\") {\n        cmdModelsList(parsed);\n        return 0;\n      }\n      throw new Error(\"models requires subcommand list\");\n    case \"harness\":\n      if (sub === \"list\") {\n        cmdHarnessList(parsed);\n        return 0;\n      }\n      if (sub === \"show\") {\n        cmdHarnessShow(parsed);\n        return 0;\n      }\n      throw new Error(\"harness requires subcommand list|show\");\n    case \"eval\":\n      if (sub === \"run\") {\n        await cmdEvalRun(parsed);\n        return 0;\n      }\n      throw new Error(\"eval requires subcommand run\");\n    case \"replay\":\n      cmdReplay(parsed);\n      return 0;\n    default:\n      throw new Error(`Unknown command: ${cmd}`);\n  }\n}\n\nconst isDirectRun =\n  process.argv[1] !== undefined &&\n  (process.argv[1].endsWith(\"likewater\") ||\n    process.argv[1].endsWith(\"cli/dist/index.js\") ||\n    process.argv[1].endsWith(\"cli/src/index.ts\"));\n\nif (isDirectRun) {\n  main().then(\n    (code) => {\n      process.exitCode = code;\n    },\n    (error: unknown) => {\n      console.error(`Error: ${(error as Error).message}`);\n      process.exitCode = 1;\n    },\n  );\n}\n"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_AuKGO4tS5385bEO5mCDp9751",
+          "name": "read_file",
+          "arguments": {
+            "path": "tests/helpers/temp-root.ts"
+          }
+        },
+        {
+          "id": "call_01_qFCPq1Hl4Uj2cU6zf8Tt3066",
+          "name": "read_file",
+          "arguments": {
+            "path": "packages/meta/package.json"
+          }
+        },
+        {
+          "id": "call_02_zemnEHFAzpDOvVv0pzuX7316",
+          "name": "read_file",
+          "arguments": {
+            "path": "packages/meta/test/scoring.test.ts"
+          }
+        },
+        {
+          "id": "call_03_pFGMuowNeb7mNjsADyxS1549",
+          "name": "read_file",
+          "arguments": {
+            "path": "harnesses/execute-medium@1.yaml"
+          }
+        },
+        {
+          "id": "call_04_kYXoetzCEI29oAc1PHM04582",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "grep -rn \"turns-exhausted\\|tool-failures\" packages --include=*.ts | head -40; cat biome.json; cat package.json"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_AuKGO4tS5385bEO5mCDp9751",
+      "name": "read_file",
+      "content": "import fs from \"node:fs\";\nimport os from \"node:os\";\nimport path from \"node:path\";\nimport { fileURLToPath } from \"node:url\";\n\nconst HERE = path.dirname(fileURLToPath(import.meta.url));\nexport const REPO_ROOT = path.resolve(HERE, \"../..\");\n\n/** Create an isolated temp repository root with config + tasksets copied in. */\nexport function createTempRoot(prefix = \"lw-test-\"): string {\n  const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));\n  for (const dir of [\"tasksets\", \"harnesses\", \"models\", \"scoring\", \"data/public-benchmarks\"]) {\n    const src = path.join(REPO_ROOT, dir);\n    if (fs.existsSync(src)) {\n      fs.cpSync(src, path.join(root, dir), { recursive: true });\n    }\n  }\n  for (const file of [\"context.yaml\", \"matrix.yaml\", \"pnpm-workspace.yaml\"]) {\n    const src = path.join(REPO_ROOT, file);\n    if (fs.existsSync(src)) fs.copyFileSync(src, path.join(root, file));\n  }\n  fs.mkdirSync(path.join(root, \"data\"), { recursive: true });\n  fs.mkdirSync(path.join(root, \"traces\"), { recursive: true });\n  fs.mkdirSync(path.join(root, \"runs\"), { recursive: true });\n  return root;\n}\n\nexport function cleanupTempRoot(root: string): void {\n  fs.rmSync(root, { recursive: true, force: true });\n}\n\n/** Override meta.mode in a temp root's scoring/scoring.yaml. */\nexport function setMetaMode(root: string, mode: \"fast\" | \"thorough\"): void {\n  const file = path.join(root, \"scoring\", \"scoring.yaml\");\n  const yaml = fs.readFileSync(file, \"utf8\");\n  const updated = yaml.replace(/^(\\s*mode:\\s*)(fast|thorough)\\s*$/m, `$1${mode}`);\n  fs.writeFileSync(file, updated, \"utf8\");\n}\n\n/** Override meta.explorationRate in a temp root's scoring/scoring.yaml. */\nexport function setMetaExplorationRate(root: string, rate: number): void {\n  const file = path.join(root, \"scoring\", \"scoring.yaml\");\n  const yaml = fs.readFileSync(file, \"utf8\");\n  const updated = yaml.replace(/^(\\s*explorationRate:\\s*)[0-9.]+\\s*$/m, `$1${rate}`);\n  fs.writeFileSync(file, updated, \"utf8\");\n}\n\nexport const REPO_TASK = (taskset: string, id: string) =>\n  path.join(REPO_ROOT, \"tasksets\", taskset, id, \"task.yaml\");\n"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_01_qFCPq1Hl4Uj2cU6zf8Tt3066",
+      "name": "read_file",
+      "content": "{\n  \"name\": \"@likewater/meta\",\n  \"version\": \"0.1.0\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"main\": \"./dist/index.js\",\n  \"types\": \"./dist/index.d.ts\",\n  \"exports\": {\n    \".\": {\n      \"types\": \"./dist/index.d.ts\",\n      \"default\": \"./dist/index.js\"\n    }\n  },\n  \"scripts\": {\n    \"build\": \"tsc -p .\",\n    \"typecheck\": \"tsc -p . --noEmit\",\n    \"test\": \"vitest run --config ../../vitest.config.ts --passWithNoTests\"\n  },\n  \"dependencies\": {\n    \"@likewater/core\": \"workspace:*\",\n    \"@likewater/harness\": \"workspace:*\",\n    \"@likewater/models\": \"workspace:*\",\n    \"yaml\": \"^2.9.1\",\n    \"zod\": \"^4.6.7\"\n  }\n}\n"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_02_zemnEHFAzpDOvVv0pzuX7316",
+      "name": "read_file",
+      "content": "import fs from \"node:fs\";\nimport path from \"node:path\";\nimport { afterEach, beforeEach, describe, expect, it } from \"vitest\";\nimport { cleanupTempRoot, createTempRoot } from \"../../../tests/helpers/temp-root.js\";\nimport { loadCalibration, loadModelScores, recomputeScores } from \"../src/index.js\";\n\nconst ESTIMATE = {\n  difficulty: 3 as const,\n  risk: \"medium\" as const,\n  verifiability: \"objective\" as const,\n  expectedTurns: 4,\n  neededCapabilities: [\"tools\"],\n  expectedCostUsd: 0.01,\n  expectedLatencyMs: 1000,\n  confidence: 0.5,\n  reasons: [\"test\"],\n};\n\nfunction report(overrides: {\n  modelId?: string;\n  taskClass?: string;\n  outcome?: \"success\" | \"escalated-success\" | \"failed\" | \"aborted\" | \"human\";\n  costUsd?: number;\n  latencyMs?: number;\n  escalations?: number;\n  toolFailures?: number;\n  difficultyError?: number;\n  costRatio?: number;\n  latencyRatio?: number;\n  traceId?: string;\n}) {\n  const escalations = overrides.escalations ?? 0;\n  return {\n    traceId: overrides.traceId ?? `tr-${Math.random().toString(16).slice(2)}`,\n    taskId: \"task-1\",\n    taskClass: overrides.taskClass ?? \"code-fix\",\n    modelId: overrides.modelId ?? \"strong-a\",\n    harnessId: \"execute-medium@1\",\n    outcome: overrides.outcome ?? \"success\",\n    estimate: ESTIMATE,\n    actual: {\n      turns: 3,\n      toolCalls: 2,\n      toolFailures: overrides.toolFailures ?? 0,\n      verificationsPassed: 1,\n      verificationsFailed: 0,\n      escalations,\n      costUsd: overrides.costUsd ?? 0.01,\n      latencyMs: overrides.latencyMs ?? 1000,\n    },\n    observedDifficulty: 3,\n    calibration: {\n      difficultyError: overrides.difficultyError ?? 0,\n      costRatio: overrides.costRatio ?? 1,\n      latencyRatio: overrides.latencyRatio ?? 1,\n    },\n    attribution: [],\n    recommendations: [],\n  };\n}\n\nfunction writeReports(root: string, rows: unknown[]): void {\n  fs.writeFileSync(\n    path.join(root, \"data\", \"reports.jsonl\"),\n    `${rows.map((r) => JSON.stringify(r)).join(\"\\n\")}\\n`,\n  );\n}\n\nlet root: string;\n\nbeforeEach(() => {\n  root = createTempRoot(\"lw-scoring-\");\n});\n\nafterEach(() => {\n  cleanupTempRoot(root);\n});\n\ndescribe(\"scoring synthesis\", () => {\n  it(\"aggregates measured metrics and blends with static using w=n/(n+10)\", () => {\n    writeReports(root, [\n      report({\n        outcome: \"success\",\n        costUsd: 0.1,\n        latencyMs: 100,\n        difficultyError: 1,\n        costRatio: 2,\n        latencyRatio: 1,\n      }),\n      report({\n        outcome: \"escalated-success\",\n        costUsd: 0.2,\n        latencyMs: 300,\n        escalations: 1,\n        difficultyError: -1,\n        costRatio: 3,\n        latencyRatio: 2,\n      }),\n      report({\n        modelId: \"cheap-b\",\n        taskClass: \"data-extract\",\n        outcome: \"failed\",\n        costUsd: 0.05,\n        latencyMs: 500,\n        toolFailures: 1,\n        difficultyError: 2,\n        costRatio: 1.5,\n        latencyRatio: 1,\n      }),\n    ]);\n    const result = recomputeScores(root, { generatedAt: \"2026-12-15T00:00:00.000Z\" });\n    const strong = result.scores.entries.find(\n      (e) => e.modelId === \"strong-a\" && e.taskClass === \"code-fix\",\n    );\n    expect(strong).toBeDefined();\n    expect(strong!.source).toBe(\"blended\");\n    expect(strong!.measured).toEqual({\n      samples: 2,\n      successRate: 1,\n      firstPassRate: 0.5,\n      toolFailureRate: 0,\n      escalationRate: 0.5,\n      costPerSuccessUsd: 0.15,\n      p95LatencyMs: 300,\n    });\n    const w = 2 / 12;\n    expect(strong!.weightMeasured).toBeCloseTo(0.1667, 4);\n    expect(strong!.blended).toBeCloseTo(Math.round((w * 1 + (1 - w) * 0.88) * 10000) / 10000, 4);\n    expect(strong!.static?.value).toBe(0.88);\n\n    const cheap = result.scores.entries.find(\n      (e) => e.modelId === \"cheap-b\" && e.taskClass === \"data-extract\",\n    );\n    expect(cheap!.source).toBe(\"blended\");\n    expect(cheap!.measured?.samples).toBe(1);\n    expect(cheap!.measured?.toolFailureRate).toBe(1);\n    expect(cheap!.measured?.successRate).toBe(0);\n\n    const staticOnly = result.scores.entries.find(\n      (e) => e.modelId === \"strong-a\" && e.taskClass === \"data-extract\",\n    );\n    expect(staticOnly!.source).toBe(\"static-only\");\n    expect(staticOnly!.measured).toBeNull();\n    expect(staticOnly!.weightMeasured).toBe(0);\n    expect(staticOnly!.blended).toBe(0.9);\n\n    expect(result.calibration.kinds[\"code-fix\"]?.samples).toBe(2);\n    expect(result.calibration.kinds[\"code-fix\"]?.meanDifficultyError).toBe(0);\n    expect(result.calibration.kinds[\"code-fix\"]?.meanCostRatio).toBe(2.5);\n    expect(result.calibration.kinds[\"code-fix\"]?.meanLatencyRatio).toBe(1.5);\n    expect(result.calibration.kinds[\"data-extract\"]?.samples).toBe(1);\n    expect(result.calibration.kinds[\"data-extract\"]?.meanDifficultyError).toBe(2);\n    expect(loadModelScores(root)?.entries.length).toBe(result.scores.entries.length);\n    expect(loadCalibration(root)?.kinds[\"code-fix\"]?.samples).toBe(2);\n  });\n\n  it(\"uses w = 0.5 at n = 10\", () => {\n    const rows = Array.from({ length: 10 }, (_, i) =>\n      report({ modelId: \"strong-a\", taskClass: \"data-extract\", traceId: `tr-${i}` }),\n    );\n    writeReports(root, rows);\n    const result = recomputeScores(root);\n    const entry = result.scores.entries.find(\n      (e) => e.modelId === \"strong-a\" && e.taskClass === \"data-extract\",\n    );\n    expect(entry!.measured?.samples).toBe(10);\n    expect(entry!.weightMeasured).toBe(0.5);\n    // static 0.90, measured 1.0 -> 0.95\n    expect(entry!.blended).toBe(0.95);\n  });\n\n  it(\"is static-only without reports and skips human/unassigned reports\", () => {\n    const empty = recomputeScores(root);\n    expect(empty.scores.entries.length).toBeGreaterThan(0);\n    expect(empty.scores.entries.every((e) => e.source === \"static-only\")).toBe(true);\n    expect(empty.calibration.kinds).toEqual({});\n\n    writeReports(root, [\n      report({ modelId: \"unassigned\", outcome: \"human\" }),\n      report({ modelId: \"strong-a\", taskClass: \"code-fix\", traceId: \"tr-real\" }),\n    ]);\n    const result = recomputeScores(root);\n    const strong = result.scores.entries.find(\n      (e) => e.modelId === \"strong-a\" && e.taskClass === \"code-fix\",\n    );\n    expect(strong!.measured?.samples).toBe(1);\n    expect(result.scores.entries.some((e) => e.modelId === \"unassigned\")).toBe(false);\n  });\n});\n"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_03_pFGMuowNeb7mNjsADyxS1549",
+      "name": "read_file",
+      "content": "id: execute-medium\nversion: 1\nlevel: medium\nsystemTemplate: |\n  You are a careful execution agent working under a medium harness.\n  Goal:\n  {{input}}\n  Workspace (all relative paths resolve inside it): {{workspace}}\n  Available tools:\n  {{tools}}\n  Acceptance criteria:\n  {{acceptance}}\n  Follow this process:\n  1. Plan: state three short steps before acting.\n  2. Execute: make focused tool calls to complete the task.\n  3. Self-check: every 4 turns, re-read your changes and run the visible tests/commands.\n  4. Deliver: finish with a concise summary once the acceptance criteria are met.\nsteps:\n  - id: plan\n    instruction: Write a short 3-step plan before making changes.\n  - id: execute\n    instruction: Execute the plan with focused tool calls.\n  - id: self-check\n    instruction: Every 4 turns, verify your work against the acceptance criteria.\n  - id: deliver\n    instruction: Finish with a concise summary of the delivered result.\ncheckpoints:\n  - afterStep: self-check\n    kind: self-check\n  - afterStep: deliver\n    kind: run-verifier\ntools:\n  allow:\n    - read_file\n    - write_file\n    - list_dir\n    - run_command\nmaxTurns: 50\nescalationPolicy:\n  onVerificationFail: stronger-model\ncreatedBy: hand\nnotes: Medium harness with plan/execute/self-check/deliver steps and checkpoints.\n"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_04_kYXoetzCEI29oAc1PHM04582",
+      "name": "run_command",
+      "content": "packages/core/src/report.ts:138:  if (actual.toolFailures > 0) add(\"tool-failures>0\");\npackages/core/src/report.ts:140:  if (outcome === \"failed\" && maxTurns > 0 && actual.turns >= maxTurns) add(\"turns-exhausted\");\npackages/core/src/report.ts:148:  if (attribution.includes(\"turns-exhausted\")) {\npackages/core/src/report.ts:156:  if (attribution.includes(\"tool-failures>0\")) {\npackages/core/test/schema.test.ts:278:    expect(report.attribution).toContain(\"tool-failures>0\");\npackages/core/test/schema.test.ts:279:    expect(report.attribution).toContain(\"turns-exhausted\");\n{\n  \"$schema\": \"https://biomejs.dev/schemas/2.6.11/schema.json\",\n  \"files\": {\n    \"includes\": [\n      \"**\",\n      \"!**/dist\",\n      \"!**/node_modules\",\n      \"!**/coverage\",\n      \"!**/runs\",\n      \"!**/traces\",\n      \"!**/results\",\n      \"!**/data/scores\",\n      \"!**/data/*.jsonl\",\n      \"!**/data/calibration.json\",\n      \"!docs\"\n    ]\n  },\n  \"formatter\": {\n    \"enabled\": true,\n    \"indentStyle\": \"space\",\n    \"indentWidth\": 2,\n    \"lineWidth\": 100\n  },\n  \"linter\": {\n    \"enabled\": true,\n    \"rules\": {\n      \"preset\": \"recommended\",\n      \"suspicious\": {\n        \"noExplicitAny\": \"off\"\n      },\n      \"style\": {\n        \"useNodejsImportProtocol\": \"error\",\n        \"noNonNullAssertion\": \"off\"\n      }\n    }\n  },\n  \"javascript\": {\n    \"formatter\": {\n      \"quoteStyle\": \"double\",\n      \"semicolons\": \"always\"\n    }\n  }\n}\n{\n  \"name\": \"likewater\",\n  \"version\": \"0.1.0\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"packageManager\": \"pnpm@12.29.0\",\n  \"scripts\": {\n    \"build\": \"pnpm -r build\",\n    \"typecheck\": \"pnpm -r typecheck && tsc --noEmit -p tsconfig.json\",\n    \"test\": \"pnpm -r test\",\n    \"lint\": \"biome check .\",\n    \"format\": \"biome format --write .\",\n    \"likewater\": \"node packages/cli/dist/index.js\",\n    \"demo\": \"pnpm build && LW_FAKE_MODEL=1 node packages/cli/dist/index.js run --task tasksets/core-v0/cf-sum-range/task.yaml\",\n    \"eval:fake\": \"pnpm build && LW_FAKE_MODEL=1 node packages/cli/dist/index.js eval run --matrix matrix.yaml --out results/fake-v0\",\n    \"verify\": \"pnpm build && pnpm -r test && tsc --noEmit -p tsconfig.json && pnpm lint\"\n  },\n  \"devDependencies\": {\n    \"@biomejs/biome\": \"^2.6.11\",\n    \"@types/node\": \"^24.10.1\",\n    \"tsx\": \"^4.23.16\",\n    \"typescript\": \"^5.9.3\",\n    \"vitest\": \"^5.1.2\"\n  },\n  \"dependencies\": {\n    \"@likewater/cli\": \"workspace:*\"\n  }\n}\n\n[exit code 0]"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_M9HdCfwUqXVqctMmaPNw7370",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "grep -rn \"harness requires\\|harness show\\|harness list\" packages/cli/test packages/eval 2>/dev/null | head; sed -n 1,80p packages/meta/src/reporter.ts; cat packages/meta/tsconfig.json; cat packages/harness/src/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_M9HdCfwUqXVqctMmaPNw7370",
+      "name": "run_command",
+      "content": "import {\n  buildDeterministicReport,\n  type ExecutionReport,\n  ExecutionReportSchema,\n  type ModelAdapter,\n  type ReportContext,\n  summarizeTrace,\n  type TraceWriter,\n} from \"@likewater/core\";\nimport type { CompiledHarness } from \"@likewater/harness\";\nimport type { ModelConfig } from \"@likewater/models\";\nimport { callJsonWithRetry } from \"./llm.js\";\n\nexport interface ReporterOptions {\n  adapter?: ModelAdapter;\n  harness?: CompiledHarness;\n  modelConfig?: ModelConfig;\n  reporterMode: \"auto\" | \"deterministic\";\n}\n\nexport class Reporter {\n  private readonly options: ReporterOptions;\n\n  constructor(options: ReporterOptions) {\n    this.options = options;\n  }\n\n  async report(ctx: ReportContext): Promise<ExecutionReport> {\n    const deterministic = buildDeterministicReport({\n      traceId: ctx.traceId,\n      task: ctx.task,\n      modelId: ctx.modelId,\n      harnessId: ctx.harnessId,\n      outcome: ctx.outcome,\n      estimate: ctx.estimate,\n      actual: ctx.actual,\n      maxTurns: ctx.maxTurns,\n      events: ctx.events,\n      error: ctx.error,\n    });\n    if (ctx.reporterMode === \"deterministic\" || !this.options.adapter || !this.options.harness) {\n      return deterministic;\n    }\n    try {\n      const summary = JSON.stringify(\n        {\n          traceId: ctx.traceId,\n          taskId: ctx.task.id,\n          taskClass: ctx.task.kind,\n          modelId: ctx.modelId,\n          harnessId: ctx.harnessId,\n          outcome: ctx.outcome,\n          estimate: ctx.estimate,\n          actual: ctx.actual,\n          maxTurns: ctx.maxTurns,\n          error: ctx.error,\n          events: summarizeTrace(ctx.events),\n        },\n        null,\n        2,\n      );\n      const system = this.options.harness.render({\n        input: summary,\n        tools: \"\",\n        workspace: ctx.taskDir,\n        acceptance:\n          \"Return only the JSON ExecutionReport object. Keep traceId/taskId/modelId/harnessId/outcome/estimate/actual consistent with the summary.\",\n      });\n      const report = await callJsonWithRetry({\n        adapter: this.options.adapter,\n        trace: ctx.trace as TraceWriter,\n        stage: \"report\",\n        request: {\n          system,\n          messages: [\n            { role: \"user\", content: \"Produce the ExecutionReport JSON for the trace summary.\" },\n          ],\n          temperature: 0,\n          tools: [],\n        },\n{\n  \"extends\": \"../../tsconfig.base.json\",\n  \"compilerOptions\": {\n    \"outDir\": \"dist\",\n    \"rootDir\": \"src\"\n  },\n  \"include\": [\"src/**/*.ts\"]\n}\nexport * from \"./compiler.js\";\nexport * from \"./library.js\";\n\n[exit code 0]"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_P0iYHe7WAg1vnYLykaSf6436",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "grep -n \"maxTurns\" harnesses/*.yaml"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_P0iYHe7WAg1vnYLykaSf6436",
+      "name": "run_command",
+      "content": "harnesses/estimate-tight@1.yaml:30:maxTurns: 1\nharnesses/execute-freehand@1.yaml:22:maxTurns: 50\nharnesses/execute-loose@1.yaml:21:maxTurns: 50\nharnesses/execute-medium@1.yaml:38:maxTurns: 50\nharnesses/execute-opencode@1.yaml:32:maxTurns: 50\nharnesses/execute-pi@1.yaml:17:maxTurns: 50\nharnesses/report-medium@1.yaml:32:maxTurns: 2\n\n[exit code 0]"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_NeGp1LCjZ1RPtmbr9hnk3140",
+          "name": "write_file",
+          "arguments": {
+            "path": "packages/meta/src/harness-tuning.ts",
+            "content": "import fs from \"node:fs\";\nimport path from \"node:path\";\nimport type { ExecutionReport, HarnessSpec } from \"@likewater/core\";\nimport { HarnessLibrary } from \"@likewater/harness\";\n\nexport interface HarnessTuningProposal {\n  harnessId: string;\n  baseVersion: number;\n  changed: boolean;\n  reasons: string[];\n  proposed?: HarnessSpec;\n  savedVersion?: number;\n}\n\nexport interface ProposeHarnessTuningOptions {\n  rootDir: string;\n  harnessId: string;\n  reportsFile?: string;\n}\n\nconst RECENT_WINDOW = 20;\nconst MAX_TURNS_CAP = 50;\nconst TURNS_STEP = 10;\n\nconst TOOL_FAILURES_HINT =\n  \"\\n- Note: previous runs had tool failures; read files first and use simple, valid tool arguments.\";\nconst VERIFICATION_HINT =\n  \"\\n- Note: previous runs often failed; re-check acceptance criteria and run verification before finishing.\";\n\nfunction readReports(reportsFile: string): ExecutionReport[] {\n  if (!fs.existsSync(reportsFile)) return [];\n  const raw = fs.readFileSync(reportsFile, \"utf8\");\n  if (!raw.trim()) return [];\n  const reports: ExecutionReport[] = [];\n  for (const line of raw.split(/\\r?\\n/)) {\n    const trimmed = line.trim();\n    if (!trimmed) continue;\n    try {\n      const parsed = JSON.parse(trimmed) as ExecutionReport;\n      if (parsed && typeof parsed === \"object\" && typeof parsed.harnessId === \"string\") {\n        reports.push(parsed);\n      }\n    } catch {\n      // Ignore malformed lines.\n    }\n  }\n  return reports;\n}\n\nfunction appendHint(template: string, hint: string): string {\n  const base = template.endsWith(\"\\n\") ? template.slice(0, -1) : template;\n  return `${base}${hint}`;\n}\n\nexport async function proposeHarnessTuning(\n  options: ProposeHarnessTuningOptions,\n): Promise<HarnessTuningProposal> {\n  const { rootDir, harnessId } = options;\n  const library = new HarnessLibrary({ dir: path.join(rootDir, \"harnesses\") });\n  const current = library.loadSpec(harnessId);\n  const baseVersion = current.version;\n  const reportsFile = options.reportsFile ?? path.join(rootDir, \"data\", \"reports.jsonl\");\n\n  const reports = readReports(reportsFile)\n    .filter((report) => report.harnessId === harnessId)\n    .slice(-RECENT_WINDOW);\n  if (reports.length === 0) {\n    return { harnessId, baseVersion, changed: false, reasons: [\"no reports\"] };\n  }\n\n  const nonSuccess = reports.filter((report) => report.outcome !== \"success\").length;\n  const failureRatio = nonSuccess / reports.length;\n  const turnsExhausted = reports.filter((report) =>\n    (report.attribution ?? []).some((item) => item.includes(\"turns-exhausted\")),\n  ).length;\n  const toolFailures = reports.filter((report) =>\n    (report.attribution ?? []).some((item) => item.includes(\"tool-failures>0\")),\n  ).length;\n\n  const reasons: string[] = [];\n  let nextMaxTurns = current.maxTurns;\n  let nextTemplate = current.systemTemplate;\n\n  if (turnsExhausted >= 2 && current.maxTurns < MAX_TURNS_CAP) {\n    nextMaxTurns = Math.min(MAX_TURNS_CAP, current.maxTurns + TURNS_STEP);\n    reasons.push(`turns-exhausted:${turnsExhausted}`);\n  }\n  if (toolFailures >= 3 && !current.systemTemplate.includes(\"tool failures\")) {\n    nextTemplate = appendHint(nextTemplate, TOOL_FAILURES_HINT);\n    reasons.push(`tool-failures:${toolFailures}`);\n  }\n  if (failureRatio >= 0.5 && !current.systemTemplate.includes(\"verification\")) {\n    nextTemplate = appendHint(nextTemplate, VERIFICATION_HINT);\n    reasons.push(`high-failure-rate:${failureRatio.toFixed(2)}`);\n  }\n\n  if (reasons.length === 0) {\n    return { harnessId, baseVersion, changed: false, reasons: [\"no adjustment needed\"] };\n  }\n\n  const original = library.load(`${harnessId}@${baseVersion}`).spec;\n  const newSpec: Omit<HarnessSpec, \"version\"> = {\n    ...original,\n    maxTurns: nextMaxTurns,\n    systemTemplate: nextTemplate,\n    createdBy: \"generated\",\n  };\n  delete (newSpec as Partial<HarnessSpec>).version;\n  const saved = library.save(newSpec);\n  return {\n    harnessId,\n    baseVersion,\n    changed: true,\n    reasons,\n    proposed: saved.spec,\n    savedVersion: saved.spec.version,\n  };\n}\n"
+          }
+        },
+        {
+          "id": "call_01_rkZHB0soH1iY3tm1CfbW1720",
+          "name": "edit_file",
+          "arguments": {
+            "path": "packages/meta/src/index.ts",
+            "old_string": "export * from \"./estimator.js\";",
+            "new_string": "export * from \"./estimator.js\";\nexport * from \"./harness-tuning.js\";"
+          }
+        },
+        {
+          "id": "call_02_5U8JIUwKKGdDzb4bCj4O4926",
+          "name": "edit_file",
+          "arguments": {
+            "path": "packages/cli/src/index.ts",
+            "old_string": "import {\n  loadCalibration,\n  loadModelScores,\n  loadTaskFile,\n  Pipeline,\n  recomputeScores,\n} from \"@likewater/meta\";",
+            "new_string": "import {\n  loadCalibration,\n  loadModelScores,\n  loadTaskFile,\n  Pipeline,\n  proposeHarnessTuning,\n  recomputeScores,\n} from \"@likewater/meta\";"
+          }
+        },
+        {
+          "id": "call_03_8axGR1eS7QjI11a6VX0x3438",
+          "name": "edit_file",
+          "arguments": {
+            "path": "packages/cli/src/index.ts",
+            "old_string": "async function cmdEvalRun(parsed: ParsedArgs): Promise<void> {",
+            "new_string": "async function cmdHarnessTune(parsed: ParsedArgs): Promise<void> {\n  const rootDir = resolveRoot(parsed);\n  const harnessId = parsed.positional[2];\n  if (!harnessId) throw new Error(\"harness tune requires <harnessId>\");\n  const proposal = await proposeHarnessTuning({ rootDir, harnessId });\n  console.log(`harness: ${proposal.harnessId}`);\n  console.log(`baseVersion: ${proposal.baseVersion}`);\n  console.log(`changed: ${proposal.changed}`);\n  console.log(`reasons: ${proposal.reasons.join(\", \")}`);\n  console.log(`savedVersion: ${proposal.savedVersion ?? \"-\"}`);\n}\n\nasync function cmdEvalRun(parsed: ParsedArgs): Promise<void> {"
+          }
+        },
+        {
+          "id": "call_04_gVipD4ASQZy6zLtBivfH5626",
+          "name": "edit_file",
+          "arguments": {
+            "path": "packages/cli/src/index.ts",
+            "old_string": "      if (sub === \"show\") {\n        cmdHarnessShow(parsed);\n        return 0;\n      }\n      throw new Error(\"harness requires subcommand list|show\");",
+            "new_string": "      if (sub === \"show\") {\n        cmdHarnessShow(parsed);\n        return 0;\n      }\n      if (sub === \"tune\") {\n        await cmdHarnessTune(parsed);\n        return 0;\n      }\n      throw new Error(\"harness requires subcommand list|show|tune\");"
+          }
+        },
+        {
+          "id": "call_05_846MjjekSDrA4ylXRSQu4056",
+          "name": "edit_file",
+          "arguments": {
+            "path": "packages/cli/src/index.ts",
+            "old_string": "  likewater harness show <id[@version]>",
+            "new_string": "  likewater harness show <id[@version]>\n  likewater harness tune <harnessId>"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_NeGp1LCjZ1RPtmbr9hnk3140",
+      "name": "write_file",
+      "content": "wrote packages/meta/src/harness-tuning.ts"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_01_rkZHB0soH1iY3tm1CfbW1720",
+      "name": "edit_file",
+      "content": "edited packages/meta/src/index.ts (1 replacement)"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_02_5U8JIUwKKGdDzb4bCj4O4926",
+      "name": "edit_file",
+      "content": "edited packages/cli/src/index.ts (1 replacement)"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_03_8axGR1eS7QjI11a6VX0x3438",
+      "name": "edit_file",
+      "content": "edited packages/cli/src/index.ts (1 replacement)"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_04_gVipD4ASQZy6zLtBivfH5626",
+      "name": "edit_file",
+      "content": "edited packages/cli/src/index.ts (1 replacement)"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_05_846MjjekSDrA4ylXRSQu4056",
+      "name": "edit_file",
+      "content": "edited packages/cli/src/index.ts (1 replacement)"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_CX1s5ZSNySzaWsM4R2mc5969",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "grep -in \"verification\\|tool failures\" harnesses/*.yaml"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_CX1s5ZSNySzaWsM4R2mc5969",
+      "name": "run_command",
+      "content": "harnesses/estimate-tight@1.yaml:32:  onVerificationFail: none\nharnesses/execute-freehand@1.yaml:24:  onVerificationFail: stronger-model\nharnesses/execute-loose@1.yaml:23:  onVerificationFail: none\nharnesses/execute-medium@1.yaml:40:  onVerificationFail: stronger-model\nharnesses/execute-opencode@1.yaml:34:  onVerificationFail: stronger-model\nharnesses/execute-pi@1.yaml:19:  onVerificationFail: stronger-model\nharnesses/report-medium@1.yaml:16:      \"verificationsPassed\": number, \"verificationsFailed\": number,\nharnesses/report-medium@1.yaml:34:  onVerificationFail: none\n\n[exit code 0]"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_FGJQuh2gGgLSst0C5eDx2689",
+          "name": "read_file",
+          "arguments": {
+            "path": "packages/harness/src/compiler.ts"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_FGJQuh2gGgLSst0C5eDx2689",
+      "name": "read_file",
+      "content": "import { ALL_TOOL_NAMES, type HarnessSpec, HarnessSpecSchema } from \"@likewater/core\";\n\nexport const ALLOWED_SLOTS = [\"input\", \"tools\", \"workspace\", \"acceptance\"] as const;\nexport type HarnessSlot = (typeof ALLOWED_SLOTS)[number];\n\nexport interface CompiledHarness {\n  spec: HarnessSpec;\n  allowedTools: string[];\n  slots: string[];\n  render(vars: Partial<Record<HarnessSlot, string>>): string;\n}\n\nexport class HarnessCompileError extends Error {\n  readonly issues: string[];\n  constructor(issues: string[]) {\n    super(`Harness failed validation/lint:\\n- ${issues.join(\"\\n- \")}`);\n    this.name = \"HarnessCompileError\";\n    this.issues = issues;\n  }\n}\n\nexport function extractSlots(template: string): string[] {\n  const slots: string[] = [];\n  const regex = /\\{\\{\\s*([^{}]+?)\\s*\\}\\}/g;\n  let match: RegExpExecArray | null = regex.exec(template);\n  while (match) {\n    const name = match[1]?.trim() ?? \"\";\n    if (name && !slots.includes(name)) slots.push(name);\n    match = regex.exec(template);\n  }\n  return slots;\n}\n\nexport function lintHarness(spec: HarnessSpec): string[] {\n  const issues: string[] = [];\n  const slots = extractSlots(spec.systemTemplate);\n  for (const slot of slots) {\n    if (!(ALLOWED_SLOTS as readonly string[]).includes(slot)) {\n      issues.push(`invalid slot {{${slot}}}; allowed slots: ${ALLOWED_SLOTS.join(\", \")}`);\n    }\n  }\n  const allowedToolSet = new Set<string>(ALL_TOOL_NAMES);\n  for (const tool of spec.tools.allow) {\n    if (!allowedToolSet.has(tool)) {\n      issues.push(\n        `tool \"${tool}\" is not in the tool registry whitelist (${[...allowedToolSet].join(\", \")})`,\n      );\n    }\n  }\n  if (spec.maxTurns > 50) {\n    issues.push(`maxTurns ${spec.maxTurns} exceeds limit 50`);\n  }\n  if (spec.level === \"tight\" && (!spec.steps || spec.steps.length === 0)) {\n    issues.push(\"tight harness must define at least one step\");\n  }\n  const hasAcceptance = slots.includes(\"acceptance\") || Boolean(spec.outputSchema);\n  if (!hasAcceptance) {\n    issues.push(\"harness must include an {{acceptance}} slot or declare outputSchema\");\n  }\n  if (spec.outputSchema && spec.outputSchema.trim().length === 0) {\n    issues.push(\"outputSchema must not be empty\");\n  }\n  const stepIds = new Set<string>();\n  for (const step of spec.steps ?? []) {\n    if (stepIds.has(step.id)) issues.push(`duplicate step id \"${step.id}\"`);\n    stepIds.add(step.id);\n  }\n  for (const checkpoint of spec.checkpoints ?? []) {\n    if (checkpoint.afterStep && !stepIds.has(checkpoint.afterStep)) {\n      issues.push(`checkpoint references unknown step \"${checkpoint.afterStep}\"`);\n    }\n  }\n  if (spec.id.trim().length === 0) issues.push(\"id must not be empty\");\n  if (spec.createdBy !== \"hand\" && spec.createdBy !== \"generated\") {\n    issues.push(\"createdBy must be hand or generated\");\n  }\n  return issues;\n}\n\nexport function compileHarness(input: unknown): CompiledHarness {\n  const parsed = HarnessSpecSchema.safeParse(input);\n  if (!parsed.success) {\n    const issues = parsed.error.issues.map(\n      (issue) => `${issue.path.join(\".\") || \"(root)\"}: ${issue.message}`,\n    );\n    throw new HarnessCompileError(issues);\n  }\n  const spec = parsed.data;\n  const issues = lintHarness(spec);\n  if (issues.length > 0) throw new HarnessCompileError(issues);\n  const slots = extractSlots(spec.systemTemplate);\n  return {\n    spec,\n    allowedTools: [...spec.tools.allow],\n    slots,\n    render(vars) {\n      return spec.systemTemplate.replace(/\\{\\{\\s*([^{}]+?)\\s*\\}\\}/g, (_match, rawName: string) => {\n        const name = rawName.trim() as HarnessSlot;\n        return vars[name] ?? \"\";\n      });\n    },\n  };\n}\n"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_CWGliBVGW6Cn0CuFxaz50873",
+          "name": "write_file",
+          "arguments": {
+            "path": "packages/meta/test/harness-tuning.test.ts",
+            "content": "import fs from \"node:fs\";\nimport path from \"node:path\";\nimport { afterEach, beforeEach, describe, expect, it } from \"vitest\";\nimport { HarnessLibrary } from \"@likewater/harness\";\nimport { cleanupTempRoot, createTempRoot } from \"../../../tests/helpers/temp-root.js\";\nimport { proposeHarnessTuning } from \"../src/index.js\";\n\nconst ESTIMATE = {\n  difficulty: 3 as const,\n  risk: \"medium\" as const,\n  verifiability: \"objective\" as const,\n  expectedTurns: 4,\n  neededCapabilities: [\"tools\"],\n  expectedCostUsd: 0.01,\n  expectedLatencyMs: 1000,\n  confidence: 0.5,\n  reasons: [\"test\"],\n};\n\nfunction report(overrides: {\n  harnessId?: string;\n  outcome?: \"success\" | \"escalated-success\" | \"failed\" | \"aborted\" | \"human\";\n  attribution?: string[];\n  traceId?: string;\n}) {\n  return {\n    traceId: overrides.traceId ?? `tr-${Math.random().toString(16).slice(2)}`,\n    taskId: \"task-1\",\n    taskClass: \"code-fix\",\n    modelId: \"strong-a\",\n    harnessId: overrides.harnessId ?? \"execute-medium\",\n    outcome: overrides.outcome ?? \"success\",\n    estimate: ESTIMATE,\n    actual: {\n      turns: 3,\n      toolCalls: 2,\n      toolFailures: 0,\n      verificationsPassed: 1,\n      verificationsFailed: 0,\n      escalations: 0,\n      costUsd: 0.01,\n      latencyMs: 1000,\n    },\n    observedDifficulty: 3,\n    calibration: { difficultyError: 0, costRatio: 1, latencyRatio: 1 },\n    attribution: overrides.attribution ?? [],\n    recommendations: [],\n  };\n}\n\nfunction writeReports(root: string, rows: unknown[]): void {\n  fs.writeFileSync(\n    path.join(root, \"data\", \"reports.jsonl\"),\n    `${rows.map((r) => JSON.stringify(r)).join(\"\\n\")}\\n`,\n  );\n}\n\nlet root: string;\n\nbeforeEach(() => {\n  root = createTempRoot(\"lw-harness-tuning-\");\n});\n\nafterEach(() => {\n  cleanupTempRoot(root);\n});\n\ndescribe(\"harness tuning\", () => {\n  it(\"extends maxTurns after repeated turns-exhausted reports and keeps old version\", async () => {\n    const library = new HarnessLibrary({ dir: path.join(root, \"harnesses\") });\n    const original = library.loadSpec(\"execute-medium\");\n    const oldFile = path.join(root, \"harnesses\", `execute-medium@${original.version}.yaml`);\n    const oldContent = fs.readFileSync(oldFile, \"utf8\");\n    const expectedMaxTurns = Math.min(50, original.maxTurns + 10);\n\n    writeReports(root, [\n      report({ outcome: \"failed\", attribution: [\"turns-exhausted\"] }),\n      report({ outcome: \"failed\", attribution: [\"turns-exhausted\"] }),\n    ]);\n\n    const proposal = await proposeHarnessTuning({ rootDir: root, harnessId: \"execute-medium\" });\n    expect(proposal.changed).toBe(true);\n    expect(proposal.reasons).toContain(\"turns-exhausted:2\");\n    expect(proposal.savedVersion).toBe(original.version + 1);\n    expect(proposal.proposed?.maxTurns).toBe(expectedMaxTurns);\n\n    const saved = library.load(`execute-medium@${proposal.savedVersion}`);\n    expect(saved.spec.maxTurns).toBe(expectedMaxTurns);\n    expect(fs.existsSync(oldFile)).toBe(true);\n    expect(fs.readFileSync(oldFile, \"utf8\")).toBe(oldContent);\n  });\n\n  it(\"appends a tool-failure hint after repeated tool-failure reports\", async () => {\n    writeReports(root, [\n      report({ outcome: \"success\", attribution: [\"tool-failures>0\"] }),\n      report({ outcome: \"success\", attribution: [\"tool-failures>0\"] }),\n      report({ outcome: \"success\", attribution: [\"tool-failures>0\"] }),\n    ]);\n\n    const proposal = await proposeHarnessTuning({ rootDir: root, harnessId: \"execute-medium\" });\n    expect(proposal.changed).toBe(true);\n    expect(proposal.reasons).toContain(\"tool-failures:3\");\n    expect(proposal.proposed?.systemTemplate.toLowerCase()).toContain(\"tool failures\");\n  });\n\n  it(\"does nothing when there are no reports\", async () => {\n    const library = new HarnessLibrary({ dir: path.join(root, \"harnesses\") });\n    const before = library.list().filter((e) => e.id === \"execute-medium\").length;\n\n    const missing = await proposeHarnessTuning({ rootDir: root, harnessId: \"execute-medium\" });\n    expect(missing.changed).toBe(false);\n    expect(missing.reasons).toEqual([\"no reports\"]);\n\n    writeReports(root, []);\n    const empty = await proposeHarnessTuning({ rootDir: root, harnessId: \"execute-medium\" });\n    expect(empty.changed).toBe(false);\n    expect(empty.reasons).toEqual([\"no reports\"]);\n\n    const after = library.list().filter((e) => e.id === \"execute-medium\").length;\n    expect(after).toBe(before);\n  });\n\n  it(\"does nothing when reports are clean\", async () => {\n    writeReports(root, [\n      report({ outcome: \"success\" }),\n      report({ outcome: \"success\" }),\n      report({ outcome: \"success\" }),\n    ]);\n\n    const proposal = await proposeHarnessTuning({ rootDir: root, harnessId: \"execute-medium\" });\n    expect(proposal.changed).toBe(false);\n    expect(proposal.reasons).toEqual([\"no adjustment needed\"]);\n    expect(proposal.savedVersion).toBeUndefined();\n\n    const versions = fs\n      .readdirSync(path.join(root, \"harnesses\"))\n      .filter((file) => file.startsWith(\"execute-medium@\"));\n    expect(versions).toEqual([\"execute-medium@1.yaml\"]);\n  });\n});\n"
+          }
+        },
+        {
+          "id": "call_01_VbPQbPghNFzAmwp2JJTW3689",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "pnpm build && pnpm -r test && npx biome check ."
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_CWGliBVGW6Cn0CuFxaz50873",
+      "name": "write_file",
+      "content": "wrote packages/meta/test/harness-tuning.test.ts"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_01_VbPQbPghNFzAmwp2JJTW3689",
+      "name": "run_command",
+      "content": "packages/core build$ tsc -p .\npackages/core build: Done\npackages/harness build$ tsc -p .\npackages/models build$ tsc -p .\npackages/harness build: Done\npackages/models build: Done\npackages/meta build$ tsc -p .\npackages/meta build: Done\npackages/eval build$ tsc -p .\npackages/eval build: Done\npackages/cli build$ tsc -p .\npackages/cli build: Done\nScope: 6 of 7 workspace projects\npackages/core test$ vitest run --config ../../vitest.config.ts --passWithNoTests\npackages/core test: \npackages/core test:  RUN  v5.1.2 /home/omar/code/LikeWater/runs/run-20261217230834-ef6c61/workspace/packages/core\npackages/core test: \npackages/core test:  ✓ test/context-scheduler.test.ts (10 tests) 39ms\npackages/core test:  ✓ test/context-turn-chunker.test.ts (7 tests) 53ms\npackages/core test:  ✓ test/verifier.test.ts (5 tests) 65ms\npackages/core test:  ✓ test/context-index-blueprint.test.ts (9 tests) 69ms\npackages/core test:  ✓ test/context-store.test.ts (6 tests) 90ms\npackages/core test:  ✓ test/context-manager.test.ts (7 tests) 95ms\npackages/core test:  ✓ test/schema.test.ts (9 tests) 155ms\npackages/core test:  ✓ test/context-tool.test.ts (10 tests) 175ms\npackages/core test:  ✓ test/context-config.test.ts (7 tests) 221ms\npackages/core test:  ✓ test/tools.test.ts (8 tests) 409ms\npackages/core test: \npackages/core test:  Test Files  10 passed (10)\npackages/core test:       Tests  78 passed (78)\npackages/core test:    Start at  07:09:17\npackages/core test:    Duration  2.07s (transform 46%, import 42%, tests 10%, worker 1%)\npackages/core test: \npackages/core test: Done\npackages/harness test$ vitest run --config ../../vitest.config.ts --passWithNoTests\npackages/models test$ vitest run --config ../../vitest.config.ts --passWithNoTests\npackages/models test: \npackages/models test:  RUN  v5.1.2 /home/omar/code/LikeWater/runs/run-20261217230834-ef6c61/workspace/packages/models\npackages/models test: \npackages/harness test: \npackages/harness test:  RUN  v5.1.2 /home/omar/code/LikeWater/runs/run-20261217230834-ef6c61/workspace/packages/harness\npackages/harness test: \npackages/harness test:  ✓ test/library.test.ts (3 tests) 128ms\npackages/harness test:  ✓ test/compiler.test.ts (13 tests) 188ms\npackages/harness test: \npackages/harness test:  Test Files  2 passed (2)\npackages/harness test:       Tests  16 passed (16)\npackages/harness test:    Start at  07:09:21\npackages/harness test:    Duration  1.76s (transform 52%, import 35%, tests 12%, worker 1%)\npackages/harness test: \npackages/harness test: Done\npackages/models test:  ✓ test/providers.test.ts (5 tests) 124ms\npackages/models test:  ✓ test/fake-cassette.test.ts (9 tests) 147ms\npackages/models test: (node:2268790) Warning: AI SDK Warning System: To turn off warning logging, set the AI_SDK_LOG_WARNINGS global to false.\npackages/models test: (Use `node --trace-warnings ...` to show where the warning was created)\npackages/models test: (node:2268790) [AISDK_DEP_GENERATE_OBJECT] DeprecationWarning: AI SDK Warning: Deprecated: \"generateObject\". Use generateText with an output setting instead.\npackages/models test:  ✓ test/ai-sdk.test.ts (4 tests) 245ms\npackages/models test: \npackages/models test:  Test Files  3 passed (3)\npackages/models test:       Tests  18 passed (18)\npackages/models test:    Start at  07:09:21\npackages/models test:    Duration  2.01s (import 46%, transform 42%, tests 11%, worker 1%)\npackages/models test: \npackages/models test: Done\npackages/meta test$ vitest run --config ../../vitest.config.ts --passWithNoTests\npackages/meta test: \npackages/meta test:  RUN  v5.1.2 /home/omar/code/LikeWater/runs/run-20261217230834-ef6c61/workspace/packages/meta\npackages/meta test: \npackages/meta test:  ✓ test/config.test.ts (5 tests) 87ms\npackages/meta test:  ✓ test/router.test.ts (9 tests) 80ms\npackages/meta test:  ✓ test/router-preferred.test.ts (3 tests) 145ms\npackages/meta test:  ✓ test/estimator-fast.test.ts (6 tests) 503ms\npackages/meta test:  ✓ test/estimator-history.test.ts (6 tests) 569ms\npackages/meta test:  ✓ test/scoring.test.ts (3 tests) 457ms\npackages/meta test:  ❯ test/harness-tuning.test.ts (4 tests | 1 failed) 598ms\npackages/meta test:    ❯ harness tuning (4)\npackages/meta test:      × extends maxTurns after repeated turns-exhausted reports and keeps old version 331ms\npackages/meta test:      ✓ appends a tool-failure hint after repeated tool-failure reports 110ms\npackages/meta test:      ✓ does nothing when there are no reports 102ms\npackages/meta test:      ✓ does nothing when reports are clean 48ms\npackages/meta test:  ✓ test/pipeline-availability.test.ts (3 tests) 1273ms\npackages/meta test:    ✓ Pipeline credential degradation (3)\npackages/meta test:      ✓ excludes models with missing env from routing candidates and warns 1116ms\npackages/meta test:  ✓ test/session.test.ts (3 tests) 2730ms\npackages/meta test:    ✓ session persistence (3)\npackages/meta test:      ✓ success path: session.json records finished state, turns and messages 1104ms\npackages/meta test:      ✓ records escalation counters when a weak model fails verification 1498ms\npackages/meta test:  ✓ test/estimates-jsonl.test.ts (4 tests) 3394ms\npackages/meta test:    ✓ estimates.jsonl recording and thorough review trigger (4)\npackages/meta test:      ✓ appends one complete record per FakeModel run 1096ms\npackages/meta test:      ✓ flags a large deviation (actual cost far above estimate) and lists reasons 660ms\npackages/meta test:      ✓ flags non-success outcomes in reasons 816ms\npackages/meta test:      ✓ fast estimate for the same kind reads back the recorded history 802ms\npackages/meta test:  ✓ test/pipeline-meta-mode.test.ts (5 tests) 4289ms\npackages/meta test:    ✓ Pipeline meta.mode wiring (5)\npackages/meta test:      ✓ fast mode skips the estimator model and yields a rules estimate 1104ms\npackages/meta test:      ✓ fast mode explores via LLM when explorationRate=1 and records it 718ms\npackages/meta test:      ✓ fast mode uses injected rng to decide exploration 1653ms\npackages/meta test:      ✓ thorough mode calls the estimator model and yields a model estimate 734ms\npackages/meta test:  ✓ test/session-resume.test.ts (6 tests) 4197ms\npackages/meta test:    ✓ session resume (6)\npackages/meta test:      ✓ resumes a turn-exhausted session, continues turn numbering and reuses the trace 1103ms\npackages/meta test:      ✓ refuses to resume a finished session 697ms\npackages/meta test:      ✓ resumes a finished session whose outcome is failed 814ms\npackages/meta test:      ✓ resumes a finished session whose outcome is aborted 736ms\npackages/meta test:      ✓ uses session.turns + harness.maxTurns as default resume turn cap 743ms\npackages/meta test:  ✓ test/pipeline.test.ts (12 tests) 8481ms\npackages/meta test:    ✓ FakeModel pipeline integration (8)\npackages/meta test:      ✓ success path: trace events, report, workspace, scores and calibration 1087ms\npackages/meta test:      ✓ runs the opencode, pi and freehand harnesses end-to-end under FakeModel 2244ms\npackages/meta test:      ✓ keeps hidden verifiers out of runs/<traceId>/ and rejects traversal commands 758ms\npackages/meta test:      ✓ verifier failure escalates once to the stronger model and succeeds 1226ms\npackages/meta test:      ✓ irreversible task without --allow-irreversible returns human without model calls 748ms\npackages/meta test:      ✓ contextMode \n[stderr]\nProgress: resolved 1, reused 0, downloaded 0, added 0\nPackages are hard linked from the content-addressable store to the virtual store.\n  Content-addressable store is at: /home/omar/.local/share/pnpm/store/v11\n  Virtual store is at:             node_modules/.pnpm\nProgress: resolved 55, reused 55, downloaded 0, added 55, done\nPackages: +55 (100% reused)\n+++++++++++++++++++++++++++++++++++++++++++++++++++++++\n\n✓ Lockfile passes supply-chain policies\n✓ 1 dependency build came from the side-effects cache: esbuild@0.28.2\n· Lockfile is up to date, resolution step is skipped\n\nPackages awaiting approval:\n  ai  skills\n\nRun \"pnpm approve\" to review the packages awaiting approval.\nDone in 71ms using pnpm v12.29.0\n$ pnpm -r build\n\n[exit code 1]\n[output truncated to 8192 bytes]"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_hiDxyu4NA3ptD5NBcCaO6324",
+          "name": "read_file",
+          "arguments": {
+            "path": "harnesses/estimate-tight@1.yaml"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_hiDxyu4NA3ptD5NBcCaO6324",
+      "name": "read_file",
+      "content": "id: estimate-tight\nversion: 1\nlevel: tight\nsystemTemplate: |\n  You are the LikeWater task estimator. Return ONLY a single JSON object (no markdown, no prose)\n  matching the TaskEstimate schema:\n  {\n    \"difficulty\": 1|2|3|4|5,\n    \"risk\": \"low\"|\"medium\"|\"high\",\n    \"verifiability\": \"objective\"|\"weak\"|\"none\",\n    \"expectedTurns\": number,\n    \"neededCapabilities\": string[],\n    \"expectedCostUsd\": number,\n    \"expectedLatencyMs\": number,\n    \"confidence\": number between 0 and 1,\n    \"reasons\": string[]\n  }\n  Do not call tools. Consider the calibration notes if provided.\n  Task input:\n  {{input}}\n  Acceptance criteria:\n  {{acceptance}}\nsteps:\n  - id: estimate\n    instruction: Produce the JSON TaskEstimate object only.\n    outputSchema: TaskEstimate\ntools:\n  allow: []\noutputSchema: TaskEstimate\nmaxTurns: 1\nescalationPolicy:\n  onVerificationFail: none\ncreatedBy: hand\nnotes: Single-turn, no-tools estimation harness with strict JSON output.\n"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_FoheCVwmEc4BufPIDaTj3672",
+          "name": "edit_file",
+          "arguments": {
+            "path": "packages/meta/test/harness-tuning.test.ts",
+            "old_string": "  it(\"extends maxTurns after repeated turns-exhausted reports and keeps old version\", async () => {\n    const library = new HarnessLibrary({ dir: path.join(root, \"harnesses\") });\n    const original = library.loadSpec(\"execute-medium\");\n    const oldFile = path.join(root, \"harnesses\", `execute-medium@${original.version}.yaml`);\n    const oldContent = fs.readFileSync(oldFile, \"utf8\");\n    const expectedMaxTurns = Math.min(50, original.maxTurns + 10);\n\n    writeReports(root, [\n      report({ outcome: \"failed\", attribution: [\"turns-exhausted\"] }),\n      report({ outcome: \"failed\", attribution: [\"turns-exhausted\"] }),\n    ]);\n\n    const proposal = await proposeHarnessTuning({ rootDir: root, harnessId: \"execute-medium\" });\n    expect(proposal.changed).toBe(true);\n    expect(proposal.reasons).toContain(\"turns-exhausted:2\");\n    expect(proposal.savedVersion).toBe(original.version + 1);\n    expect(proposal.proposed?.maxTurns).toBe(expectedMaxTurns);\n\n    const saved = library.load(`execute-medium@${proposal.savedVersion}`);\n    expect(saved.spec.maxTurns).toBe(expectedMaxTurns);\n    expect(fs.existsSync(oldFile)).toBe(true);\n    expect(fs.readFileSync(oldFile, \"utf8\")).toBe(oldContent);\n  });",
+            "new_string": "  it(\"extends maxTurns after repeated turns-exhausted reports and keeps old version\", async () => {\n    const library = new HarnessLibrary({ dir: path.join(root, \"harnesses\") });\n    const original = library.save({\n      id: \"tune-target\",\n      level: \"medium\",\n      systemTemplate:\n        \"You are a careful agent.\\nGoal: {{input}}\\nWorkspace: {{workspace}}\\nTools: {{tools}}\\nAcceptance: {{acceptance}}\",\n      tools: { allow: [] },\n      maxTurns: 20,\n      createdBy: \"hand\",\n    }).spec;\n    const oldFile = path.join(root, \"harnesses\", `tune-target@${original.version}.yaml`);\n    const oldContent = fs.readFileSync(oldFile, \"utf8\");\n    const expectedMaxTurns = Math.min(50, original.maxTurns + 10);\n\n    writeReports(root, [\n      report({ harnessId: \"tune-target\", outcome: \"failed\", attribution: [\"turns-exhausted\"] }),\n      report({ harnessId: \"tune-target\", outcome: \"failed\", attribution: [\"turns-exhausted\"] }),\n    ]);\n\n    const proposal = await proposeHarnessTuning({ rootDir: root, harnessId: \"tune-target\" });\n    expect(proposal.changed).toBe(true);\n    expect(proposal.reasons).toContain(\"turns-exhausted:2\");\n    expect(proposal.savedVersion).toBe(original.version + 1);\n    expect(proposal.savedVersion).toBe(2);\n    expect(proposal.proposed?.maxTurns).toBe(expectedMaxTurns);\n    expect(expectedMaxTurns).toBe(30);\n\n    const saved = library.load(`tune-target@${proposal.savedVersion}`);\n    expect(saved.spec.maxTurns).toBe(expectedMaxTurns);\n    expect(fs.existsSync(oldFile)).toBe(true);\n    expect(fs.readFileSync(oldFile, \"utf8\")).toBe(oldContent);\n  });"
+          }
+        },
+        {
+          "id": "call_01_CMe8oAfDWU5PrJKxx0CA1568",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "pnpm build && pnpm -r test > /tmp/test.log 2>&1; tail -40 /tmp/test.log; npx biome check ."
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_FoheCVwmEc4BufPIDaTj3672",
+      "name": "edit_file",
+      "content": "edited packages/meta/test/harness-tuning.test.ts (1 replacement)"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_01_CMe8oAfDWU5PrJKxx0CA1568",
+      "name": "run_command",
+      "content": "ERROR: tool rejected: absolute path outside workspace is not allowed: /tmp/test.log"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_ET_bs7mWbHZCXUduQ5t6Kc23057",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "pnpm build >/dev/null && pnpm -r test 2>&1 | tail -30; npx biome check ."
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_ET_bs7mWbHZCXUduQ5t6Kc23057",
+      "name": "run_command",
+      "content": "[stderr]\n$ pnpm -r build\n\n[timed out after 60000ms]"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_Dv4AoxzKpzpqic7LY9tz8437",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "cd packages/meta && pnpm test 2>&1 | tail -25; cd ../.. && npx biome check ."
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_Dv4AoxzKpzpqic7LY9tz8437",
+      "name": "run_command",
+      "content": "ERROR: tool rejected: shell command traversal (../ or ..\\) is not allowed"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_ET_zZ2Cz4rgxRggpVXaoYpi9524",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "pnpm --filter @likewater/meta test 2>&1 | tail -25"
+          }
+        },
+        {
+          "id": "call_01_ET_AszBoIJr1RG18A5zXQsF7328",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "npx biome check ."
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_ET_zZ2Cz4rgxRggpVXaoYpi9524",
+      "name": "run_command",
+      "content": "     \u001b[33m\u001b[2m✓\u001b[22m\u001b[39m fast mode explores via LLM when explorationRate=1 and records it\u001b[33m 446\u001b[2mms\u001b[22m\u001b[39m\n     \u001b[33m\u001b[2m✓\u001b[22m\u001b[39m fast mode uses injected rng to decide exploration\u001b[33m 909\u001b[2mms\u001b[22m\u001b[39m\n     \u001b[33m\u001b[2m✓\u001b[22m\u001b[39m thorough mode calls the estimator model and yields a model estimate\u001b[33m 397\u001b[2mms\u001b[22m\u001b[39m\n \u001b[32m✓\u001b[39m test/session-resume.test.ts \u001b[2m(\u001b[22m\u001b[2m6 tests\u001b[22m\u001b[2m)\u001b[22m\u001b[33m 2590\u001b[2mms\u001b[22m\u001b[39m\n   \u001b[32m✓\u001b[39m session resume \u001b[2m(6)\u001b[22m\n     \u001b[33m\u001b[2m✓\u001b[22m\u001b[39m resumes a turn-exhausted session, continues turn numbering and reuses the trace\u001b[33m 769\u001b[2mms\u001b[22m\u001b[39m\n     \u001b[33m\u001b[2m✓\u001b[22m\u001b[39m refuses to resume a finished session\u001b[33m 462\u001b[2mms\u001b[22m\u001b[39m\n     \u001b[33m\u001b[2m✓\u001b[22m\u001b[39m resumes a finished session whose outcome is failed\u001b[33m 458\u001b[2mms\u001b[22m\u001b[39m\n     \u001b[33m\u001b[2m✓\u001b[22m\u001b[39m resumes a finished session whose outcome is aborted\u001b[33m 439\u001b[2mms\u001b[22m\u001b[39m\n     \u001b[33m\u001b[2m✓\u001b[22m\u001b[39m uses session.turns + harness.maxTurns as default resume turn cap\u001b[33m 398\u001b[2mms\u001b[22m\u001b[39m\n \u001b[32m✓\u001b[39m test/pipeline.test.ts \u001b[2m(\u001b[22m\u001b[2m12 tests\u001b[22m\u001b[2m)\u001b[22m\u001b[33m 4885\u001b[2mms\u001b[22m\u001b[39m\n   \u001b[32m✓\u001b[39m FakeModel pipeline integration \u001b[2m(8)\u001b[22m\n     \u001b[33m\u001b[2m✓\u001b[22m\u001b[39m success path: trace events, report, workspace, scores and calibration\u001b[33m 781\u001b[2mms\u001b[22m\u001b[39m\n     \u001b[33m\u001b[2m✓\u001b[22m\u001b[39m runs the opencode, pi and freehand harnesses end-to-end under FakeModel\u001b[33m 1309\u001b[2mms\u001b[22m\u001b[39m\n     \u001b[33m\u001b[2m✓\u001b[22m\u001b[39m keeps hidden verifiers out of runs/<traceId>/ and rejects traversal commands\u001b[33m 399\u001b[2mms\u001b[22m\u001b[39m\n     \u001b[33m\u001b[2m✓\u001b[22m\u001b[39m verifier failure escalates once to the stronger model and succeeds\u001b[33m 736\u001b[2mms\u001b[22m\u001b[39m\n     \u001b[33m\u001b[2m✓\u001b[22m\u001b[39m irreversible task without --allow-irreversible returns human without model calls\u001b[33m 396\u001b[2mms\u001b[22m\u001b[39m\n     \u001b[33m\u001b[2m✓\u001b[22m\u001b[39m contextMode on: model can call context_query and trace records context.* events\u001b[33m 721\u001b[2mms\u001b[22m\u001b[39m\n     \u001b[33m\u001b[2m✓\u001b[22m\u001b[39m estimator failure falls back to a default estimate and the run still completes\u001b[33m 392\u001b[2mms\u001b[22m\u001b[39m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[32m13 passed\u001b[39m\u001b[22m\u001b[90m (13)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[32m69 passed\u001b[39m\u001b[22m\u001b[90m (69)\u001b[39m\n\u001b[2m   Start at \u001b[22m 07:10:47\n\u001b[2m   Duration \u001b[22m 6.63s\u001b[2m (tests 52%, import 40%, transform 7%, worker 1%)\u001b[22m\n\n\n[exit code 0]"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_01_ET_AszBoIJr1RG18A5zXQsF7328",
+      "name": "run_command",
+      "content": "[stderr]\npackages/meta/test/harness-tuning.test.ts:1:1 assist/source/organizeImports  FIXABLE  ━━━━━━━━━━━━━━\n\n  × Sort these imports.\n  \n  > 1 │ import fs from \"node:fs\";\n      │ ^^^^^^^^^^^^^^^^^^^^^^^^^\n  > 2 │ import path from \"node:path\";\n  > 3 │ import { afterEach, beforeEach, describe, expect, it } from \"vitest\";\n  > 4 │ import { HarnessLibrary } from \"@likewater/harness\";\n      │ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    5 │ import { cleanupTempRoot, createTempRoot } from \"../../../tests/helpers/temp-root.js\";\n    6 │ import { proposeHarnessTuning } from \"../src/index.js\";\n  \n  i Safe fix: Organize imports and exports (Biome)\n  \n      1   1 │   import fs from \"node:fs\";\n      2   2 │   import path from \"node:path\";\n      3     │ - import·{·afterEach,·beforeEach,·describe,·expect,·it·}·from·\"vitest\";\n      4     │ - import·{·HarnessLibrary·}·from·\"@likewater/harness\";\n          3 │ + import·{·HarnessLibrary·}·from·\"@likewater/harness\";\n          4 │ + import·{·afterEach,·beforeEach,·describe,·expect,·it·}·from·\"vitest\";\n      5   5 │   import { cleanupTempRoot, createTempRoot } from \"../../../tests/helpers/temp-root.js\";\n      6   6 │   import { proposeHarnessTuning } from \"../src/index.js\";\n  \n\nChecked 174 files in 144ms. No fixes applied.\nFound 1 error.\ncheck ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n  × Some errors were emitted while running checks.\n  \n\n\n[exit code 1]"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_DdPGXradxsE8twh6vdGZ0161",
+          "name": "edit_file",
+          "arguments": {
+            "path": "packages/meta/test/harness-tuning.test.ts",
+            "old_string": "import { afterEach, beforeEach, describe, expect, it } from \"vitest\";\nimport { HarnessLibrary } from \"@likewater/harness\";",
+            "new_string": "import { HarnessLibrary } from \"@likewater/harness\";\nimport { afterEach, beforeEach, describe, expect, it } from \"vitest\";"
+          }
+        },
+        {
+          "id": "call_01_GuRqkvaZUArDQnzotOsD7145",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "npx biome check . && pnpm build"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_DdPGXradxsE8twh6vdGZ0161",
+      "name": "edit_file",
+      "content": "edited packages/meta/test/harness-tuning.test.ts (1 replacement)"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_01_GuRqkvaZUArDQnzotOsD7145",
+      "name": "run_command",
+      "content": "packages/core build$ tsc -p .\npackages/core build: Done\npackages/harness build$ tsc -p .\npackages/models build$ tsc -p .\npackages/harness build: Done\npackages/models build: Done\npackages/meta build$ tsc -p .\npackages/meta build: Done\npackages/eval build$ tsc -p .\npackages/eval build: Done\npackages/cli build$ tsc -p .\npackages/cli build: Done\n\n[stderr]\nChecked 174 files in 123ms. No fixes applied.\n$ pnpm -r build\n\n[exit code 0]"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_pDk9aQGasuZyZTbGWDBr0036",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "pnpm -r test 2>&1 | tail -15"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_pDk9aQGasuZyZTbGWDBr0036",
+      "name": "run_command",
+      "content": "packages/cli test:    ✓ CLI credential degradation (1)\npackages/cli test:      ✓ fails fast with missing env names when no live model is available 1086ms\npackages/cli test:  ✓ test/e2e.test.ts (4 tests) 16655ms\npackages/cli test:    ✓ likewater CLI e2e (FakeModel, offline) (4)\npackages/cli test:      ✓ run --task completes end-to-end and writes trace/report/scores 4708ms\npackages/cli test:      ✓ supports --model fake:* and estimate --json / harness commands 5335ms\npackages/cli test:      ✓ dry-run reports estimate and dispatch without executing 1500ms\npackages/cli test:      ✓ eval run --matrix on a 3-task subset generates report.md and report.json 5101ms\npackages/cli test: \npackages/cli test:  Test Files  2 passed (2)\npackages/cli test:       Tests  7 passed (7)\npackages/cli test:    Start at  07:11:43\npackages/cli test:    Duration  17.31s (tests 99%, import 1%)\npackages/cli test: \npackages/cli test: Done\n\n[exit code 0]"
+    },
+    {
+      "role": "assistant",
+      "content": "全部通过。改动如下：\n\n- 新增 `packages/meta/src/harness-tuning.ts`：实现 `HarnessTuningProposal` 接口与 `proposeHarnessTuning`：\n  - 如果报告文件不存在、为空，或其中没有该 harness 的报告，则返回 `reasons: [\"no reports\"]`。\n  - 只统计最近 20 条报告中该 harness 的记录，再根据 turns-exhausted、tool-failures>0 和失败比例等规则进行幂等调整（只增不减，即只追加提示或增加轮数，不减少），调整 `maxTurns`（上限 50）并在 `systemTemplate` 末尾追加提示。\n  - 触发调整后，通过 `HarnessLibrary.load` 与 `HarnessLibrary.save` 生成新版本，不改动旧版本文件；返回 `savedVersion`。\n- `packages/meta/src/index.ts`：导出 `harness-tuning` 模块。\n- `packages/cli/src/index.ts`：新增 `likewater harness tune <harnessId>` 子命令，打印 changed、reasons 和 savedVersion，并更新 help 与子命令校验。\n- 新增 `packages/meta/test/harness-tuning.test.ts`：包含 4 个测试，覆盖 turns-exhausted 提升 maxTurns 且旧版本保留、tool-failures 追加提示、无报告、干净报告不产生新版本。\n\n验证：`pnpm build`、`pnpm -r test`（全部通过）和 `npx biome check .`（干净）均成功。"
+    }
+  ],
+  "counters": {
+    "toolCalls": 30,
+    "toolFailures": 5,
+    "verificationsPassed": 1,
+    "verificationsFailed": 0,
+    "escalations": 0
+  },
+  "estimate": {
+    "difficulty": 3,
+    "risk": "medium",
+    "verifiability": "objective",
+    "expectedTurns": 6,
+    "neededCapabilities": [
+      "tools"
+    ],
+    "expectedCostUsd": 0.00294,
+    "expectedLatencyMs": 36000,
+    "confidence": 0.45,
+    "reasons": [
+      "rule-baseline:feature",
+      "cold-start kind average"
+    ],
+    "source": "rules"
+  },
+  "decision": {
+    "modelId": "strong-a",
+    "harnessId": "execute-opencode@1",
+    "delegate": false,
+    "utility": 0.746789,
+    "reasons": [
+      "model overridden to strong-a",
+      "harness overridden to execute-opencode@1",
+      "no candidate met qualityFloor=0.8; selected highest P_success=0.7619",
+      "selected strong-a × execute-opencode@1: P_success=0.7619, cost_est=$0.006789, latency_est=74000ms, composite=0.746789"
+    ],
+    "candidates": [
+      {
+        "modelId": "strong-a",
+        "harnessId": "execute-opencode@1",
+        "pSuccess": 0.7619,
+        "costEst": 0.006789,
+        "latencyEst": 74000,
+        "composite": 0.746789,
+        "passedQualityGate": true
+      }
+    ]
+  },
+  "status": "finished",
+  "outcome": "success",
+  "traceFile": "/home/omar/code/LikeWater/traces/2026-12-17/run-20261217230834-ef6c61.jsonl"
+}

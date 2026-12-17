@@ -16,6 +16,7 @@ import {
   loadModelScores,
   loadTaskFile,
   Pipeline,
+  proposeHarnessTuning,
   recomputeScores,
 } from "@likewater/meta";
 import { getModelAvailability, loadModelsConfig } from "@likewater/models";
@@ -353,6 +354,18 @@ function cmdHarnessShow(parsed: ParsedArgs): void {
   console.log(`# allowed tools: ${compiled.allowedTools.join(", ") || "(none)"}`);
 }
 
+async function cmdHarnessTune(parsed: ParsedArgs): Promise<void> {
+  const rootDir = resolveRoot(parsed);
+  const harnessId = parsed.positional[2];
+  if (!harnessId) throw new Error("harness tune requires <harnessId>");
+  const proposal = await proposeHarnessTuning({ rootDir, harnessId });
+  console.log(`harness: ${proposal.harnessId}`);
+  console.log(`baseVersion: ${proposal.baseVersion}`);
+  console.log(`changed: ${proposal.changed}`);
+  console.log(`reasons: ${proposal.reasons.join(", ")}`);
+  console.log(`savedVersion: ${proposal.savedVersion ?? "-"}`);
+}
+
 async function cmdEvalRun(parsed: ParsedArgs): Promise<void> {
   const matrixPath = flagString(parsed, "matrix");
   const outDir = flagString(parsed, "out");
@@ -422,6 +435,7 @@ Usage:
   likewater models list
   likewater harness list
   likewater harness show <id[@version]>
+  likewater harness tune <harnessId>
   likewater eval run --matrix <yaml> --out <dir>
   likewater replay --trace <jsonl>
 
@@ -479,7 +493,11 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         cmdHarnessShow(parsed);
         return 0;
       }
-      throw new Error("harness requires subcommand list|show");
+      if (sub === "tune") {
+        await cmdHarnessTune(parsed);
+        return 0;
+      }
+      throw new Error("harness requires subcommand list|show|tune");
     case "eval":
       if (sub === "run") {
         await cmdEvalRun(parsed);

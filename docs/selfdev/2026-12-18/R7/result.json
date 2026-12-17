@@ -1,0 +1,27 @@
+{
+  "task": "R7 harness dynamic tuning (reports -> new harness version)",
+  "traceId": "run-20261217230834-ef6c61",
+  "outcome": "success",
+  "turns": 16,
+  "tokens": {
+    "input": 371069,
+    "output": 10392
+  },
+  "costUsd": 0.116766,
+  "latencyMs": 285269,
+  "preEstimate": {
+    "source": "model",
+    "difficulty": 4,
+    "expectedTurns": 16,
+    "expectedCostUsd": 28.48,
+    "expectedLatencyMs": 0
+  },
+  "changedFiles": [
+    "packages/meta/src/harness-tuning.ts",
+    "packages/meta/src/index.ts",
+    "packages/meta/test/harness-tuning.test.ts",
+    "packages/cli/src/index.ts"
+  ],
+  "verification": "pnpm build && pnpm -r test (190 passed)",
+  "accepted": true
+}
