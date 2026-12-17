@@ -1,0 +1,26 @@
+{
+  "task": "CT4a ContextToolService save/query + context_query tool definition",
+  "traceId": "run-20261217164319-9b17ab",
+  "outcome": "success",
+  "turns": 14,
+  "tokens": {
+    "input": 331977,
+    "output": 11223
+  },
+  "costUsd": 0.106643,
+  "latencyMs": 218291,
+  "preEstimate": {
+    "source": "rules",
+    "difficulty": 3,
+    "expectedTurns": 6,
+    "expectedCostUsd": 0.00294,
+    "expectedLatencyMs": 36000
+  },
+  "changedFiles": [
+    "packages/core/src/context/tool.ts",
+    "packages/core/src/context/index.ts",
+    "packages/core/test/context-tool.test.ts"
+  ],
+  "verification": "pnpm build && pnpm -r test (173 passed); biome check clean",
+  "accepted": true
+}

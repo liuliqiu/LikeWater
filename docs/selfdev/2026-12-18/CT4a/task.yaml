@@ -1,0 +1,47 @@
+id: selfdev-ct4a-context-tool-service
+kind: feature
+difficulty: 4
+input: |
+  在 LikeWater 仓库实现 context_tool 的 `ContextToolService` 与 `context_query` 工具定义（最多 50 轮；读必要文件后尽快动手）。
+
+  已有：packages/core/src/context/{types,store,turn,chunker,index,blueprint,scheduler}.ts；工具定义格式参考 packages/core/src/tools.ts（ToolDefinition）。
+  新增 packages/core/src/context/tool.ts（并在 context/index.ts 导出）：
+  1. `export const CONTEXT_QUERY_TOOL_NAME = "context_query"`；`export const contextQueryToolDefinition: ToolDefinition`（name "context_query"，description 说明查询压缩后的历史细节；parameters JSON Schema: { type:"object", properties:{ question:{type:"string"}, budget:{type:"integer",minimum:200,maximum:4000} }, required:["question"], additionalProperties:false }——字段名与 ToolDefinition 现有结构对齐，看 tools.ts 现有定义照写）。
+  2. `export class ContextToolService`：
+     - constructor({ runDir, config? })：内部用 ContextStore(runDir)；默认 config: compressionRatio 0.125, queryTopK 5, queryDefaultBudget 1500, dedupThreshold 0.97, blueprintMaxTokens 2000, clusterJoinThreshold 0.75。
+     - `async save(input: { groups: TurnGroup[]; messages: ModelMessage[]; opts?: { targetBlueprintTokens?: number; compressionRatio?: number; totalContextTokens?: number; taskGoal?: string } }): Promise<SaveResult>`：
+       * 对每组用 chunkTurnGroup 切块（turnRange/seq 递增，跳过已被已有 chunks 覆盖的？简单起见：按 group 的 startSeq/endSeq 切）；
+       * dedup：把新 chunk 与已有 chunks 做相似度比较（用 index.ts 的 similarity 或 tfidf cos；> dedupThreshold=0.97 视为重复，deduped++，不新增、不分配新 chunkId）；
+       * 新 chunk 分配 seq（从已有最大 seq+1 起递增），append 到 store chunks；更新 ContextMap（buildClusterMap，传入已有 map）；每组 archived=true 写回 turn-groups（读旧列表、更新对应 group 的 archived 后写回）；
+       * 生成 blueprint（generateBlueprint：groups 传本次归档组，topics 由 ContextMap clusters 汇总 {label,tokenCount,hot}，totalContextTokens 传 opts 里的或用所有 chunks tokens 之和，taskGoal 透传），appendBlueprint；返回 SaveResult { blueprint, savedChunkIds, usedTurnGroups, contextTokens, deduped }。
+     - `async query(question: string, opts?: { budget?: number; topK?: number }): Promise<QueryResult>`：
+       * 读 chunks 与 map；用 searchChunks（topK 默认 queryTopK）打分；heat 从 map clusters 取（chunkId → 所属簇 heat）；
+       * budget 默认 queryDefaultBudget，clamp 200..4000；按分数从高到低把 chunk.text 拼进 results（每条 tokens 估算 len/4），最后一条若超出剩余预算 → 截断文本到预算并 isExcerpt=true（不切 chunk、source 用原 chunk）；truncated 标记是否有截断或未纳入的命中；
+       * 若最高分 < 0.15 → 仍返回 top-1 并带 hint（如 "low confidence; top match shown"）；无任何 chunk 时 results 为空 + hint；
+       * 每次命中（返回的）chunk → bumpHeat 写回 map；
+       * hint 默认："使用 context_query 获取被压缩历史的细节。" 之类（中文即可）。
+     - `handleQuery(args: { question: string; budget?: number }): Promise<string>` → JSON.stringify(await this.query(...)) 供 runtime tool handler 使用。
+  3. 测试 packages/core/test/context-tool.test.ts（用 FakeModel 不需要，直接构造 messages/TurnGroup）： 
+     - save 后 store.chunks 有 chunk、SaveResult 字段齐、blueprint.tokens <= round(total*ratio)、turn group archived=true；
+     - 再次 save 同样内容 → deduped>0、chunks 数不变；
+     - query 命中正确主题（结果含文本与 source.chunkId/turnRange）；budget 很小（如 200）时最后一条 isExcerpt=true 或 truncated=true；无关问题结果非空且带 hint；命中后 map 中对应簇 heat 增加；用 query 能取回被压原文（可逆性）。
+  验收：pnpm build && pnpm -r test 全绿（现在 163 个测试）。不改 runtime/schema。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 0.17
+  maxLatencyMs: 1200000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

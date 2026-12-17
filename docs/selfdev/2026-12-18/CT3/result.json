@@ -21,6 +21,6 @@
     "packages/core/src/context/index.ts",
     "packages/core/test/context-scheduler.test.ts"
   ],
-  "verification": "pnpm build && pnpm -r test (153 passed)",
+  "verification": "pnpm build && pnpm -r test (163 passed)",
   "accepted": true
 }

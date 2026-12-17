@@ -375,5 +375,6 @@ export * from "./blueprint.js";
 export * from "./chunker.js";
 export * from "./scheduler.js";
 export * from "./store.js";
+export * from "./tool.js";
 export * from "./turn.js";
 export * from "./types.js";
