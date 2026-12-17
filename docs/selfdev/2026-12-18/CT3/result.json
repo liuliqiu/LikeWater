@@ -1,0 +1,26 @@
+{
+  "task": "CT3 context scheduler (checkpoints/backoff/guard/cooldown)",
+  "traceId": "run-20261217163748-51b653",
+  "outcome": "success",
+  "turns": 13,
+  "tokens": {
+    "input": 356815,
+    "output": 12465
+  },
+  "costUsd": 0.115077,
+  "latencyMs": 225743,
+  "preEstimate": {
+    "source": "rules",
+    "difficulty": 3,
+    "expectedTurns": 6,
+    "expectedCostUsd": 0.00294,
+    "expectedLatencyMs": 36000
+  },
+  "changedFiles": [
+    "packages/core/src/context/scheduler.ts",
+    "packages/core/src/context/index.ts",
+    "packages/core/test/context-scheduler.test.ts"
+  ],
+  "verification": "pnpm build && pnpm -r test (153 passed)",
+  "accepted": true
+}

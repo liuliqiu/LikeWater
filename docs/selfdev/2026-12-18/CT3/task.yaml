@@ -1,0 +1,50 @@
+id: selfdev-ct3-context-scheduler
+kind: feature
+difficulty: 3
+input: |
+  在 LikeWater 仓库实现 context_tool 的压缩调度器（最多 50 轮；读必要文件后尽快动手）。
+
+  已有：packages/core/src/context/{types,store,turn,chunker,index,blueprint}.ts。新增：
+  1. packages/core/src/context/scheduler.ts（纯 TS，无新依赖）：
+     - 配置类型 + 默认值 DEFAULT_SCHEDULER_CONFIG：checkpoints [0.40,0.60,0.80]；forceAt 0.80；hardAt 0.95；sigmoidA 4；sigmoidB 2；sigmoidG 2；sigmoidC 0；largeGroupThreshold 0.05；keepRecentTurnGroups 2；cooldownTurns 3；paybackR 1.5（缓存重建轮数 R）。
+     - `paybackTurns(u)`: 返回 49*R/(1-u)（u 为窗口有用比例，0≤u<1；u>=1 时 Infinity）；`paybackOk(nRemaining, u)` = nRemaining >= paybackTurns(u)。
+     - `class ContextScheduler { constructor(config?, rng?: ()=>number) ; decide(args): SchedulerDecision }`
+       args: { turn: number; estInputTokens: number; contextWindow: number; expectedTurns: number; groups: TurnGroup[]; u?: number (默认 0.5); }
+       SchedulerDecision: { action: "none"|"compact"; reason: string; threshold?: number; ratio: number; probability: number; rolled: boolean; paybackOk: boolean; groupCompressible: number; groupsToCompact?: TurnGroup[] }
+       逻辑（按文档 §6）：
+       - ratio = estInputTokens / contextWindow；若在冷却期（turn < lastDecisionTurn + cooldownTurns）→ action none reason "cooldown"。
+       - 若 ratio >= hardAt → 强制 compact（p=1，reason "hard"，不看回本线、不看 decided）且 groupsToCompact 取可压的完整组（见下）。
+       - 否则找「首次越过的档位」：checkpoints 里 >= 的第一个且不在 decided 集合里；若没有 → action none。若 ratio >= forceAt（80%）→ p=1（reason "forced"）；否则 p = sigmoid(A*(ratio-0.5) - B*(expectedTurns? 用 nRemaining: 用 max(expectedTurns - turn,1)/expectedTurns) + G*(groupCompressible/avgGroup) + C)（把 sigmoid 用 1/(1+e^-x)）。
+         groupCompressible = max over 可压组 of groupTokenCount*(1-uGroup)（uGroup 用 u 近似）；avgGroup = 可压组平均 tokenCount（无组则 0）。
+         若 single group tokenCount/contextWindow >= largeGroupThreshold → 可视为额外检查点（不受 decided 限制，按概率判定，reason "large-group"）。
+       - 回本护栏：若 nRemaining（= max(expectedTurns - turn, 1)）不满足 paybackOk → p = 0（除非 hard/forced 80%？文档：80% 强制 p=1；回本护栏只对 40/60 概率检查生效；hard 95% 无条件压）。
+       - 掷骰：r = rng()；若 r < p → action "compact"，reason "prob"|"forced"|"hard"；decided.add(threshold) 且 lastDecisionTurn = turn；否则 action "none"（reason "not-rolled"），decided.add(threshold)，lastDecisionTurn = turn（决策后也进冷却？文档说决策/压缩后 ≥3 轮冷却——就按决策后进冷却）。
+       - groupsToCompact：取未 archived 且完整（不是最后 keepRecentTurnGroups 组之一）的组（可以按最旧优先）——scheduler 只做选择，不做实际压缩。
+  2. packages/core/src/context/index.ts 导出 scheduler；core index 已导出 context。
+  3. 测试 packages/core/test/context-scheduler.test.ts：
+     - 第一次越过 40% 掷骰后同档不再重复决策（再调 decide 同 ratio → action none 或 reason cooldown/decided）；越 80% 时强制 p=1 且 action compact（rng 用返回 0.99 也应强制）；
+     - 回本护栏：nRemaining 很小 + u 高（paybackOk=false）且 ratio 在 40–60% 之间 → action none、probability 0；
+     - 大组权重：同样 ratio/其余条件下，groupCompressible 大的（大且 u 低）p 高于小/有用的组（可以用 rng 固定比较 probability 数值即可）；
+     - 冷却：compact 后 3 轮内 decide → reason cooldown；
+     - hardAt: ratio 0.96 → action compact reason hard（即使回本不满足）；
+     - 可注入 rng 与配置覆盖（如 checkpoints 自定义）。
+  验收：pnpm build && pnpm -r test 全绿（现在 153 个测试）。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 0.27
+  maxLatencyMs: 1200000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace
