@@ -3,7 +3,14 @@ import os from "node:os";
 import path from "node:path";
 import { loadYamlFile } from "./config.js";
 import type { ModelAdapter, ModelMessage, ModelResponse, ModelToolCall } from "./model.js";
-import { buildDeterministicReport, fallbackEstimate } from "./report.js";
+import {
+  buildDeterministicReport,
+  DEFAULT_THOROUGH_TRIGGER,
+  evaluateThoroughReview,
+  fallbackEstimate,
+  type ThoroughReviewDecision,
+  type ThoroughTriggerConfig,
+} from "./report.js";
 import {
   type ActualMetrics,
   type DispatchDecision,
@@ -94,6 +101,8 @@ export interface RunTaskOptions {
   reporterMode?: "auto" | "deterministic";
   signal?: AbortSignal;
   date?: string;
+  // Thresholds for the deviation-triggered thorough review (defaults to scoring defaults).
+  thoroughTrigger?: ThoroughTriggerConfig;
 }
 
 export interface ResumeTaskOptions {
@@ -107,6 +116,8 @@ export interface ResumeTaskOptions {
   reporterMode?: "auto" | "deterministic";
   signal?: AbortSignal;
   date?: string;
+  // Thresholds for the deviation-triggered thorough review (defaults to scoring defaults).
+  thoroughTrigger?: ThoroughTriggerConfig;
 }
 
 export interface RunResult {
@@ -193,6 +204,7 @@ interface ExecutionSetup {
   noReport?: boolean;
   reporterMode: "auto" | "deterministic";
   signal?: AbortSignal;
+  thoroughTrigger: ThoroughTriggerConfig;
 }
 
 interface LoopOutcome {
@@ -354,8 +366,20 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
         maxTurns: 0,
         events: trace.events,
       });
+      const review = evaluateThoroughReview({
+        outcome: "human",
+        calibration: report.calibration,
+        actual: report.actual,
+        estimate: report.estimate,
+        trigger: options.thoroughTrigger ?? DEFAULT_THOROUGH_TRIGGER,
+      });
+      report = {
+        ...report,
+        needsThoroughReview: review.needsThoroughReview,
+        thoroughReasons: review.reasons,
+      };
       trace.emit({ type: "report.produced", report });
-      appendReportArtifacts(rootDir, task, report);
+      appendReportArtifacts(rootDir, task, report, review);
     }
     return finish("human", estimate, { report, turns: 0 });
   }
@@ -429,6 +453,7 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
     noReport: options.noReport,
     reporterMode: options.reporterMode ?? "auto",
     signal: options.signal,
+    thoroughTrigger: options.thoroughTrigger ?? DEFAULT_THOROUGH_TRIGGER,
   };
   const loop = await executeLoop(setup, deps);
   return finalizeRun(setup, loop, deps, finish);
@@ -568,6 +593,7 @@ export async function resumeTask(
     noReport: options.noReport,
     reporterMode: options.reporterMode ?? "auto",
     signal: options.signal,
+    thoroughTrigger: options.thoroughTrigger ?? DEFAULT_THOROUGH_TRIGGER,
   };
   const loop = await executeLoop(setup, deps);
   return finalizeRun(setup, loop, deps, finish);
@@ -955,8 +981,20 @@ async function finalizeRun(
       actual,
       taskClass: task.kind,
     });
+    const review = evaluateThoroughReview({
+      outcome: report.outcome,
+      calibration: report.calibration,
+      actual: report.actual,
+      estimate: report.estimate,
+      trigger: setup.thoroughTrigger,
+    });
+    report = ExecutionReportSchema.parse({
+      ...report,
+      needsThoroughReview: review.needsThoroughReview,
+      thoroughReasons: review.reasons,
+    });
     trace.emit({ type: "report.produced", report });
-    appendReportArtifacts(rootDir, task, report);
+    appendReportArtifacts(rootDir, task, report, review);
   }
 
   return finish(
@@ -967,13 +1005,34 @@ async function finalizeRun(
   );
 }
 
-function appendReportArtifacts(rootDir: string, task: TaskSpec, report: ExecutionReport): void {
+function appendReportArtifacts(
+  rootDir: string,
+  task: TaskSpec,
+  report: ExecutionReport,
+  review: ThoroughReviewDecision,
+): void {
   const dataDir = path.join(rootDir, "data");
   appendJsonl(path.join(dataDir, "reports.jsonl"), report);
   appendJsonl(path.join(dataDir, "estimates.jsonl"), {
     traceId: report.traceId,
     taskId: task.id,
     taskClass: task.kind,
+    kind: task.kind,
+    difficulty: report.estimate.difficulty,
+    expectedTurns: report.estimate.expectedTurns,
+    expectedCostUsd: report.estimate.expectedCostUsd,
+    expectedLatencyMs: report.estimate.expectedLatencyMs,
+    actualDifficulty: report.observedDifficulty,
+    actualTurns: report.actual.turns,
+    actualCostUsd: report.actual.costUsd,
+    actualLatencyMs: report.actual.latencyMs,
+    difficultyError: report.calibration.difficultyError,
+    costRatio: review.costRatio,
+    latencyRatio: review.latencyRatio,
+    outcome: report.outcome,
+    needsThoroughReview: review.needsThoroughReview,
+    reasons: review.reasons,
+    // Legacy/extra fields kept for existing readers and reporting.
     estimate: report.estimate,
     actual: report.actual,
     observedDifficulty: report.observedDifficulty,

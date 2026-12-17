@@ -194,6 +194,9 @@ export const ExecutionReportSchema = z.object({
   recommendations: z.array(z.string()),
   taskClass: z.string().optional(),
   reporter: z.enum(["model", "deterministic"]).optional(),
+  // Optional: true when estimate-vs-actual deviation should trigger a thorough review.
+  needsThoroughReview: z.boolean().optional(),
+  thoroughReasons: z.array(z.string()).optional(),
 });
 export type ExecutionReport = z.infer<typeof ExecutionReportSchema>;
 

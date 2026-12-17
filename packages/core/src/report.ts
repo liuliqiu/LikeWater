@@ -35,6 +35,66 @@ export function fallbackEstimate(
   };
 }
 
+export interface ThoroughTriggerConfig {
+  difficultyErrorAbs: number;
+  costRatio: number;
+  latencyRatio: number;
+}
+
+export const DEFAULT_THOROUGH_TRIGGER: ThoroughTriggerConfig = {
+  difficultyErrorAbs: 2,
+  costRatio: 5,
+  latencyRatio: 5,
+};
+
+export interface ThoroughReviewDecision {
+  needsThoroughReview: boolean;
+  reasons: string[];
+  difficultyError: number;
+  costRatio: number;
+  latencyRatio: number;
+}
+
+function ratioOrSentinel(actual: number, expected: number): number {
+  return expected > 0 ? actual / expected : 999;
+}
+
+/**
+ * Decide whether estimate-vs-actual deviation requires a thorough review.
+ * Ratios use a 999 sentinel when the expected denominator is <= 0.
+ */
+export function evaluateThoroughReview(input: {
+  outcome: Outcome;
+  calibration: { difficultyError: number };
+  actual: ActualMetrics;
+  estimate: TaskEstimate;
+  trigger?: ThoroughTriggerConfig;
+}): ThoroughReviewDecision {
+  const trigger = input.trigger ?? DEFAULT_THOROUGH_TRIGGER;
+  const difficultyError = input.calibration.difficultyError;
+  const costRatio = ratioOrSentinel(input.actual.costUsd, input.estimate.expectedCostUsd);
+  const latencyRatio = ratioOrSentinel(input.actual.latencyMs, input.estimate.expectedLatencyMs);
+  const reasons: string[] = [];
+  if (input.outcome !== "success") reasons.push(`outcome:${input.outcome}`);
+  const absDifficultyError = Math.abs(difficultyError);
+  if (absDifficultyError >= trigger.difficultyErrorAbs) {
+    reasons.push(`difficultyError:${round(absDifficultyError, 4)}>=${trigger.difficultyErrorAbs}`);
+  }
+  if (costRatio >= trigger.costRatio) {
+    reasons.push(`costRatio:${round(costRatio, 4)}>=${trigger.costRatio}`);
+  }
+  if (latencyRatio >= trigger.latencyRatio) {
+    reasons.push(`latencyRatio:${round(latencyRatio, 4)}>=${trigger.latencyRatio}`);
+  }
+  return {
+    needsThoroughReview: reasons.length > 0,
+    reasons,
+    difficultyError,
+    costRatio,
+    latencyRatio,
+  };
+}
+
 export interface DeterministicReportInput {
   traceId: string;
   task: TaskSpec;
