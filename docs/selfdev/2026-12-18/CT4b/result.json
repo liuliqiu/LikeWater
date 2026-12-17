@@ -21,6 +21,6 @@
     "packages/core/src/context/index.ts",
     "packages/core/test/context-manager.test.ts"
   ],
-  "verification": "pnpm build && pnpm -r test (173 passed)",
+  "verification": "pnpm build && pnpm -r test (180 passed); biome check clean",
   "accepted": true
 }
