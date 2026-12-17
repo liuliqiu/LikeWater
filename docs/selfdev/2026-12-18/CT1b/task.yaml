@@ -1,0 +1,44 @@
+id: selfdev-ct1b-context-turn-chunker
+kind: feature
+difficulty: 3
+input: |
+  在 LikeWater 仓库实现 context_tool 的「TurnGroup 分组」与「语义分块」（最多 50 轮；读必要文件后尽快动手）。
+
+  已有：packages/core/src/context/types.ts（zod schema: TurnGroupSchema/ChunkSchema 等）与 store.ts；core 的 ModelMessage 类型见 packages/core/src/model.ts（role 有 user/assistant/tool/developer 等，content 为字符串）。
+  新增：
+  1. packages/core/src/context/turn.ts：
+     - `export function buildTurnGroups(messages: ModelMessage[]): TurnGroup[]`
+       - 遇到 role === "user" 的消息 → 开一个新 TurnGroup；其余角色（assistant/tool/developer 等）归入当前组；developer 注入归属它前面的 user turn。
+       - 首个 user 之前的消息归入一个前置组（若无 user 则整段作为单组）。
+       - turnGroupId: "tg-1","tg-2"...；userMessageId: 该 user 消息的 id 或 "msg-<index>"；userText: user 消息文本；startSeq/endSeq: 该组首尾消息在数组里的下标（含）；turnCount: 组内 assistant 消息数；tokenCount: 组内所有消息文本长度之和 / 4 取整（至少 1）；archived: false。
+       - 支持 content 为非字符串（数组内容）时做 JSON.stringify 兜底估算。
+  2. packages/core/src/context/chunker.ts：
+     - `export function chunkTurnGroup(group: TurnGroup, messages: ModelMessage[]): Chunk[]`
+       - 只对 startSeq..endSeq 的消息按消息边界切块（一条消息一个块，或当单条很长时按段落切）；
+       - **代码围栏（``` 开头到 ``` 结束）绝不能被切断**：含代码块的消息如果超长，只能把围栏整体放在某一块里（可把代码块单独成块，或整条消息一块），不能出现半截代码块；
+       - 每个 Chunk：chunkId "chk-<12位 base36>"（唯一、可用随机或计数+counter），seq 递增整数（从 0 或由调用方给的起始 seq 起——函数签名可加可选 startSeq），turnGroupId=group.turnGroupId，text，tokens=max(1,round(len/4))，createdAt=ISO string，turnRange {from: 消息下标, to: 消息下标}，summary=该块前 80 字，clusterId=null，entities=从文本中用正则提取（如 /[A-Za-z_][A-Za-z0-9_]{2,}/g 与文件名 /[\w.]+\.(?:ts|js|yaml|json)/g 去重前 20 个），source:"conversation"。
+  3. packages/core/src/context/index.ts 导出 turn/chunker 的新函数；packages/core/src/index.ts 已导出 context（如已存在则不改）。
+  4. 测试 packages/core/test/context-turn-chunker.test.ts：
+     - 4 条 user 消息交替 assistant → 4 个 TurnGroup；developer 消息归入前一组；若前面没有 user 的 assistant 消息归入前置组；turnCount/tokenCount 合理；archived=false。
+     - 一条消息含完整代码围栏（```js ... ```）且很长 → 切出的所有块里，该围栏的起止行必须完整出现在同一个块（断言：没有任何块只含 ``` 的一半或围栏内部分代码而缺另一半）。
+     - 普通多消息组 → 块数=消息数、seq 递增、chunkId 唯一、turnRange 正确。
+  验收：pnpm build && pnpm -r test 全绿（现在 137 个测试）。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 0.35
+  maxLatencyMs: 1200000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

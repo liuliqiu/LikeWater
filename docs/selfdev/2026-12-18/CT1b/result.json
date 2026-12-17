@@ -1,0 +1,28 @@
+{
+  "task": "CT1b context turn grouping + chunker",
+  "traceId": "run-20261217162211-0891bf",
+  "outcome": "success",
+  "turns": 19,
+  "tokens": {
+    "input": 261857,
+    "output": 14187
+  },
+  "costUsd": 0.090151,
+  "latencyMs": 301280,
+  "preEstimate": {
+    "source": "rules",
+    "difficulty": 3,
+    "expectedTurns": 6,
+    "expectedCostUsd": 0.00294,
+    "expectedLatencyMs": 36000
+  },
+  "changedFiles": [
+    "packages/core/src/context/turn.ts",
+    "packages/core/src/context/chunker.ts",
+    "packages/core/src/context/index.ts",
+    "packages/core/src/context/store.ts",
+    "packages/core/test/context-turn-chunker.test.ts"
+  ],
+  "verification": "pnpm build && pnpm -r test (144 passed)",
+  "accepted": true
+}
