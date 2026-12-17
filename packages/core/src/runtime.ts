@@ -2,6 +2,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { loadYamlFile } from "./config.js";
+import {
+  CONTEXT_QUERY_TOOL_NAME,
+  ContextManager,
+  contextQueryToolDefinition,
+} from "./context/index.js";
 import type { ModelAdapter, ModelMessage, ModelResponse, ModelToolCall } from "./model.js";
 import {
   buildDeterministicReport,
@@ -103,6 +108,8 @@ export interface RunTaskOptions {
   date?: string;
   // Thresholds for the deviation-triggered thorough review (defaults to scoring defaults).
   thoroughTrigger?: ThoroughTriggerConfig;
+  /** Optional context_tool integration (default "off" preserves legacy behavior). */
+  contextMode?: "off" | "on";
 }
 
 export interface ResumeTaskOptions {
@@ -205,6 +212,8 @@ interface ExecutionSetup {
   reporterMode: "auto" | "deterministic";
   signal?: AbortSignal;
   thoroughTrigger: ThoroughTriggerConfig;
+  contextManager?: ContextManager;
+  contextWindow: number;
 }
 
 interface LoopOutcome {
@@ -434,6 +443,11 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
   }
 
   sessionState.messages = [{ role: "user", content: task.input }];
+  const executeAdapter = deps.getAdapter(decision.modelId);
+  const contextWindow =
+    executeAdapter.capabilities.contextWindow > 0
+      ? executeAdapter.capabilities.contextWindow
+      : 200_000;
   const setup: ExecutionSetup = {
     rootDir,
     task,
@@ -454,6 +468,8 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
     reporterMode: options.reporterMode ?? "auto",
     signal: options.signal,
     thoroughTrigger: options.thoroughTrigger ?? DEFAULT_THOROUGH_TRIGGER,
+    contextManager: options.contextMode === "on" ? new ContextManager({ runDir }) : undefined,
+    contextWindow,
   };
   const loop = await executeLoop(setup, deps);
   return finalizeRun(setup, loop, deps, finish);
@@ -594,6 +610,7 @@ export async function resumeTask(
     reporterMode: options.reporterMode ?? "auto",
     signal: options.signal,
     thoroughTrigger: options.thoroughTrigger ?? DEFAULT_THOROUGH_TRIGGER,
+    contextWindow: 200_000,
   };
   const loop = await executeLoop(setup, deps);
   return finalizeRun(setup, loop, deps, finish);
@@ -626,17 +643,80 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
   const taskVerifiersDir = path.join(setup.taskDir, "verifiers");
 
   const registry = new ToolRegistry();
+  const contextManager = setup.contextManager;
   const taskTools = task.tools && task.tools.length > 0 ? task.tools : [...ALL_TOOL_NAMES];
-  const allowedTools = harness.spec.tools.allow.filter((tool) => taskTools.includes(tool));
-  const toolDefs = registry.getDefinitions(allowedTools);
-  const systemPrompt = harness.render({
+  const baseAllowedTools = harness.spec.tools.allow.filter((tool) => taskTools.includes(tool));
+  const allowedTools = contextManager
+    ? [...baseAllowedTools, CONTEXT_QUERY_TOOL_NAME]
+    : baseAllowedTools;
+  const toolDefs = [
+    ...registry.getDefinitions(baseAllowedTools),
+    ...(contextManager ? [contextQueryToolDefinition] : []),
+  ];
+  let systemPrompt = harness.render({
     input: task.input,
     tools: toolDefs.map((d) => `- ${d.name}: ${d.description}`).join("\n"),
     workspace: workspaceDir,
     acceptance: describeVerifiers(task),
   });
+  if (contextManager) {
+    systemPrompt += "\n若存在 Archived 蓝图且需要细节，调用 context_query。";
+  }
 
-  const messages: ModelMessage[] = sessionState.messages;
+  const emitContextEvents = (
+    events: import("./context/index.js").ContextManagerEvents,
+    turn: number,
+  ): void => {
+    if (events.context_checked) {
+      const checked = events.context_checked;
+      trace.emit({
+        type: "context.checked",
+        threshold: checked.threshold ?? 0,
+        ratio: checked.ratio,
+        remainingTurns: Math.max(0, harness.spec.maxTurns - turn),
+        probability: checked.probability,
+        groupCompressible: checked.groupCompressible,
+        rolled: checked.rolled,
+        paybackOk: checked.paybackOk,
+      });
+    }
+    if (events.context_compacted) {
+      const compacted = events.context_compacted;
+      const reason =
+        compacted.reason === "forced" || compacted.reason === "hard" ? compacted.reason : "prob";
+      trace.emit({
+        type: "context.compacted",
+        groups:
+          compacted.groupIds ?? Array.from({ length: compacted.groups }, (_, i) => `g-${i + 1}`),
+        chunks: compacted.chunks,
+        contextTokens: compacted.contextTokens,
+        blueprintTokens: compacted.blueprintTokens,
+        ratio: compacted.ratio,
+        reason,
+      });
+    }
+    if (events.context_injected) {
+      const injected = events.context_injected;
+      trace.emit({
+        type: "context.injected",
+        anchor: injected.anchor,
+        kind: injected.kind,
+        tokens: injected.tokens,
+        chunkIds: injected.chunkIds ?? [],
+      });
+    }
+    if (events.context_evicted) {
+      for (const anchor of events.context_evicted.anchors) {
+        trace.emit({
+          type: "context.evicted",
+          anchor,
+          reason: events.context_evicted.reason,
+        });
+      }
+    }
+  };
+
+  let messages: ModelMessage[] = sessionState.messages;
   const segmentBudget = setup.turnLimit - startTurns;
   let maxTurns = setup.turnLimit;
   let currentModelId = decision.modelId;
@@ -658,6 +738,7 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
   sessionState.turns = turns;
 
   const persistTurn = (): void => {
+    sessionState.messages = messages;
     sessionState.turns = turns;
     sessionState.maxTurns = maxTurns;
     sessionState.modelId = currentModelId;
@@ -750,6 +831,25 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
     turns += 1;
     trace.emit({ type: "turn.started", turn: turns, modelId: currentModelId });
 
+    if (contextManager) {
+      const estInputTokens = Math.ceil(
+        messages.reduce((sum, m) => sum + (m.content?.length ?? 0), 0) / 4,
+      );
+      const compactResult = await contextManager.compactIfNeeded({
+        messages,
+        turn: turns,
+        estInputTokens,
+        contextWindow: setup.contextWindow,
+        expectedTurns: harness.spec.maxTurns,
+        u: 0.5,
+      });
+      if (compactResult.action === "compact") {
+        messages = compactResult.messages;
+        sessionState.messages = messages;
+      }
+      emitContextEvents(compactResult.events, turns);
+    }
+
     const request = {
       system: systemPrompt,
       messages: messages.map((m) => ({ ...m })),
@@ -809,6 +909,55 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
       });
       for (const call of response.toolCalls) {
         const argsSummary = summarizeArgs(call.arguments);
+        if (contextManager && call.name === CONTEXT_QUERY_TOOL_NAME) {
+          const rawArgs =
+            typeof call.arguments === "string"
+              ? (() => {
+                  try {
+                    return JSON.parse(call.arguments) as Record<string, unknown>;
+                  } catch {
+                    return {};
+                  }
+                })()
+              : typeof call.arguments === "object" && call.arguments !== null
+                ? (call.arguments as Record<string, unknown>)
+                : {};
+          const question = String(rawArgs.question ?? "");
+          const rawBudget = rawArgs.budget;
+          const budget =
+            typeof rawBudget === "number" && Number.isFinite(rawBudget) ? rawBudget : 1500;
+          const queryStarted = Date.now();
+          const queryResult = await contextManager.queryForTool({ question, budget });
+          const parsedQuery = JSON.parse(queryResult.resultJson) as {
+            results: Array<{ source: { chunkId: string }; score: number }>;
+            truncated: boolean;
+          };
+          const latencyMs = Date.now() - queryStarted;
+          toolCalls += 1;
+          trace.emit({
+            type: "context.queried",
+            question,
+            budget,
+            hits: parsedQuery.results.length,
+            scores: parsedQuery.results.map((r) => r.score),
+            truncated: parsedQuery.truncated,
+            latencyMs,
+          });
+          trace.emit({
+            type: "context.injected",
+            anchor: queryResult.anchor,
+            kind: "query",
+            tokens: Math.max(1, Math.ceil(queryResult.resultJson.length / 4)),
+            chunkIds: parsedQuery.results.map((r) => r.source.chunkId),
+          });
+          messages.push({
+            role: "tool",
+            toolCallId: call.id,
+            name: call.name,
+            content: `${queryResult.anchor}\n${queryResult.resultJson}`,
+          });
+          continue;
+        }
         try {
           const result = await registry.execute(call.name, call.arguments, {
             workspaceDir,

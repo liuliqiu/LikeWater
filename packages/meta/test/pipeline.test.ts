@@ -296,6 +296,42 @@ describe("FakeModel pipeline integration", () => {
     expect(allowed.outcome).toBe("success");
   });
 
+  it("contextMode on: model can call context_query and trace records context.* events", async () => {
+    const factory: AdapterFactory = (modelId, { stage, task, taskDir }) => {
+      if (stage === "estimate") {
+        return new FakeAdapter({
+          id: modelId,
+          script: [{ object: ruleEstimate(task) }, { object: ruleEstimate(task) }],
+        });
+      }
+      if (stage === "execute") {
+        return new FakeAdapter({
+          id: modelId,
+          script: [
+            { toolCalls: [{ name: "context_query", arguments: { question: "test" } }] },
+            ...fakeExecutionScript(taskDir),
+          ],
+        });
+      }
+      return new FakeAdapter({ id: modelId, script: [] });
+    };
+    const pipeline = new Pipeline({
+      rootDir: root,
+      fake: true,
+      adapterFactory: factory,
+      rng: () => 1,
+    });
+    const on = await pipeline.run({ taskPath: TASK_PATH(), contextMode: "on" });
+    expect(on.outcome).toBe("success");
+    expect(on.events.some((e) => e.type === "context.queried")).toBe(true);
+    expect(on.events.some((e) => e.type === "context.checked")).toBe(true);
+    expect(on.events.some((e) => e.type === "context.injected")).toBe(true);
+
+    const off = await pipeline.run({ taskPath: TASK_PATH(), contextMode: "off" });
+    expect(off.outcome).toBe("success");
+    expect(off.events.some((e) => e.type.startsWith("context."))).toBe(false);
+  });
+
   it("estimator failure falls back to a default estimate and the run still completes", async () => {
     setMetaMode(root, "thorough");
     const factory: AdapterFactory = (modelId, { stage, taskDir }) => {

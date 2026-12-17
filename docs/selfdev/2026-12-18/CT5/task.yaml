@@ -1,0 +1,45 @@
+id: selfdev-ct5-context-runtime
+kind: feature
+difficulty: 4
+input: |
+  在 LikeWater 仓库把 context_tool 集成进 Runtime（最小改动；最多 50 轮；读必要文件后尽快动手）。
+
+  已有：packages/core/src/context/ 下 ContextManager（injectBlueprint/evictExpired/compactIfNeeded/queryForTool/canInjectChunk/noteInjectedChunkIds 等）、contextQueryToolDefinition / CONTEXT_QUERY_TOOL_NAME、ContextScheduler；runtime：packages/core/src/runtime.ts（runTask / resumeTask）；CLI：packages/cli/src/index.ts；pipeline：packages/meta/src/pipeline.ts。
+
+  要求：
+  1. packages/core/src/schema.ts：TraceEventSchema 增加 5 个事件成员（类型名与字段按此）：
+     - context.checked: { threshold: number; ratio: number; remainingTurns: number; probability: number; groupCompressible: number; rolled: boolean; paybackOk: boolean }
+     - context.compacted: { groups: string[]; chunks: number; contextTokens: number; blueprintTokens: number; ratio: number; reason: "prob"|"forced"|"hard" }
+     - context.queried: { question: string; budget: number; hits: number; scores: number[]; truncated: boolean; latencyMs: number }
+     - context.injected: { anchor: string; kind: "blueprint"|"query"; tokens: number; chunkIds: string[] }
+     - context.evicted: { anchor: string; reason: "ttl"|"pressure" }
+     并加入 TraceEventType 列表（如存在）及 summarizeTrace 的 switch（若 switch 必须穷举）。
+  2. packages/core/src/runtime.ts：RunTaskOptions 增加可选 `contextMode?: "off" | "on"`（默认 "off"，保证现有行为/测试不变）。
+     - contextMode === "on" 时：构造 ContextManager({ runDir })。systemPrompt 末尾追加一句："若存在 Archived 蓝图且需要细节，调用 context_query。"
+     - 让模型可使用 context_query 工具：把 contextQueryToolDefinition 加进 toolDefs（并在 allowedTools 里允许它）；在工具调用分发处（registry.execute 之前）拦截 name === "context_query" 的调用：调用 manager.queryForTool({question, budget})，把返回的 resultJson 作为工具结果；emit context.queried 与 context.injected（{anchor, kind:"query", tokens, chunkIds}）；注意 ToolRegistry.execute 对未知工具名会报错，所以拦截必须在它之前。
+     - 每轮开始（调用模型前）：先估算 estInputTokens（messages content 总字符/4），调 manager.compactIfNeeded({ messages, turn, estInputTokens, contextWindow, expectedTurns: harness.spec.maxTurns, u: 0.5 })；返回 action compact 时用返回的 messages 继续（用于后续请求与追加），并按返回 events 部分 emit context.compacted / context.injected / context.checked / context.evicted（checked 无论 action 都要能记录最好；实现返回 fields 自行映射到 schema 字段）。contextWindow 取当前模型 ModelConfig 的 contextWindow（runtime 里若拿不到就用 200000 兜底也可）。
+     - 注意 messages 是 runtime 循环里的本地数组，压缩/注入后要让它持续生效（包括 session 写入）。
+  3. packages/cli/src/index.ts + packages/meta/src/pipeline.ts：新增 CLI 参数 `--context-mode on|off`（默认 off），透传到 pipeline.run options → runTask options（PipelineRunOptions 继承 RunTaskOptions 时自动带上）。不要破坏现有 CLI 行为。
+  4. 测试：
+     - 现有 180 个测试全绿（contextMode 默认 off 不应改变任何旧行为）；
+     - 新增 FakeModel e2e（packages/meta/test/ 或 cli test）：contextMode: "on" 下跑一个 core-v0 小任务（如 cf-sum-range）：FakeModel 脚本第一轮发一个 context_query 工具调用（question "test"），之后按 fakeExecutionScript 完成 → outcome success；trace 中有 context.queried 事件；且 contextMode off 时没有 context.* 事件。
+  5. pnpm build && pnpm -r test 全绿 + biome check 干净。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 2.0
+  maxLatencyMs: 1800000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

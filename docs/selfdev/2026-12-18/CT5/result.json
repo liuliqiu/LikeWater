@@ -1,0 +1,31 @@
+{
+  "task": "CT5 context runtime integration + trace events + --context-mode",
+  "traceId": "run-20261217224614-8a3130",
+  "outcome": "success",
+  "turns": 28,
+  "tokens": {
+    "input": 1628176,
+    "output": 17367
+  },
+  "costUsd": 0.480416,
+  "latencyMs": 471315,
+  "preEstimate": {
+    "source": "rules",
+    "difficulty": 3,
+    "expectedTurns": 6,
+    "expectedCostUsd": 0.00294,
+    "expectedLatencyMs": 36000
+  },
+  "changedFiles": [
+    "packages/core/src/schema.ts",
+    "packages/core/src/runtime.ts",
+    "packages/core/src/trace.ts",
+    "packages/core/src/context/manager.ts",
+    "packages/cli/src/index.ts",
+    "packages/meta/src/pipeline.ts",
+    "packages/core/test/schema.test.ts",
+    "packages/meta/test/pipeline.test.ts"
+  ],
+  "verification": "pnpm build && pnpm -r test (181 passed); biome check clean",
+  "accepted": true
+}

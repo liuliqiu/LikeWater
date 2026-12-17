@@ -120,6 +120,16 @@ export function summarizeTrace(events: TraceEvent[]): string {
           return `${base} ${event.fromModelId}→${event.toModelId}: ${event.reason}`;
         case "budget.exceeded":
           return `${base} ${event.kind} actual=${event.actual} limit=${event.limit}`;
+        case "context.checked":
+          return `${base} ratio=${event.ratio} threshold=${event.threshold} probability=${event.probability} rolled=${event.rolled} paybackOk=${event.paybackOk}`;
+        case "context.compacted":
+          return `${base} groups=${event.groups.join(",")} chunks=${event.chunks} ratio=${event.ratio} reason=${event.reason}`;
+        case "context.queried":
+          return `${base} q="${truncate(event.question, 60)}" budget=${event.budget} hits=${event.hits} latency=${event.latencyMs}ms`;
+        case "context.injected":
+          return `${base} ${event.kind} ${event.anchor} tokens=${event.tokens}`;
+        case "context.evicted":
+          return `${base} ${event.anchor} reason=${event.reason}`;
         case "report.produced":
           return `${base} outcome=${event.report.outcome} observedDifficulty=${event.report.observedDifficulty}`;
         case "run.finished":
