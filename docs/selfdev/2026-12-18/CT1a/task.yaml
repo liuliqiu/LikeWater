@@ -1,0 +1,45 @@
+id: selfdev-ct1a-context-types-store
+kind: feature
+difficulty: 3
+input: |
+  在 LikeWater 仓库新增 context_tool 的「类型 + 落盘」两个模块（最多 50 轮；读必要文件后尽快动手）。
+
+  目录：packages/core/src/context/（新建），并在 packages/core/src/index.ts 导出它们（export * from "./context/index.js" 之类，按现有导出风格）。
+  文件：
+  1. packages/core/src/context/types.ts —— 用 zod 定义以下 schema 并导出对应 TS 类型（照抄结构即可）：
+  ```ts
+  TurnGroupSchema = z.object({ turnGroupId: z.string(), userMessageId: z.string(), userText: z.string(), startSeq: z.number().int(), endSeq: z.number().int(), tokenCount: z.number().int(), turnCount: z.number().int(), archived: z.boolean() })
+  ChunkSchema = z.object({ chunkId: z.string(), seq: z.number().int().nonnegative(), turnGroupId: z.string().nullable(), text: z.string(), tokens: z.number().int().positive(), createdAt: z.string(), turnRange: z.object({ from: z.number().int(), to: z.number().int() }), summary: z.string(), clusterId: z.string().nullable(), entities: z.array(z.string()).default([]), source: z.enum(["conversation","query-result","manual"]) })
+  BlueprintSchema = z.object({ text: z.string(), tokens: z.number().int().nonnegative(), compressionRatio: z.number().positive(), totalContextTokens: z.number().int().nonnegative(), range: z.object({ fromSeq: z.number(), toSeq: z.number() }), groups: z.array(z.object({ turnGroupId: z.string(), label: z.string(), turnCount: z.number().int(), tokenCount: z.number().int() })), topics: z.array(z.object({ label: z.string(), tokenCount: z.number(), hot: z.number() })), hint: z.string() })
+  SaveResultSchema = z.object({ blueprint: BlueprintSchema, savedChunkIds: z.array(z.string()), usedTurnGroups: z.array(z.string()), contextTokens: z.number(), deduped: z.number().default(0) })
+  QueryResultSchema = z.object({ results: z.array(z.object({ text: z.string(), tokens: z.number(), source: z.object({ chunkId: z.string(), turnGroupId: z.string().nullable(), turnRange: z.object({ from: z.number(), to: z.number() }) }), score: z.number(), isExcerpt: z.boolean() })), truncated: z.boolean(), hint: z.string() })
+  ContextMapSchema = z.object({ clusters: z.array(z.object({ id: z.string(), label: z.string(), chunkIds: z.array(z.string()), updatedAt: z.string(), heat: z.number().nonnegative() })), neighbors: z.record(z.string(), z.array(z.object({ chunkId: z.string(), sim: z.number() }))), updatedAt: z.string() })
+  ```
+  2. packages/core/src/context/store.ts —— ContextStore 类：构造参数 { runDir: string }，落盘到 `<runDir>/context/`：
+     - chunks.jsonl（append/read 全部 Chunk，每行一个）
+     - blueprints.jsonl（append Blueprint）
+     - turn-groups.json（TurnGroup[] 整体读写）
+     - context-map.json（ContextMap 整体读写，默认 {clusters:[],neighbors:{},updatedAt:...}）
+     方法至少：readTurnGroups()/writeTurnGroups(groups)、appendChunks(chunks)/readChunks()、appendBlueprint(bp)/readBlueprints()、readContextMap()/writeContextMap(map)；目录/文件不存在时按空初始化；用 fs 同步 API 即可，原子写可选。
+  3. 测试 packages/core/test/context-store.test.ts：store 往返（chunk append + 读回、turn groups 读写、blueprint append、context map 默认值与读写）；types schema parse 一个样例。
+  不要改 runtime、不要写其他模块（turn.ts/chunker.ts/index.ts 的索引只需导出 types/store）。
+  pnpm build && pnpm -r test 全绿。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 0.35
+  maxLatencyMs: 1200000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

@@ -1,0 +1,289 @@
+{
+  "version": 1,
+  "traceId": "run-20261217161813-bc6954",
+  "taskId": "selfdev-ct1a-context-types-store",
+  "taskDir": "/tmp/opencode/night/CT1a",
+  "workspaceDir": "/home/omar/code/LikeWater/runs/run-20261217161813-bc6954/workspace",
+  "modelId": "strong-a",
+  "harnessId": "execute-opencode@1",
+  "turns": 6,
+  "maxTurns": 50,
+  "messages": [
+    {
+      "role": "user",
+      "content": "在 LikeWater 仓库新增 context_tool 的「类型 + 落盘」两个模块（最多 50 轮；读必要文件后尽快动手）。\n\n目录：packages/core/src/context/（新建），并在 packages/core/src/index.ts 导出它们（export * from \"./context/index.js\" 之类，按现有导出风格）。\n文件：\n1. packages/core/src/context/types.ts —— 用 zod 定义以下 schema 并导出对应 TS 类型（照抄结构即可）：\n```ts\nTurnGroupSchema = z.object({ turnGroupId: z.string(), userMessageId: z.string(), userText: z.string(), startSeq: z.number().int(), endSeq: z.number().int(), tokenCount: z.number().int(), turnCount: z.number().int(), archived: z.boolean() })\nChunkSchema = z.object({ chunkId: z.string(), seq: z.number().int().nonnegative(), turnGroupId: z.string().nullable(), text: z.string(), tokens: z.number().int().positive(), createdAt: z.string(), turnRange: z.object({ from: z.number().int(), to: z.number().int() }), summary: z.string(), clusterId: z.string().nullable(), entities: z.array(z.string()).default([]), source: z.enum([\"conversation\",\"query-result\",\"manual\"]) })\nBlueprintSchema = z.object({ text: z.string(), tokens: z.number().int().nonnegative(), compressionRatio: z.number().positive(), totalContextTokens: z.number().int().nonnegative(), range: z.object({ fromSeq: z.number(), toSeq: z.number() }), groups: z.array(z.object({ turnGroupId: z.string(), label: z.string(), turnCount: z.number().int(), tokenCount: z.number().int() })), topics: z.array(z.object({ label: z.string(), tokenCount: z.number(), hot: z.number() })), hint: z.string() })\nSaveResultSchema = z.object({ blueprint: BlueprintSchema, savedChunkIds: z.array(z.string()), usedTurnGroups: z.array(z.string()), contextTokens: z.number(), deduped: z.number().default(0) })\nQueryResultSchema = z.object({ results: z.array(z.object({ text: z.string(), tokens: z.number(), source: z.object({ chunkId: z.string(), turnGroupId: z.string().nullable(), turnRange: z.object({ from: z.number(), to: z.number() }) }), score: z.number(), isExcerpt: z.boolean() })), truncated: z.boolean(), hint: z.string() })\nContextMapSchema = z.object({ clusters: z.array(z.object({ id: z.string(), label: z.string(), chunkIds: z.array(z.string()), updatedAt: z.string(), heat: z.number().nonnegative() })), neighbors: z.record(z.string(), z.array(z.object({ chunkId: z.string(), sim: z.number() }))), updatedAt: z.string() })\n```\n2. packages/core/src/context/store.ts —— ContextStore 类：构造参数 { runDir: string }，落盘到 `<runDir>/context/`：\n   - chunks.jsonl（append/read 全部 Chunk，每行一个）\n   - blueprints.jsonl（append Blueprint）\n   - turn-groups.json（TurnGroup[] 整体读写）\n   - context-map.json（ContextMap 整体读写，默认 {clusters:[],neighbors:{},updatedAt:...}）\n   方法至少：readTurnGroups()/writeTurnGroups(groups)、appendChunks(chunks)/readChunks()、appendBlueprint(bp)/readBlueprints()、readContextMap()/writeContextMap(map)；目录/文件不存在时按空初始化；用 fs 同步 API 即可，原子写可选。\n3. 测试 packages/core/test/context-store.test.ts：store 往返（chunk append + 读回、turn groups 读写、blueprint append、context map 默认值与读写）；types schema parse 一个样例。\n不要改 runtime、不要写其他模块（turn.ts/chunker.ts/index.ts 的索引只需导出 types/store）。\npnpm build && pnpm -r test 全绿。\n完成后列出改动文件。\n"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_w0s7qRBIgEh8WhReTfe64440",
+          "name": "read_file",
+          "arguments": {
+            "path": "packages/core/src/index.ts"
+          }
+        },
+        {
+          "id": "call_01_NULdUAzq4VFdc7lfJOIt3658",
+          "name": "read_file",
+          "arguments": {
+            "path": "packages/core/package.json"
+          }
+        },
+        {
+          "id": "call_02_EiowQoISE04KXhaSpxym9999",
+          "name": "list_dir",
+          "arguments": {
+            "path": "packages/core/src"
+          }
+        },
+        {
+          "id": "call_03_3m7UK3Y70HgItAJ9tegS3015",
+          "name": "list_dir",
+          "arguments": {
+            "path": "packages/core/test"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_w0s7qRBIgEh8WhReTfe64440",
+      "name": "read_file",
+      "content": "export * from \"./config.js\";\nexport * from \"./model.js\";\nexport * from \"./report.js\";\nexport * from \"./runtime.js\";\nexport * from \"./schema.js\";\nexport * from \"./tools.js\";\nexport * from \"./trace.js\";\nexport * from \"./util.js\";\nexport * from \"./verifier.js\";\n"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_01_NULdUAzq4VFdc7lfJOIt3658",
+      "name": "read_file",
+      "content": "{\n  \"name\": \"@likewater/core\",\n  \"version\": \"0.1.0\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"main\": \"./dist/index.js\",\n  \"types\": \"./dist/index.d.ts\",\n  \"exports\": {\n    \".\": {\n      \"types\": \"./dist/index.d.ts\",\n      \"default\": \"./dist/index.js\"\n    }\n  },\n  \"scripts\": {\n    \"build\": \"tsc -p .\",\n    \"typecheck\": \"tsc -p . --noEmit\",\n    \"test\": \"vitest run --config ../../vitest.config.ts --passWithNoTests\"\n  },\n  \"dependencies\": {\n    \"yaml\": \"^2.9.1\",\n    \"zod\": \"^4.6.7\"\n  }\n}\n"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_02_EiowQoISE04KXhaSpxym9999",
+      "name": "list_dir",
+      "content": "config.ts\nindex.ts\nmodel.ts\nreport.ts\nruntime.ts\nschema.ts\ntools.ts\ntrace.ts\nutil.ts\nverifier.ts"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_03_3m7UK3Y70HgItAJ9tegS3015",
+      "name": "list_dir",
+      "content": "schema.test.ts\ntools.test.ts\nverifier.test.ts"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_RR75RbCMb34k7HRzd5sm0866",
+          "name": "read_file",
+          "arguments": {
+            "path": "packages/core/src/schema.ts"
+          }
+        },
+        {
+          "id": "call_01_7yIBKrhcVhzaG0PcpXZS2964",
+          "name": "read_file",
+          "arguments": {
+            "path": "packages/core/test/schema.test.ts"
+          }
+        },
+        {
+          "id": "call_02_dRCEduhmWQPZuRKLaphN4416",
+          "name": "read_file",
+          "arguments": {
+            "path": "packages/core/tsconfig.json"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_RR75RbCMb34k7HRzd5sm0866",
+      "name": "read_file",
+      "content": "import { z } from \"zod\";\n\n/** A JSON value, used for verifier expected values and tool arguments. */\nexport type JsonValue =\n  string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };\n\nexport const JsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>\n  z.union([\n    z.string(),\n    z.number(),\n    z.boolean(),\n    z.null(),\n    z.array(JsonValueSchema),\n    z.record(z.string(), JsonValueSchema),\n  ]),\n);\n\nexport const SideEffectSchema = z.enum([\"none\", \"reversible\", \"irreversible\"]);\nexport type SideEffect = z.infer<typeof SideEffectSchema>;\n\nexport const BudgetSchema = z.object({\n  maxUsd: z.number().nonnegative().optional(),\n  maxTurns: z.number().int().positive().optional(),\n  maxLatencyMs: z.number().int().positive().optional(),\n});\nexport type Budget = z.infer<typeof BudgetSchema>;\n\nexport const CommandVerifierSchema = z.object({\n  type: z.literal(\"command\"),\n  cmd: z.string().min(1),\n  timeoutMs: z.number().int().positive().optional(),\n});\n\nexport const JsonSchemaVerifierSchema = z.object({\n  type: z.literal(\"json_schema\"),\n  /** Inline JSON Schema object serialized as a string, or a path to a schema file. */\n  schema: z.string().min(1),\n});\n\nexport const EqualsVerifierSchema = z.object({\n  type: z.literal(\"equals\"),\n  /** Dot-separated path into final.json, e.g. \"customer.name\" or \"items.0.id\". */\n  field: z.string().min(1),\n  value: JsonValueSchema,\n});\n\nexport const VerifierSpecSchema = z.discriminatedUnion(\"type\", [\n  CommandVerifierSchema,\n  JsonSchemaVerifierSchema,\n  EqualsVerifierSchema,\n]);\nexport type VerifierSpec = z.infer<typeof VerifierSpecSchema>;\n\nexport const TaskSpecSchema = z.object({\n  id: z.string().min(1),\n  kind: z.string().min(1),\n  input: z.string().min(1),\n  sideEffect: SideEffectSchema,\n  tools: z.array(z.string().min(1)).optional(),\n  budget: BudgetSchema.optional(),\n  /** Workspace fixture path relative to the task directory (default: \"workspace\"). */\n  workspace: z.string().optional(),\n  verifiers: z.array(VerifierSpecSchema).default([]),\n  /** Ground-truth difficulty annotation used by calibration/eval, not shown to the model. */\n  difficulty: z.number().int().min(1).max(5).optional(),\n  /** Optional risk override for the estimator fallback. */\n  risk: z.enum([\"low\", \"medium\", \"high\"]).optional(),\n});\nexport type TaskSpec = z.infer<typeof TaskSpecSchema>;\n\nexport const DifficultySchema = z.union([\n  z.literal(1),\n  z.literal(2),\n  z.literal(3),\n  z.literal(4),\n  z.literal(5),\n]);\n\nexport const RiskSchema = z.enum([\"low\", \"medium\", \"high\"]);\nexport const VerifiabilitySchema = z.enum([\"objective\", \"weak\", \"none\"]);\n\nexport const TaskEstimateSchema = z.object({\n  difficulty: DifficultySchema,\n  risk: RiskSchema,\n  verifiability: VerifiabilitySchema,\n  expectedTurns: z.number().positive(),\n  neededCapabilities: z.array(z.string()),\n  expectedCostUsd: z.number().nonnegative(),\n  expectedLatencyMs: z.number().nonnegative(),\n  confidence: z.number().min(0).max(1),\n  reasons: z.array(z.string()),\n  source: z.enum([\"model\", \"fallback\", \"rules\"]).optional(),\n});\nexport type TaskEstimate = z.infer<typeof TaskEstimateSchema>;\n\nexport const CandidateEvaluationSchema = z.object({\n  modelId: z.string(),\n  harnessId: z.string(),\n  pSuccess: z.number(),\n  costEst: z.number(),\n  latencyEst: z.number(),\n  composite: z.number(),\n  passedQualityGate: z.boolean(),\n  eliminatedReason: z.string().optional(),\n});\nexport type CandidateEvaluation = z.infer<typeof CandidateEvaluationSchema>;\n\nexport const DispatchDecisionSchema = z.object({\n  modelId: z.string(),\n  harnessId: z.string(),\n  delegate: z.literal(false),\n  utility: z.number(),\n  reasons: z.array(z.string()),\n  fallback: z\n    .object({\n      modelId: z.string().optional(),\n      harnessId: z.string().optional(),\n      reason: z.string(),\n    })\n    .optional(),\n  candidates: z.array(CandidateEvaluationSchema).optional(),\n});\nexport type DispatchDecision = z.infer<typeof DispatchDecisionSchema>;\n\nexport const HarnessStepSchema = z.object({\n  id: z.string().min(1),\n  instruction: z.string().min(1),\n  outputSchema: z.string().optional(),\n});\n\nexport const CheckpointSchema = z.object({\n  afterStep: z.string().min(1).optional(),\n  kind: z.enum([\"self-check\", \"run-verifier\"]),\n});\n\nexport const EscalationPolicySchema = z.object({\n  onVerificationFail: z.enum([\"stronger-model\", \"none\"]).optional(),\n});\n\nexport const HarnessSpecSchema = z.object({\n  id: z.string().min(1),\n  version: z.number().int().positive(),\n  level: z.enum([\"loose\", \"medium\", \"tight\"]),\n  target: z\n    .object({\n      models: z.array(z.string()).optional(),\n      taskKinds: z.array(z.string()).optional(),\n    })\n    .optional(),\n  systemTemplate: z.string().min(1),\n  steps: z.array(HarnessStepSchema).optional(),\n  checkpoints: z.array(CheckpointSchema).optional(),\n  tools: z.object({ allow: z.array(z.string()) }),\n  outputSchema: z.string().optional(),\n  maxTurns: z.number().int().positive(),\n  escalationPolicy: EscalationPolicySchema.optional(),\n  createdBy: z.enum([\"hand\", \"generated\"]),\n  notes: z.string().optional(),\n});\nexport type HarnessSpec = z.infer<typeof HarnessSpecSchema>;\n\nexport const OutcomeSchema = z.enum([\"success\", \"failed\", \"escalated-success\", \"human\", \"aborted\"]);\nexport type Outcome = z.infer<typeof OutcomeSchema>;\n\nexport const ActualMetricsSchema = z.object({\n  turns: z.number().int().nonnegative(),\n  toolCalls: z.number().int().nonnegative(),\n  toolFailures: z.number().int().nonnegative(),\n  verificationsPassed: z.number().int().nonnegative(),\n  verificationsFailed: z.number().int().nonnegative(),\n  escalations: z.number().int().nonnegative(),\n  costUsd: z.number().nonnegative(),\n  latencyMs: z.number().nonnegative(),\n});\nexport type ActualMetrics = z.infer<typeof ActualMetricsSchema>;\n\nexport const ReportCalibrationSchema = z.object({\n  difficultyError: z.number(),\n  costRatio: z.number().nonnegative(),\n  latencyRatio: z.number().nonnegative(),\n});\n\nexport const ExecutionReportSchema = z.object({\n  traceId: z.string(),\n  taskId: z.string(),\n  modelId: z.string(),\n  harnessId: z.string(),\n  outcome: OutcomeSchema,\n  estimate: TaskEstimateSchema,\n  actual: ActualMetricsSchema,\n  observedDifficulty: z.number().min(1).max(5),\n  calibration: ReportCalibrationSchema,\n  attribution: z.array(z.string()),\n  recommendations: z.array(z.string()),\n  taskClass: z.string().optional(),\n  reporter: z.enum([\"model\", \"deterministic\"]).optional(),\n  // Optional: true when estimate-vs-actual deviation should trigger a thorough review.\n  needsThoroughReview: z.boolean().optional(),\n  thoroughReasons: z.array(z.string()).optional(),\n});\nexport type ExecutionReport = z.infer<typeof ExecutionReportSchema>;\n\nconst traceBase = {\n  traceId: z.string(),\n  seq: z.number().int().nonnegative(),\n  at: z.string(),\n};\n\nexport const TraceEventSchema = z.discriminatedUnion(\"type\", [\n  z.object({\n    ...traceBase,\n    type: z.literal(\"run.started\"),\n    taskId: z.string(),\n    taskKind: z.string().optional(),\n    sideEffect: SideEffectSchema.optional(),\n    modelOverride: z.string().optional(),\n    harnessOverride: z.string().optional(),\n    /** True when this segment resumes an existing session. */\n    resumed: z.boolean().optional(),\n    /** Turns already consumed before this resumed segment started. */\n    previousTurns: z.number().int().nonnegative().optional(),\n    /** Turn cap for this resumed segment. */\n    maxTurns: z.number().int().positive().optional(),\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"estimate.produced\"),\n    estimate: TaskEstimateSchema,\n    mode: z.enum([\"fast\", \"thorough\"]).optional(),\n    exploration: z.boolean().optional(),\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"dispatch.decided\"),\n    decision: DispatchDecisionSchema,\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"harness.loaded\"),\n    harnessId: z.string(),\n    version: z.number().int(),\n    level: z.enum([\"loose\", \"medium\", \"tight\"]),\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"turn.started\"),\n    turn: z.number().int().positive(),\n    modelId: z.string().optional(),\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"model.called\"),\n    modelId: z.string(),\n    tokens: z.object({\n      input: z.number().nonnegative(),\n      output: z.number().nonnegative(),\n      total: z.number().nonnegative().optional(),\n    }),\n    costUsd: z.number().nonnegative(),\n    latencyMs: z.number().nonnegative(),\n    finishReason: z.string(),\n    stage: z.string().optional(),\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"tool.called\"),\n    name: z.string(),\n    args: z.string(),\n    ok: z.boolean(),\n    latencyMs: z.number().nonnegative(),\n    error: z.string().optional(),\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"tool.rejected\"),\n    name: z.string(),\n    args: z.string().optional(),\n    reason: z.string(),\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"verification.result\"),\n    pass: z.boolean(),\n    checks: z.array(\n      z.object({\n        type: z.string(),\n        pass: z.boolean(),\n        detail: z.string().optional(),\n      }),\n    ),\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"escalated\"),\n    fromModelId: z.string(),\n    toModelId: z.string(),\n    reason: z.string(),\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"budget.exceeded\"),\n    kind: z.enum([\"cost\", \"turns\", \"latency\"]),\n    limit: z.number(),\n    actual: z.number(),\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"report.produced\"),\n    report: ExecutionReportSchema,\n  }),\n  z.object({\n    ...traceBase,\n    type: z.literal(\"run.finished\"),\n    outcome: OutcomeSchema,\n    costUsd: z.number().nonnegative(),\n    latencyMs: z.number().nonnegative(),\n    turns: z.number().int().nonnegative().optional(),\n  }),\n]);\nexport type TraceEvent = z.infer<typeof TraceEventSchema>;\nexport type TraceEventType = TraceEvent[\"type\"];\n\nexport type TraceEventInput = {\n  [K in TraceEventType]: Omit<Extract<TraceEvent, { type: K }>, \"traceId\" | \"seq\" | \"at\">;\n}[TraceEventType];\n\nexport const TRACE_EVENT_TYPES: TraceEventType[] = [\n  \"run.started\",\n  \"estimate.produced\",\n  \"dispatch.decided\",\n  \"harness.loaded\",\n  \"turn.started\",\n  \"model.called\",\n  \"tool.called\",\n  \"tool.rejected\",\n  \"verification.result\",\n  \"escalated\",\n  \"budget.exceeded\",\n  \"report.produced\",\n  \"run.finished\",\n];\n\nexport const SessionToolCallSchema = z.object({\n  id: z.string(),\n  name: z.string(),\n  arguments: z.unknown(),\n});\n\nexport const SessionMessageSchema = z.object({\n  role: z.enum([\"system\", \"user\", \"assistant\", \"tool\"]),\n  content: z.string(),\n  toolCalls: z.array(SessionToolCallSchema).optional(),\n  toolCallId: z.string().optional(),\n  name: z.string().optional(),\n});\nexport type SessionMessage = z.infer<typeof SessionMessageSchema>;\n\nexport const SessionCountersSchema = z.object({\n  toolCalls: z.number().int().nonnegative(),\n  toolFailures: z.number().int().nonnegative(),\n  verificationsPassed: z.number().int().nonnegative(),\n  verificationsFailed: z.number().int().nonnegative(),\n  escalations: z.number().int().nonnegative(),\n});\nexport type SessionCounters = z.infer<typeof SessionCountersSchema>;\n\nexport const SessionStateSchema = z.object({\n  version: z.literal(1),\n  traceId: z.string(),\n  taskId: z.string(),\n  taskDir: z.string(),\n  workspaceDir: z.string(),\n  modelId: z.string(),\n  harnessId: z.string(),\n  turns: z.number().int().nonnegative(),\n  maxTurns: z.number().int().nonnegative(),\n  messages: z.array(SessionMessageSchema),\n  counters: SessionCountersSchema,\n  estimate: TaskEstimateSchema.optional(),\n  decision: DispatchDecisionSchema.optional(),\n  status: z.enum([\"running\", \"finished\"]),\n  outcome: OutcomeSchema.optional(),\n  traceFile: z.string(),\n});\nexport type SessionState = z.infer<typeof SessionStateSchema>;\n\nexport const ModelCapabilitiesSchema = z.object({\n  tools: z.boolean(),\n  structuredOutput: z.boolean(),\n  streaming: z.boolean().optional(),\n  contextWindow: z.number().int().positive(),\n  maxOutputTokens: z.number().int().positive().optional(),\n  modalities: z.array(z.string()).optional(),\n});\n"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_01_7yIBKrhcVhzaG0PcpXZS2964",
+      "name": "read_file",
+      "content": "import fs from \"node:fs\";\nimport os from \"node:os\";\nimport path from \"node:path\";\nimport { describe, expect, it } from \"vitest\";\nimport {\n  buildDeterministicReport,\n  DispatchDecisionSchema,\n  ExecutionReportSchema,\n  fallbackEstimate,\n  generateTraceId,\n  HarnessSpecSchema,\n  readTrace,\n  TaskEstimateSchema,\n  TaskSpecSchema,\n  TRACE_EVENT_TYPES,\n  TraceEventSchema,\n  TraceWriter,\n  VerifierSpecSchema,\n} from \"../src/index.js\";\n\nexport const SAMPLE_TASK = {\n  id: \"t1\",\n  kind: \"code-fix\",\n  input: \"Fix the bug\",\n  sideEffect: \"reversible\" as const,\n  verifiers: [{ type: \"command\" as const, cmd: \"node --test\" }],\n};\n\nexport const SAMPLE_ESTIMATE = {\n  difficulty: 3 as const,\n  risk: \"medium\" as const,\n  verifiability: \"objective\" as const,\n  expectedTurns: 4,\n  neededCapabilities: [\"tools\"],\n  expectedCostUsd: 0.01,\n  expectedLatencyMs: 2000,\n  confidence: 0.5,\n  reasons: [\"test\"],\n};\n\nexport const SAMPLE_REPORT = {\n  traceId: \"tr1\",\n  taskId: \"t1\",\n  modelId: \"m1\",\n  harnessId: \"execute-medium@1\",\n  outcome: \"success\" as const,\n  estimate: SAMPLE_ESTIMATE,\n  actual: {\n    turns: 2,\n    toolCalls: 1,\n    toolFailures: 0,\n    verificationsPassed: 1,\n    verificationsFailed: 0,\n    escalations: 0,\n    costUsd: 0.005,\n    latencyMs: 900,\n  },\n  observedDifficulty: 3,\n  calibration: { difficultyError: 0, costRatio: 0.5, latencyRatio: 0.45 },\n  attribution: [],\n  recommendations: [],\n};\n\ndescribe(\"zod schemas\", () => {\n  it(\"parses a TaskSpec and defaults verifiers\", () => {\n    const parsed = TaskSpecSchema.parse({\n      ...SAMPLE_TASK,\n      verifiers: undefined,\n    });\n    expect(parsed.verifiers).toEqual([]);\n    expect(() => TaskSpecSchema.parse({ ...SAMPLE_TASK, sideEffect: \"dangerous\" })).toThrow();\n  });\n\n  it(\"parses all three verifier kinds\", () => {\n    expect(VerifierSpecSchema.parse({ type: \"command\", cmd: \"true\" }).type).toBe(\"command\");\n    expect(VerifierSpecSchema.parse({ type: \"json_schema\", schema: \"{}\" }).type).toBe(\n      \"json_schema\",\n    );\n    expect(VerifierSpecSchema.parse({ type: \"equals\", field: \"a.b\", value: 3 }).type).toBe(\n      \"equals\",\n    );\n  });\n\n  it(\"validates TaskEstimate difficulty and confidence ranges\", () => {\n    expect(TaskEstimateSchema.parse(SAMPLE_ESTIMATE).difficulty).toBe(3);\n    expect(() => TaskEstimateSchema.parse({ ...SAMPLE_ESTIMATE, difficulty: 6 })).toThrow();\n    expect(() => TaskEstimateSchema.parse({ ...SAMPLE_ESTIMATE, confidence: 1.5 })).toThrow();\n  });\n\n  it(\"parses DispatchDecision and HarnessSpec\", () => {\n    const decision = DispatchDecisionSchema.parse({\n      modelId: \"strong-a\",\n      harnessId: \"execute-medium@1\",\n      delegate: false,\n      utility: 0.1,\n      reasons: [\"ok\"],\n    });\n    expect(decision.delegate).toBe(false);\n    const harness = HarnessSpecSchema.parse({\n      id: \"h\",\n      version: 1,\n      level: \"medium\",\n      systemTemplate: \"{{input}} {{acceptance}}\",\n      tools: { allow: [] },\n      maxTurns: 3,\n      createdBy: \"hand\",\n    });\n    expect(harness.maxTurns).toBe(3);\n    expect(() => DispatchDecisionSchema.parse({ ...decision, delegate: true })).toThrow();\n  });\n\n  it(\"has exactly 13 trace event types and validates events\", () => {\n    expect(TRACE_EVENT_TYPES).toHaveLength(13);\n    expect(new Set(TRACE_EVENT_TYPES).size).toBe(13);\n    const event = TraceEventSchema.parse({\n      traceId: \"t\",\n      seq: 0,\n      at: new Date().toISOString(),\n      type: \"model.called\",\n      modelId: \"m\",\n      tokens: { input: 1, output: 2 },\n      costUsd: 0,\n      latencyMs: 1,\n      finishReason: \"stop\",\n    });\n    expect(event.type).toBe(\"model.called\");\n    expect(() =>\n      TraceEventSchema.parse({\n        traceId: \"t\",\n        seq: 0,\n        at: new Date().toISOString(),\n        type: \"nope\",\n      }),\n    ).toThrow();\n  });\n\n  it(\"parses ExecutionReport\", () => {\n    expect(ExecutionReportSchema.parse(SAMPLE_REPORT).outcome).toBe(\"success\");\n    expect(() => ExecutionReportSchema.parse({ ...SAMPLE_REPORT, outcome: \"great\" })).toThrow();\n  });\n});\n\ndescribe(\"trace writer/reader\", () => {\n  it(\"writes and reads all 13 event types in sequence (golden trace)\", () => {\n    const root = fs.mkdtempSync(path.join(os.tmpdir(), \"lw-trace-\"));\n    try {\n      const traceId = generateTraceId(\"test\");\n      const writer = new TraceWriter({ traceId, rootDir: root, date: \"2026-12-15\" });\n      expect(writer.emit({ type: \"run.started\", taskId: \"t1\", taskKind: \"code-fix\" }).seq).toBe(0);\n      writer.emit({ type: \"estimate.produced\", estimate: SAMPLE_ESTIMATE });\n      writer.emit({\n        type: \"dispatch.decided\",\n        decision: {\n          modelId: \"m1\",\n          harnessId: \"execute-medium@1\",\n          delegate: false,\n          utility: 0.1,\n          reasons: [\"selected\"],\n        },\n      });\n      writer.emit({\n        type: \"harness.loaded\",\n        harnessId: \"execute-medium\",\n        version: 1,\n        level: \"medium\",\n      });\n      writer.emit({ type: \"turn.started\", turn: 1, modelId: \"m1\" });\n      writer.emit({\n        type: \"model.called\",\n        modelId: \"m1\",\n        tokens: { input: 10, output: 5 },\n        costUsd: 0.001,\n        latencyMs: 100,\n        finishReason: \"tool-calls\",\n      });\n      writer.emit({ type: \"tool.called\", name: \"list_dir\", args: \"{}\", ok: true, latencyMs: 1 });\n      writer.emit({\n        type: \"tool.rejected\",\n        name: \"read_file\",\n        args: \"{}\",\n        reason: \"escapes workspace\",\n      });\n      writer.emit({\n        type: \"verification.result\",\n        pass: true,\n        checks: [{ type: \"command\", pass: true, detail: \"exit 0\" }],\n      });\n      writer.emit({ type: \"escalated\", fromModelId: \"cheap\", toModelId: \"strong\", reason: \"fail\" });\n      writer.emit({ type: \"budget.exceeded\", kind: \"cost\", limit: 0.01, actual: 0.02 });\n      writer.emit({ type: \"report.produced\", report: SAMPLE_REPORT });\n      writer.emit({ type: \"run.finished\", outcome: \"success\", costUsd: 0.001, latencyMs: 100 });\n      expect(writer.events).toHaveLength(13);\n      const lines = fs\n        .readFileSync(writer.filePath, \"utf8\")\n        .trim()\n        .split(\"\\n\")\n        .map((line) => JSON.parse(line));\n      expect(lines).toHaveLength(13);\n      const read = readTrace(writer.filePath);\n      expect(read).toHaveLength(13);\n      expect(read.map((e) => e.type)).toEqual(TRACE_EVENT_TYPES);\n      expect(read.map((e) => e.seq)).toEqual([...Array(13).keys()]);\n      expect(read.every((e) => e.traceId === traceId)).toBe(true);\n    } finally {\n      fs.rmSync(root, { recursive: true, force: true });\n    }\n  });\n});\n\ndescribe(\"deterministic fallback helpers\", () => {\n  it(\"fallbackEstimate marks source fallback and uses defaults\", () => {\n    const estimate = fallbackEstimate(SAMPLE_TASK);\n    expect(estimate.difficulty).toBe(3);\n    expect(estimate.confidence).toBe(0.2);\n    expect(estimate.reasons).toContain(\"fallback\");\n    expect(estimate.source).toBe(\"fallback\");\n  });\n\n  it(\"buildDeterministicReport applies difficulty and attribution rules\", () => {\n    const report = buildDeterministicReport({\n      traceId: \"tr\",\n      task: SAMPLE_TASK,\n      modelId: \"m1\",\n      harnessId: \"execute-medium@1\",\n      outcome: \"failed\",\n      estimate: SAMPLE_ESTIMATE,\n      actual: {\n        turns: 8,\n        toolCalls: 3,\n        toolFailures: 1,\n        verificationsPassed: 0,\n        verificationsFailed: 1,\n        escalations: 0,\n        costUsd: 0.02,\n        latencyMs: 5000,\n      },\n      maxTurns: 8,\n      events: [],\n    });\n    expect(report.observedDifficulty).toBe(5);\n    expect(report.attribution).toContain(\"verification-failed\");\n    expect(report.attribution).toContain(\"tool-failures>0\");\n    expect(report.attribution).toContain(\"turns-exhausted\");\n    expect(report.recommendations.length).toBeGreaterThan(0);\n    expect(report.calibration.difficultyError).toBe(2);\n    expect(report.calibration.costRatio).toBe(2);\n  });\n});\n"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_02_dRCEduhmWQPZuRKLaphN4416",
+      "name": "read_file",
+      "content": "{\n  \"extends\": \"../../tsconfig.base.json\",\n  \"compilerOptions\": {\n    \"outDir\": \"dist\",\n    \"rootDir\": \"src\"\n  },\n  \"include\": [\"src/**/*.ts\"]\n}\n"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_ysqoLBgGqYJhxnMIR2m20283",
+          "name": "read_file",
+          "arguments": {
+            "path": "tsconfig.base.json"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_ysqoLBgGqYJhxnMIR2m20283",
+      "name": "read_file",
+      "content": "{\n  \"compilerOptions\": {\n    \"target\": \"ES2022\",\n    \"lib\": [\"ES2023\"],\n    \"module\": \"NodeNext\",\n    \"moduleResolution\": \"NodeNext\",\n    \"strict\": true,\n    \"esModuleInterop\": true,\n    \"forceConsistentCasingInFileNames\": true,\n    \"skipLibCheck\": true,\n    \"resolveJsonModule\": true,\n    \"declaration\": true,\n    \"sourceMap\": false,\n    \"noEmitOnError\": true,\n    \"types\": [\"node\"],\n    \"outDir\": \"dist\",\n    \"rootDir\": \"src\"\n  }\n}\n"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_IITfA1Wnr4aqs2lpH2ae6470",
+          "name": "write_file",
+          "arguments": {
+            "path": "packages/core/src/context/types.ts",
+            "content": "import { z } from \"zod\";\n\nexport const TurnGroupSchema = z.object({\n  turnGroupId: z.string(),\n  userMessageId: z.string(),\n  userText: z.string(),\n  startSeq: z.number().int(),\n  endSeq: z.number().int(),\n  tokenCount: z.number().int(),\n  turnCount: z.number().int(),\n  archived: z.boolean(),\n});\nexport type TurnGroup = z.infer<typeof TurnGroupSchema>;\n\nexport const ChunkSchema = z.object({\n  chunkId: z.string(),\n  seq: z.number().int().nonnegative(),\n  turnGroupId: z.string().nullable(),\n  text: z.string(),\n  tokens: z.number().int().positive(),\n  createdAt: z.string(),\n  turnRange: z.object({\n    from: z.number().int(),\n    to: z.number().int(),\n  }),\n  summary: z.string(),\n  clusterId: z.string().nullable(),\n  entities: z.array(z.string()).default([]),\n  source: z.enum([\"conversation\", \"query-result\", \"manual\"]),\n});\nexport type Chunk = z.infer<typeof ChunkSchema>;\nexport type ChunkInput = z.input<typeof ChunkSchema>;\n\nexport const BlueprintSchema = z.object({\n  text: z.string(),\n  tokens: z.number().int().nonnegative(),\n  compressionRatio: z.number().positive(),\n  totalContextTokens: z.number().int().nonnegative(),\n  range: z.object({\n    fromSeq: z.number(),\n    toSeq: z.number(),\n  }),\n  groups: z.array(\n    z.object({\n      turnGroupId: z.string(),\n      label: z.string(),\n      turnCount: z.number().int(),\n      tokenCount: z.number().int(),\n    }),\n  ),\n  topics: z.array(\n    z.object({\n      label: z.string(),\n      tokenCount: z.number(),\n      hot: z.number(),\n    }),\n  ),\n  hint: z.string(),\n});\nexport type Blueprint = z.infer<typeof BlueprintSchema>;\n\nexport const SaveResultSchema = z.object({\n  blueprint: BlueprintSchema,\n  savedChunkIds: z.array(z.string()),\n  usedTurnGroups: z.array(z.string()),\n  contextTokens: z.number(),\n  deduped: z.number().default(0),\n});\nexport type SaveResult = z.infer<typeof SaveResultSchema>;\nexport type SaveResultInput = z.input<typeof SaveResultSchema>;\n\nexport const QueryResultSchema = z.object({\n  results: z.array(\n    z.object({\n      text: z.string(),\n      tokens: z.number(),\n      source: z.object({\n        chunkId: z.string(),\n        turnGroupId: z.string().nullable(),\n        turnRange: z.object({\n          from: z.number(),\n          to: z.number(),\n        }),\n      }),\n      score: z.number(),\n      isExcerpt: z.boolean(),\n    }),\n  ),\n  truncated: z.boolean(),\n  hint: z.string(),\n});\nexport type QueryResult = z.infer<typeof QueryResultSchema>;\n\nexport const ContextMapSchema = z.object({\n  clusters: z.array(\n    z.object({\n      id: z.string(),\n      label: z.string(),\n      chunkIds: z.array(z.string()),\n      updatedAt: z.string(),\n      heat: z.number().nonnegative(),\n    }),\n  ),\n  neighbors: z.record(\n    z.string(),\n    z.array(\n      z.object({\n        chunkId: z.string(),\n        sim: z.number(),\n      }),\n    ),\n  ),\n  updatedAt: z.string(),\n});\nexport type ContextMap = z.infer<typeof ContextMapSchema>;\n"
+          }
+        },
+        {
+          "id": "call_01_jKr9gfizFjCpvcXy05ui1376",
+          "name": "write_file",
+          "arguments": {
+            "path": "packages/core/src/context/store.ts",
+            "content": "import fs from \"node:fs\";\nimport path from \"node:path\";\nimport {\n  BlueprintSchema,\n  ChunkSchema,\n  ContextMapSchema,\n  TurnGroupSchema,\n  type Blueprint,\n  type Chunk,\n  type ContextMap,\n  type TurnGroup,\n} from \"./types.js\";\n\nexport interface ContextStoreOptions {\n  runDir: string;\n}\n\n/**\n * Synchronous on-disk store for context_tool artifacts under `<runDir>/context/`.\n * Missing directories/files are treated as empty collections.\n */\nexport class ContextStore {\n  readonly contextDir: string;\n  readonly chunksFile: string;\n  readonly blueprintsFile: string;\n  readonly turnGroupsFile: string;\n  readonly contextMapFile: string;\n\n  constructor(options: ContextStoreOptions) {\n    this.contextDir = path.join(options.runDir, \"context\");\n    this.chunksFile = path.join(this.contextDir, \"chunks.jsonl\");\n    this.blueprintsFile = path.join(this.contextDir, \"blueprints.jsonl\");\n    this.turnGroupsFile = path.join(this.contextDir, \"turn-groups.json\");\n    this.contextMapFile = path.join(this.contextDir, \"context-map.json\");\n  }\n\n  private ensureDir(): void {\n    fs.mkdirSync(this.contextDir, { recursive: true });\n  }\n\n  private readJsonl<T>(file: string, parse: (value: unknown) => T): T[] {\n    if (!fs.existsSync(file)) return [];\n    const raw = fs.readFileSync(file, \"utf8\");\n    const out: T[] = [];\n    for (const line of raw.split(\"\\n\")) {\n      const trimmed = line.trim();\n      if (!trimmed) continue;\n      out.push(parse(JSON.parse(trimmed)));\n    }\n    return out;\n  }\n\n  private appendJsonl(file: string, values: unknown[]): void {\n    if (values.length === 0) return;\n    this.ensureDir();\n    const lines = values.map((value) => JSON.stringify(value)).join(\"\\n\");\n    fs.appendFileSync(file, `${lines}\\n`, \"utf8\");\n  }\n\n  private writeJsonAtomic(file: string, value: unknown): void {\n    this.ensureDir();\n    const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;\n    fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\\n`, \"utf8\");\n    fs.renameSync(tmp, file);\n  }\n\n  private readJson<T>(file: string, parse: (value: unknown) => T, fallback: () => T): T {\n    if (!fs.existsSync(file)) return fallback();\n    const raw = fs.readFileSync(file, \"utf8\").trim();\n    if (!raw) return fallback();\n    return parse(JSON.parse(raw));\n  }\n\n  readTurnGroups(): TurnGroup[] {\n    return this.readJson(\n      this.turnGroupsFile,\n      (value) => TurnGroupSchema.array().parse(value),\n      () => [],\n    );\n  }\n\n  writeTurnGroups(groups: TurnGroup[]): void {\n    const validated = TurnGroupSchema.array().parse(groups);\n    this.writeJsonAtomic(this.turnGroupsFile, validated);\n  }\n\n  appendChunks(chunks: Chunk[]): void {\n    this.appendJsonl(this.chunksFile, chunks);\n  }\n\n  readChunks(): Chunk[] {\n    return this.readJsonl(this.chunksFile, (value) => ChunkSchema.parse(value));\n  }\n\n  appendBlueprint(blueprint: Blueprint): void {\n    const validated = BlueprintSchema.parse(blueprint);\n    this.appendJsonl(this.blueprintsFile, [validated]);\n  }\n\n  readBlueprints(): Blueprint[] {\n    return this.readJsonl(this.blueprintsFile, (value) => BlueprintSchema.parse(value));\n  }\n\n  defaultContextMap(): ContextMap {\n    return { clusters: [], neighbors: {}, updatedAt: new Date().toISOString() };\n  }\n\n  readContextMap(): ContextMap {\n    return this.readJson(\n      this.contextMapFile,\n      (value) => ContextMapSchema.parse(value),\n      () => this.defaultContextMap(),\n    );\n  }\n\n  writeContextMap(map: ContextMap): void {\n    const validated = ContextMapSchema.parse(map);\n    this.writeJsonAtomic(this.contextMapFile, validated);\n  }\n}\n"
+          }
+        },
+        {
+          "id": "call_02_XaOugUdEApc2ty2Y3DFq6144",
+          "name": "write_file",
+          "arguments": {
+            "path": "packages/core/src/context/index.ts",
+            "content": "export * from \"./types.js\";\nexport * from \"./store.js\";\n"
+          }
+        },
+        {
+          "id": "call_03_P1w8L1RWexQgW71FAMbr2587",
+          "name": "edit_file",
+          "arguments": {
+            "path": "packages/core/src/index.ts",
+            "old_string": "export * from \"./config.js\";",
+            "new_string": "export * from \"./config.js\";\nexport * from \"./context/index.js\";"
+          }
+        },
+        {
+          "id": "call_04_9nNJdzqVgywof3ZH3TGQ4882",
+          "name": "write_file",
+          "arguments": {
+            "path": "packages/core/test/context-store.test.ts",
+            "content": "import fs from \"node:fs\";\nimport os from \"node:os\";\nimport path from \"node:path\";\nimport { afterEach, beforeEach, describe, expect, it } from \"vitest\";\nimport {\n  BlueprintSchema,\n  ChunkSchema,\n  ContextMapSchema,\n  ContextStore,\n  QueryResultSchema,\n  SaveResultSchema,\n  TurnGroupSchema,\n  type Blueprint,\n  type Chunk,\n  type TurnGroup,\n} from \"../src/index.js\";\n\nconst SAMPLE_TURN_GROUP: TurnGroup = {\n  turnGroupId: \"tg-1\",\n  userMessageId: \"um-1\",\n  userText: \"Summarize the repo\",\n  startSeq: 0,\n  endSeq: 1,\n  tokenCount: 120,\n  turnCount: 2,\n  archived: false,\n};\n\nconst SAMPLE_CHUNK: Chunk = {\n  chunkId: \"chunk-1\",\n  seq: 0,\n  turnGroupId: \"tg-1\",\n  text: \"hello world\",\n  tokens: 12,\n  createdAt: \"2026-12-17T00:00:00.000Z\",\n  turnRange: { from: 0, to: 1 },\n  summary: \"greeting\",\n  clusterId: null,\n  entities: [\"repo\"],\n  source: \"conversation\",\n};\n\nconst SAMPLE_BLUEPRINT: Blueprint = {\n  text: \"blueprint text\",\n  tokens: 30,\n  compressionRatio: 4,\n  totalContextTokens: 120,\n  range: { fromSeq: 0, toSeq: 1 },\n  groups: [{ turnGroupId: \"tg-1\", label: \"intro\", turnCount: 2, tokenCount: 120 }],\n  topics: [{ label: \"repo\", tokenCount: 20, hot: 1 }],\n  hint: \"use search\",\n};\n\ndescribe(\"context schemas\", () => {\n  it(\"parses sample chunks, blueprints and derived schemas\", () => {\n    expect(ChunkSchema.parse(SAMPLE_CHUNK).source).toBe(\"conversation\");\n    expect(ChunkSchema.parse({ ...SAMPLE_CHUNK, entities: undefined }).entities).toEqual([]);\n    expect(() => ChunkSchema.parse({ ...SAMPLE_CHUNK, tokens: 0 })).toThrow();\n    expect(TurnGroupSchema.parse(SAMPLE_TURN_GROUP).turnGroupId).toBe(\"tg-1\");\n    expect(BlueprintSchema.parse(SAMPLE_BLUEPRINT).tokens).toBe(30);\n\n    const save = SaveResultSchema.parse({\n      blueprint: SAMPLE_BLUEPRINT,\n      savedChunkIds: [\"chunk-1\"],\n      usedTurnGroups: [\"tg-1\"],\n      contextTokens: 120,\n    });\n    expect(save.deduped).toBe(0);\n\n    const query = QueryResultSchema.parse({\n      results: [\n        {\n          text: \"hello\",\n          tokens: 2,\n          source: { chunkId: \"chunk-1\", turnGroupId: \"tg-1\", turnRange: { from: 0, to: 1 } },\n          score: 0.9,\n          isExcerpt: true,\n        },\n      ],\n      truncated: false,\n      hint: \"none\",\n    });\n    expect(query.results).toHaveLength(1);\n\n    const map = ContextMapSchema.parse({\n      clusters: [{ id: \"c1\", label: \"repo\", chunkIds: [\"chunk-1\"], updatedAt: \"now\", heat: 0 }],\n      neighbors: { \"chunk-1\": [{ chunkId: \"chunk-2\", sim: 0.5 }] },\n      updatedAt: \"now\",\n    });\n    expect(map.neighbors[\"chunk-1\"]).toHaveLength(1);\n  });\n});\n\ndescribe(\"ContextStore\", () => {\n  let runDir: string;\n\n  beforeEach(() => {\n    runDir = fs.mkdtempSync(path.join(os.tmpdir(), \"lw-context-\"));\n  });\n\n  afterEach(() => {\n    fs.rmSync(runDir, { recursive: true, force: true });\n  });\n\n  it(\"initializes empty defaults when nothing exists\", () => {\n    const store = new ContextStore({ runDir });\n    expect(store.readChunks()).toEqual([]);\n    expect(store.readBlueprints()).toEqual([]);\n    expect(store.readTurnGroups()).toEqual([]);\n    const map = store.readContextMap();\n    expect(map.clusters).toEqual([]);\n    expect(map.neighbors).toEqual({});\n    expect(typeof map.updatedAt).toBe(\"string\");\n  });\n\n  it(\"appends chunks and reads them back in order\", () => {\n    const store = new ContextStore({ runDir });\n    const second: Chunk = { ...SAMPLE_CHUNK, chunkId: \"chunk-2\", seq: 1 };\n    store.appendChunks([SAMPLE_CHUNK]);\n    store.appendChunks([second]);\n    const chunks = store.readChunks();\n    expect(chunks.map((c) => c.chunkId)).toEqual([\"chunk-1\", \"chunk-2\"]);\n    expect(chunks[0]).toEqual(SAMPLE_CHUNK);\n    const lines = fs\n      .readFileSync(path.join(runDir, \"context\", \"chunks.jsonl\"), \"utf8\")\n      .trim()\n      .split(\"\\n\");\n    expect(lines).toHaveLength(2);\n  });\n\n  it(\"writes and reads turn groups\", () => {\n    const store = new ContextStore({ runDir });\n    expect(store.readTurnGroups()).toEqual([]);\n    store.writeTurnGroups([SAMPLE_TURN_GROUP]);\n    expect(store.readTurnGroups()).toEqual([SAMPLE_TURN_GROUP]);\n    store.writeTurnGroups([]);\n    expect(store.readTurnGroups()).toEqual([]);\n  });\n\n  it(\"appends and reads blueprints\", () => {\n    const store = new ContextStore({ runDir });\n    store.appendBlueprint(SAMPLE_BLUEPRINT);\n    store.appendBlueprint({ ...SAMPLE_BLUEPRINT, hint: \"second\" });\n    const blueprints = store.readBlueprints();\n    expect(blueprints).toHaveLength(2);\n    expect(blueprints[1]?.hint).toBe(\"second\");\n  });\n\n  it(\"writes and reads the context map\", () => {\n    const store = new ContextStore({ runDir });\n    const map = {\n      clusters: [\n        { id: \"c1\", label: \"repo\", chunkIds: [\"chunk-1\"], updatedAt: \"2026-12-17\", heat: 2 },\n      ],\n      neighbors: { \"chunk-1\": [{ chunkId: \"chunk-2\", sim: 0.25 }] },\n      updatedAt: \"2026-12-17\",\n    };\n    store.writeContextMap(map);\n    expect(store.readContextMap()).toEqual(map);\n  });\n});\n"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_IITfA1Wnr4aqs2lpH2ae6470",
+      "name": "write_file",
+      "content": "wrote packages/core/src/context/types.ts"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_01_jKr9gfizFjCpvcXy05ui1376",
+      "name": "write_file",
+      "content": "wrote packages/core/src/context/store.ts"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_02_XaOugUdEApc2ty2Y3DFq6144",
+      "name": "write_file",
+      "content": "wrote packages/core/src/context/index.ts"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_03_P1w8L1RWexQgW71FAMbr2587",
+      "name": "edit_file",
+      "content": "edited packages/core/src/index.ts (1 replacement)"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_04_9nNJdzqVgywof3ZH3TGQ4882",
+      "name": "write_file",
+      "content": "wrote packages/core/test/context-store.test.ts"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_ET_2cSvBueXF7w40ih3TcdB7205",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "pnpm build && pnpm -r test"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_ET_2cSvBueXF7w40ih3TcdB7205",
+      "name": "run_command",
+      "content": "packages/core build$ tsc -p .\npackages/core build: Done\npackages/harness build$ tsc -p .\npackages/models build$ tsc -p .\npackages/harness build: Done\npackages/models build: Done\npackages/meta build$ tsc -p .\npackages/meta build: Done\npackages/eval build$ tsc -p .\npackages/eval build: Done\npackages/cli build$ tsc -p .\npackages/cli build: Done\nScope: 6 of 7 workspace projects\npackages/core test$ vitest run --config ../../vitest.config.ts --passWithNoTests\npackages/core test: \npackages/core test:  RUN  v5.1.2 /home/omar/code/LikeWater/runs/run-20261217161813-bc6954/workspace/packages/core\npackages/core test: \npackages/core test:  ✓ test/verifier.test.ts (5 tests) 23ms\npackages/core test:  ✓ test/context-store.test.ts (6 tests) 29ms\npackages/core test:  ✓ test/schema.test.ts (9 tests) 45ms\npackages/core test:  ✓ test/tools.test.ts (8 tests) 298ms\npackages/core test: \npackages/core test:  Test Files  4 passed (4)\npackages/core test:       Tests  28 passed (28)\npackages/core test:    Start at  00:18:45\npackages/core test:    Duration  833ms (transform 41%, import 36%, tests 22%, worker 1%)\npackages/core test: \npackages/core test: Done\npackages/harness test$ vitest run --config ../../vitest.config.ts --passWithNoTests\npackages/models test$ vitest run --config ../../vitest.config.ts --passWithNoTests\npackages/models test: \npackages/models test:  RUN  v5.1.2 /home/omar/code/LikeWater/runs/run-20261217161813-bc6954/workspace/packages/models\npackages/models test: \npackages/harness test: \npackages/harness test:  RUN  v5.1.2 /home/omar/code/LikeWater/runs/run-20261217161813-bc6954/workspace/packages/harness\npackages/harness test: \npackages/harness test:  ✓ test/library.test.ts (3 tests) 81ms\npackages/harness test:  ✓ test/compiler.test.ts (13 tests) 97ms\npackages/harness test: \npackages/harness test:  Test Files  2 passed (2)\npackages/harness test:       Tests  16 passed (16)\npackages/harness test:    Start at  00:18:46\npackages/harness test:    Duration  831ms (transform 47%, import 36%, tests 15%, worker 1%)\npackages/harness test: \npackages/harness test: Done\npackages/models test:  ✓ test/providers.test.ts (5 tests) 64ms\npackages/models test:  ✓ test/fake-cassette.test.ts (9 tests) 71ms\npackages/models test: (node:2069222) Warning: AI SDK Warning System: To turn off warning logging, set the AI_SDK_LOG_WARNINGS global to false.\npackages/models test: (Use `node --trace-warnings ...` to show where the warning was created)\npackages/models test: (node:2069222) [AISDK_DEP_GENERATE_OBJECT] DeprecationWarning: AI SDK Warning: Deprecated: \"generateObject\". Use generateText with an output setting instead.\npackages/models test:  ✓ test/ai-sdk.test.ts (4 tests) 117ms\npackages/models test: \npackages/models test:  Test Files  3 passed (3)\npackages/models test:       Tests  18 passed (18)\npackages/models test:    Start at  00:18:46\npackages/models test:    Duration  1.02s (import 48%, transform 39%, tests 11%, worker 1%)\npackages/models test: \npackages/models test: Done\npackages/meta test$ vitest run --config ../../vitest.config.ts --passWithNoTests\npackages/meta test: \npackages/meta test:  RUN  v5.1.2 /home/omar/code/LikeWater/runs/run-20261217161813-bc6954/workspace/packages/meta\npackages/meta test: \npackages/meta test:  ✓ test/config.test.ts (5 tests) 71ms\npackages/meta test:  ✓ test/router.test.ts (9 tests) 98ms\npackages/meta test:  ✓ test/router-preferred.test.ts (3 tests) 121ms\npackages/meta test:  ✓ test/estimator-fast.test.ts (6 tests) 315ms\npackages/meta test:  ✓ test/estimator-history.test.ts (6 tests) 352ms\npackages/meta test:  ✓ test/scoring.test.ts (3 tests) 338ms\npackages/meta test:  ✓ test/pipeline-availability.test.ts (3 tests) 907ms\npackages/meta test:    ✓ Pipeline credential degradation (3)\npackages/meta test:      ✓ excludes models with missing env from routing candidates and warns 793ms\npackages/meta test:  ✓ test/session.test.ts (3 tests) 1696ms\npackages/meta test:    ✓ session persistence (3)\npackages/meta test:      ✓ success path: session.json records finished state, turns and messages 807ms\npackages/meta test:      ✓ records escalation counters when a weak model fails verification 803ms\npackages/meta test:  ✓ test/estimates-jsonl.test.ts (4 tests) 2066ms\npackages/meta test:    ✓ estimates.jsonl recording and thorough review trigger (4)\npackages/meta test:      ✓ appends one complete record per FakeModel run 761ms\npackages/meta test:      ✓ flags a large deviation (actual cost far above estimate) and lists reasons 440ms\npackages/meta test:      ✓ flags non-success outcomes in reasons 439ms\npackages/meta test:      ✓ fast estimate for the same kind reads back the recorded history 419ms\npackages/meta test:  ✓ test/pipeline-meta-mode.test.ts (5 tests) 2490ms\npackages/meta test:    ✓ Pipeline meta.mode wiring (5)\npackages/meta test:      ✓ fast mode skips the estimator model and yields a rules estimate 779ms\npackages/meta test:      ✓ fast mode explores via LLM when explorationRate=1 and records it 501ms\npackages/meta test:      ✓ fast mode uses injected rng to decide exploration 807ms\npackages/meta test:      ✓ thorough mode calls the estimator model and yields a model estimate 362ms\npackages/meta test:  ✓ test/session-resume.test.ts (6 tests) 2565ms\npackages/meta test:    ✓ session resume (6)\npackages/meta test:      ✓ resumes a turn-exhausted session, continues turn numbering and reuses the trace 820ms\npackages/meta test:      ✓ refuses to resume a finished session 434ms\npackages/meta test:      ✓ resumes a finished session whose outcome is failed 457ms\npackages/meta test:      ✓ resumes a finished session whose outcome is aborted 408ms\npackages/meta test:      ✓ uses session.turns + harness.maxTurns as default resume turn cap 390ms\npackages/meta test:  ✓ test/pipeline.test.ts (11 tests) 4026ms\npackages/meta test:    ✓ FakeModel pipeline integration (7)\npackages/meta test:      ✓ success path: trace events, report, workspace, scores and calibration 758ms\npackages/meta test:      ✓ runs the opencode, pi and freehand harnesses end-to-end under FakeModel 1254ms\npackages/meta test:      ✓ keeps hidden verifiers out of runs/<traceId>/ and rejects traversal commands 388ms\npackages/meta test:      ✓ verifier failure escalates once to the stronger model and succeeds 693ms\npackages/meta test:      ✓ irreversible task without --allow-irreversible returns human without model calls 395ms\npackages/meta test:      ✓ estimator failure falls back to a default estimate and the run still completes 392ms\npackages/meta test: \npackages/meta test:  Test Files  12 passed (12)\npackages/meta test:       Tests  64 passed (64)\npackages/meta test:    Start at  00:18:48\npackages/meta test:    Duration  5.49s (tests 53%, import 26%, transform 20%, worker 1%)\npackages/meta test: \npackages/meta test: Done\npackages/eval test$ vitest run --config ../../vitest.config.ts --passWithNoTests\npackages/eval test: \npackages/eval test:  RUN  v5.1.2 /home/omar/code/LikeWater/runs/run-20261217161813-bc6954/workspace/packages/eval\npackages/eval test: \npackages/eval test:  ✓ test/eval.test.ts (4 tests) 7050ms\npackages/eval test:    ✓ taskset core-v0 (3)\npackages/eval test:      ✓ all 12 reference solutions pass under FakeModel 3437ms\npackages/eval test:    ✓ eval matrix runner (1)\npackages/eval test:      ✓ runs a 3-task subset across model×harness and writes\n[stderr]\nProgress: resolved 1, reused 0, downloaded 0, added 0\nPackages are hard linked from the content-addressable store to the virtual store.\n  Content-addressable store is at: /home/omar/.local/share/pnpm/store/v11\n  Virtual store is at:             node_modules/.pnpm\nProgress: resolved 55, reused 55, downloaded 0, added 55, done\nPackages: +55 (100% reused)\n+++++++++++++++++++++++++++++++++++++++++++++++++++++++\n\n✓ Lockfile passes supply-chain policies\n✓ 1 dependency build came from the side-effects cache: esbuild@0.28.2\n· Lockfile is up to date, resolution step is skipped\n\nPackages awaiting approval:\n  ai  skills\n\nRun \"pnpm approve\" to review the packages awaiting approval.\nDone in 74ms using pnpm v12.29.0\n$ pnpm -r build\n\n[exit code 0]\n[output truncated to 8192 bytes]"
+    },
+    {
+      "role": "assistant",
+      "content": "已完成，`pnpm build && pnpm -r test` 全部通过，退出码为 0；其中 core 包的 28 个测试全部通过。\n\n新增或修改的文件：\n- 新增 `packages/core/src/context/types.ts`：定义并导出 `TurnGroupSchema`、`ChunkSchema`、`BlueprintSchema`、`SaveResultSchema`、`QueryResultSchema`、`ContextMapSchema` 及对应 TS 类型。\n- 新增 `packages/core/src/context/store.ts`：实现 `ContextStore` 类，通过同步 fs 读写 `<runDir>/context/` 下的 `chunks.jsonl`、`blueprints.jsonl`、`turn-groups.json`、`context-map.json`，并在目录或文件缺失时按空数据初始化。\n- 新增 `packages/core/src/context/index.ts`：仅导出 `types.js` 与 `store.js`。\n- 修改 `packages/core/src/index.ts`：增加 `export * from \"./context/index.js\";`。\n- 新增 `packages/core/test/context-store.test.ts`：测试 schema 解析及 store 往返，包括 chunk、turn groups、blueprint、context-map 默认值与读写。"
+    }
+  ],
+  "counters": {
+    "toolCalls": 14,
+    "toolFailures": 0,
+    "verificationsPassed": 1,
+    "verificationsFailed": 0,
+    "escalations": 0
+  },
+  "estimate": {
+    "difficulty": 3,
+    "risk": "medium",
+    "verifiability": "objective",
+    "expectedTurns": 6,
+    "neededCapabilities": [
+      "tools"
+    ],
+    "expectedCostUsd": 0.00294,
+    "expectedLatencyMs": 36000,
+    "confidence": 0.45,
+    "reasons": [
+      "rule-baseline:feature",
+      "cold-start kind average"
+    ],
+    "source": "rules"
+  },
+  "decision": {
+    "modelId": "strong-a",
+    "harnessId": "execute-opencode@1",
+    "delegate": false,
+    "utility": 0.746789,
+    "reasons": [
+      "model overridden to strong-a",
+      "harness overridden to execute-opencode@1",
+      "no candidate met qualityFloor=0.8; selected highest P_success=0.6154",
+      "selected strong-a × execute-opencode@1: P_success=0.6154, cost_est=$0.006789, latency_est=74000ms, composite=0.746789"
+    ],
+    "candidates": [
+      {
+        "modelId": "strong-a",
+        "harnessId": "execute-opencode@1",
+        "pSuccess": 0.6154,
+        "costEst": 0.006789,
+        "latencyEst": 74000,
+        "composite": 0.746789,
+        "passedQualityGate": true
+      }
+    ]
+  },
+  "status": "finished",
+  "outcome": "success",
+  "traceFile": "/home/omar/code/LikeWater/traces/2026-12-17/run-20261217161813-bc6954.jsonl"
+}

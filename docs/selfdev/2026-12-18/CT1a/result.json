@@ -1,0 +1,28 @@
+{
+  "task": "CT1a context types+store",
+  "traceId": "run-20261217161813-bc6954",
+  "outcome": "success",
+  "turns": 6,
+  "tokens": {
+    "input": 53526,
+    "output": 4723
+  },
+  "costUsd": 0.02049,
+  "latencyMs": 138603,
+  "preEstimate": {
+    "source": "rules",
+    "difficulty": 3,
+    "expectedTurns": 6,
+    "expectedCostUsd": 0.00294,
+    "expectedLatencyMs": 36000
+  },
+  "changedFiles": [
+    "packages/core/src/context/types.ts",
+    "packages/core/src/context/store.ts",
+    "packages/core/src/context/index.ts",
+    "packages/core/src/index.ts",
+    "packages/core/test/context-store.test.ts"
+  ],
+  "verification": "pnpm build && pnpm -r test (137 passed)",
+  "accepted": true
+}
