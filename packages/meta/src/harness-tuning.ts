@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { ExecutionReport, HarnessSpec } from "@likewater/core";
+import { loadCustomTools } from "@likewater/core";
 import { HarnessLibrary } from "@likewater/harness";
 
 export interface HarnessTuningProposal {
@@ -56,7 +57,10 @@ export async function proposeHarnessTuning(
   options: ProposeHarnessTuningOptions,
 ): Promise<HarnessTuningProposal> {
   const { rootDir, harnessId } = options;
-  const library = new HarnessLibrary({ dir: path.join(rootDir, "harnesses") });
+  const library = new HarnessLibrary({
+    dir: path.join(rootDir, "harnesses"),
+    extraToolNames: loadCustomTools(rootDir).map((def) => def.name),
+  });
   const current = library.loadSpec(harnessId);
   const baseVersion = current.version;
   const reportsFile = options.reportsFile ?? path.join(rootDir, "data", "reports.jsonl");

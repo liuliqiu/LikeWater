@@ -1,0 +1,44 @@
+id: selfdev-r8-custom-tools
+kind: feature
+difficulty: 4
+input: |
+  在 LikeWater 仓库实现需求 8：框架工具可以随时更新，并允许定义可重复使用的自定义工具（最多 50 轮；读必要文件后尽快动手）。
+
+  目标：仓库根 `tools/` 目录下放自定义工具定义（YAML/JSON），每次 run 开始时动态加载（改文件即生效，无需重新编译），harness 可在 tools.allow 里引用它们，模型可像内置工具一样调用。
+
+  设计（请按此实现）：
+  1. 自定义工具定义文件：`tools/<name>.yaml`（或 .yml/.json），zod schema：
+     { name: /^[a-z][a-z0-9_]{2,31}$/, description: string(非空), parameters: 任意 JSON Schema 对象（默认 {type:"object",properties:{}}）, command: string(非空), timeoutMs?: number(默认 30000), maxOutputBytes?: number(默认 4000) }
+     同名重复或非法定义 → 报错（错误信息带文件名）。
+     执行语义：在 workspace 目录下用现有 run_command 同款安全命令执行器（见 packages/core/src/tools.ts 的 runCommand/execute 辅助）跑 `command`（sh -c），环境变量 `LW_TOOL_ARGS` = JSON.stringify(工具参数)；exit 0 → stdout 文本作为结果（超 maxOutputBytes 截断并加提示）；非 0 → 失败结果含 stderr/exit code（ok=false 语义与现有工具一致）。
+  2. 新文件 packages/core/src/custom-tools.ts：
+     - `export const CustomToolDefSchema = ...`；
+     - `export function loadCustomTools(rootDir: string): CustomToolDefinition[]`（读 <rootDir>/tools/*.yaml|*.yml|*.json 排序后逐个解析校验，目录不存在返回 []）；每次调用重新读盘（热更新）。
+     - ToolRegistry（packages/core/src/tools.ts）：支持注册自定义工具（含把 definition 转为 ToolDefinition 出现在 getDefinitions 里、execute 能按名分派到自定义实现）；`ALL_TOOL_NAMES` 保持内置名不变。
+  3. harness 编译/库：未知工具名默认仍被拒绝（现有测试「rejects tools outside the registry whitelist」必须继续通过），但增加可选额外白名单：`compileHarness(spec, options?: { extraToolNames?: string[] })` / `HarnessLibrary` 构造选项 `extraToolNames` 透传；Pipeline（packages/meta/src/pipeline.ts）构造 HarnessLibrary 时把 `loadCustomTools(this.rootDir)` 的 name 列表传入。
+  4. runtime（packages/core/src/runtime.ts）：创建 registry 后加载并注册自定义工具；taskTools 默认 = [...ALL_TOOL_NAMES, ...customNames]（task.tools 指定时以它为准）；allowedTools 过滤照旧；getDefinitions/execute 自然包含自定义工具。
+  5. 示例工具 + 文档：`tools/word_count.yaml`（用 `python3 -c` 从 LW_TOOL_ARGS 取 path 统计该文件词数并打印数字；parameters: {type:"object",properties:{path:{type:"string"}},required:["path"],additionalProperties:false}）；README 加一小段「自定义工具」说明（tools/ 目录、如何被 harness 引用、如何热更新）。可选：`likewater tools list` 列出可用自定义工具（若加，保持简单）。
+  6. 测试（packages/core/test/custom-tools.test.ts + 必要的 harness/meta 测试）：
+     - loadCustomTools 读到示例/临时 tools 目录并校验；非法定义抛错；
+     - 在临时 root 里放一个自定义工具 + 一个允许它的 harness（extraToolNames 编译通过），FakeModel 脚本调用该自定义工具（例如临时命令 `echo ok` 或 word_count）→ runtime 执行返回结果进 trace（tool.called ok=true），任务最终 success；
+     - 运行时改 tools 文件内容后再次 loadCustomTools 得到新定义（热更新）。
+  验收：pnpm build && pnpm -r test 全绿（现在 194 个测试）+ biome check 干净。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 2.0
+  maxLatencyMs: 1800000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

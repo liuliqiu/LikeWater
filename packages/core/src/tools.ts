@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { type CustomToolDefinition, customToolToDefinition } from "./custom-tools.js";
 import type { ToolDefinition } from "./model.js";
 import { truncate } from "./util.js";
 
@@ -70,7 +71,11 @@ function truncateBuffer(buffer: Buffer, maxBytes: number): { text: string; trunc
 export function runShellCommand(
   cmd: string,
   cwd: string,
-  options: { timeoutMs?: number; maxOutputBytes?: number } = {},
+  options: {
+    timeoutMs?: number;
+    maxOutputBytes?: number;
+    env?: Record<string, string>;
+  } = {},
 ): Promise<ShellResult> {
   const timeoutMs = options.timeoutMs ?? 60_000;
   const maxOutputBytes = options.maxOutputBytes ?? 8192;
@@ -78,7 +83,7 @@ export function runShellCommand(
   return new Promise((resolve) => {
     const child = spawn("sh", ["-c", cmd], {
       cwd,
-      env: cleanEnv(),
+      env: { ...cleanEnv(), ...(options.env ?? {}) },
       detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -391,6 +396,57 @@ export class ToolRegistry {
     execute: (args: Record<string, unknown>, ctx: ToolContext) => Promise<ToolResult>,
   ): void {
     this.handlers.set(definition.name, { definition, execute });
+  }
+
+  /**
+   * Register a custom tool defined in `<rootDir>/tools/*.yaml|json`. The tool
+   * runs its shell command in the workspace with `LW_TOOL_ARGS` set to the JSON
+   * encoded arguments.
+   */
+  registerCustomTool(def: CustomToolDefinition): void {
+    this.register(customToolToDefinition(def), async (args, ctx) => {
+      const env = { LW_TOOL_ARGS: JSON.stringify(args ?? {}) };
+      const result = await runShellCommand(def.command, ctx.workspaceDir, {
+        timeoutMs: def.timeoutMs,
+        maxOutputBytes: def.maxOutputBytes,
+        env,
+      });
+      if (result.ok) {
+        const parts: string[] = [];
+        const stdout = result.stdout.trimEnd();
+        if (stdout) parts.push(stdout);
+        if (result.truncated) parts.push(`[output truncated to ${def.maxOutputBytes} bytes]`);
+        return {
+          ok: true,
+          output: parts.join("\n"),
+          latencyMs: result.latencyMs,
+          meta: {
+            exitCode: result.exitCode,
+            signal: result.signal,
+            timedOut: result.timedOut,
+            truncated: result.truncated,
+          },
+        };
+      }
+      const parts: string[] = [];
+      if (result.stdout) parts.push(result.stdout.trimEnd());
+      if (result.stderr) parts.push(`[stderr]\n${result.stderr.trimEnd()}`);
+      if (result.timedOut) parts.push(`[timed out after ${def.timeoutMs}ms]`);
+      if (result.exitCode !== null) parts.push(`[exit code ${result.exitCode}]`);
+      if (result.truncated) parts.push(`[output truncated to ${def.maxOutputBytes} bytes]`);
+      return {
+        ok: false,
+        output: parts.join("\n") || `ERROR: custom tool ${def.name} failed`,
+        error: result.timedOut ? "timeout" : `exit ${result.exitCode}`,
+        latencyMs: result.latencyMs,
+        meta: {
+          exitCode: result.exitCode,
+          signal: result.signal,
+          timedOut: result.timedOut,
+          truncated: result.truncated,
+        },
+      };
+    });
   }
 
   has(name: string): boolean {

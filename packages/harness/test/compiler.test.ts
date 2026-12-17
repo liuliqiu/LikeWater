@@ -55,6 +55,20 @@ describe("HarnessCompiler", () => {
     );
   });
 
+  it("accepts extra custom tool names when provided", () => {
+    const spec = baseSpec({ tools: { allow: ["read_file", "word_count"] } });
+    expect(() => compileHarness(spec)).toThrow(HarnessCompileError);
+    expect(lintHarness(spec, { extraToolNames: ["word_count"] })).toEqual([]);
+    const compiled = compileHarness(spec, { extraToolNames: ["word_count"] });
+    expect(compiled.allowedTools).toEqual(["read_file", "word_count"]);
+    // Built-in whitelist is unaffected by extraToolNames.
+    expect(
+      lintHarness(baseSpec({ tools: { allow: ["evil_tool"] } }), {
+        extraToolNames: ["word_count"],
+      }).join(" "),
+    ).toContain("evil_tool");
+  });
+
   it("rejects maxTurns > 50", () => {
     expect(() => compileHarness(baseSpec({ maxTurns: 51 }))).toThrow(HarnessCompileError);
     expect(() => compileHarness(baseSpec({ maxTurns: 50 }))).not.toThrow();
