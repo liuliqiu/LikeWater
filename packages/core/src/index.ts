@@ -1,4 +1,5 @@
 export * from "./config.js";
+export * from "./context/index.js";
 export * from "./model.js";
 export * from "./report.js";
 export * from "./runtime.js";
