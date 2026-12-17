@@ -404,6 +404,7 @@ export class Pipeline {
             signal: options.signal,
             date: options.date,
             thoroughTrigger: this.scoring.meta.thoroughTrigger,
+            contextMode: options.contextMode,
           },
           deps,
         );

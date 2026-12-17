@@ -66,6 +66,8 @@ export interface ContextCheckedEvent {
 
 export interface ContextCompactedEvent {
   groups: number;
+  /** Turn group ids that were compacted (optional; used for trace event mapping). */
+  groupIds?: string[];
   chunks: number;
   contextTokens: number;
   blueprintTokens: number;
@@ -77,6 +79,7 @@ export interface ContextInjectedEvent {
   anchor: string;
   kind: "blueprint";
   tokens: number;
+  chunkIds?: string[];
 }
 
 export interface ContextEvictedEvent {
@@ -313,6 +316,7 @@ export class ContextManager {
 
     events.context_compacted = {
       groups: groupsToCompact.length,
+      groupIds: groupsToCompact.map((group) => group.turnGroupId),
       chunks: saveResult.savedChunkIds.length,
       contextTokens: saveResult.contextTokens,
       blueprintTokens: saveResult.blueprint.tokens,
@@ -323,6 +327,7 @@ export class ContextManager {
       anchor,
       kind: "blueprint",
       tokens: saveResult.blueprint.tokens,
+      chunkIds: saveResult.savedChunkIds,
     };
     if (evicted.length > 0) events.context_evicted = { anchors: evicted, reason: "ttl" };
 
