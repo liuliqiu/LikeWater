@@ -1,0 +1,523 @@
+{
+  "version": 1,
+  "traceId": "run-20261217162839-640d6b",
+  "taskId": "selfdev-ct2-context-index-blueprint",
+  "taskDir": "/tmp/opencode/night/CT2",
+  "workspaceDir": "/home/omar/code/LikeWater/runs/run-20261217162839-640d6b/workspace",
+  "modelId": "strong-a",
+  "harnessId": "execute-opencode@1",
+  "turns": 21,
+  "maxTurns": 50,
+  "messages": [
+    {
+      "role": "user",
+      "content": "在 LikeWater 仓库实现 context_tool 的「检索索引」与「蓝图生成」（最多 50 轮；读必要文件后尽快动手）。\n\n已有：packages/core/src/context/{types,store,turn,chunker}.ts（zod schema: Chunk, Blueprint, ContextMap 等）。\n新增 2 个文件 + 测试：\n1. packages/core/src/context/index.ts（向量/检索/相似度/簇）：\n   - tokenize(text)：小写 + 英文/数字单词拆词 + 中文用 Intl.Segmenter('zh', {granularity:'word'})（若可用，不可用则按单字/双字切）。\n   - tfidf(chunks, text) 余弦相似度 cos(a,b)；similarity(chunkA, chunkB) 用同一 TF-IDF。\n   - score(chunk, question, ctx:{maxSeq, heat}) = 0.6*cos(tfidf(chunk), tfidf(question)) + 0.2*entityBonus(chunk.entities, question) + 0.1*log1p(heat) 归一 + 0.1*recencyBonus(chunk.seq/maxSeq)；entityBonus：question 里出现 chunk.entities 的任一实体得 1，否则 0。\n   - searchChunks(chunks, question, opts:{topK=5, heat?:Record<string,number>}) → Array<{chunk, score}> 按 score 降序取 topK；**最高分 < 0.15 时仍返回 top-1 与 hint**（返回值可带 lowConfidence 标记或 hint 字符串）。\n   - buildClusterMap(chunks, existing?: ContextMap, opts:{clusterJoinThreshold=0.75}) → ContextMap：对每个 chunk 如果和某簇内任一 chunk 相似度 > 阈值则并入该簇，否则新建簇（id \"cl-<n>\", label 取簇内首个 chunk 的 summary 截断，heat 初始 0/保留已有）；同时维护 neighbors（每个 chunk 的 top 相似 chunk 列表，sim > 0.3 才记）。 \n   - bumpHeat(map, chunkId) / clusterHeat 辅助（把包含该 chunk 的簇 heat += 1）。\n2. packages/core/src/context/blueprint.ts：\n   - `export function generateBlueprint(args: { totalContextTokens: number; compressionRatio?: number; targetBlueprintTokens?: number; groups: TurnGroup[]; topics?: {label:string; tokenCount:number; hot:number}[]; taskGoal?: string; })` → Blueprint\n     - 默认 compressionRatio 0.125；硬不变量：blueprint.tokens === 文本估算 tokens（len/4 向上取整或 round，自己统一并保持一致），且必须 <= round(totalContextTokens * compressionRatio) 且 <= targetBlueprintTokens（若给）。超了就从低权重主题行/细节开始裁剪直到满足。\n     - text 包含：头行 `[compressed context blueprint · ratio=<ratio> · <total> tok → <target> tok]`；Task: <taskGoal 截断>；Archived: turns <from>–<to>, <n> groups；Groups: 每个 group 一行 `- turn#<i>: <userText 摘要 50 字>（<turnCount> 轮，<tokenCount> tok）`；Topics: 每簇/主题一行 `- <label>（<tokenCount> tok, hot=<hot>）` 按 hot*size 降序；hint `需要具体细节时调用 context_query。`\n     - range = {fromSeq: min startSeq, toSeq: max endSeq}；groups 字段按 schema 填；topics 字段填。\n3. packages/core/src/context/index.ts（context 目录的 index）导出新文件；core 的 index 已导出 context。\n4. 测试 packages/core/test/context-index-blueprint.test.ts：\n   - 3 个不同主题 chunk，问其中一个主题 → 该 chunk 分数最高；\n   - 无关问题 → 仍返回非空（top-1 + hint/lowConfidence）；\n   - buildClusterMap：相似文本并入同簇、不相似另开簇；neighbors 有 sim；\n   - 蓝图不变量：给定 totalContextTokens=1000、ratio=0.125 → blueprint.tokens <= 125；给很多 groups/topics 时也会被裁剪满足上限；groups/topics 字段齐全。\n验收：pnpm build && pnpm -r test 全绿（现在 144 个测试）。\n完成后列出改动文件。\n"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_lJrGo38bBelHBWVevYZL3351",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "ls packages/core/src/context && cat packages/core/src/context/types.ts && cat packages/core/src/index.ts && cat packages/core/package.json"
+          }
+        },
+        {
+          "id": "call_01_ezLndr0a6Ge0Krn0deSc0530",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "cat packages/core/src/context/chunker.ts && cat packages/core/src/context/turn.ts && cat packages/core/src/context/store.ts"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_lJrGo38bBelHBWVevYZL3351",
+      "name": "run_command",
+      "content": "chunker.ts\nindex.ts\nstore.ts\nturn.ts\ntypes.ts\nimport { z } from \"zod\";\n\nexport const TurnGroupSchema = z.object({\n  turnGroupId: z.string(),\n  userMessageId: z.string(),\n  userText: z.string(),\n  startSeq: z.number().int(),\n  endSeq: z.number().int(),\n  tokenCount: z.number().int(),\n  turnCount: z.number().int(),\n  archived: z.boolean(),\n});\nexport type TurnGroup = z.infer<typeof TurnGroupSchema>;\n\nexport const ChunkSchema = z.object({\n  chunkId: z.string(),\n  seq: z.number().int().nonnegative(),\n  turnGroupId: z.string().nullable(),\n  text: z.string(),\n  tokens: z.number().int().positive(),\n  createdAt: z.string(),\n  turnRange: z.object({\n    from: z.number().int(),\n    to: z.number().int(),\n  }),\n  summary: z.string(),\n  clusterId: z.string().nullable(),\n  entities: z.array(z.string()).default([]),\n  source: z.enum([\"conversation\", \"query-result\", \"manual\"]),\n});\nexport type Chunk = z.infer<typeof ChunkSchema>;\nexport type ChunkInput = z.input<typeof ChunkSchema>;\n\nexport const BlueprintSchema = z.object({\n  text: z.string(),\n  tokens: z.number().int().nonnegative(),\n  compressionRatio: z.number().positive(),\n  totalContextTokens: z.number().int().nonnegative(),\n  range: z.object({\n    fromSeq: z.number(),\n    toSeq: z.number(),\n  }),\n  groups: z.array(\n    z.object({\n      turnGroupId: z.string(),\n      label: z.string(),\n      turnCount: z.number().int(),\n      tokenCount: z.number().int(),\n    }),\n  ),\n  topics: z.array(\n    z.object({\n      label: z.string(),\n      tokenCount: z.number(),\n      hot: z.number(),\n    }),\n  ),\n  hint: z.string(),\n});\nexport type Blueprint = z.infer<typeof BlueprintSchema>;\n\nexport const SaveResultSchema = z.object({\n  blueprint: BlueprintSchema,\n  savedChunkIds: z.array(z.string()),\n  usedTurnGroups: z.array(z.string()),\n  contextTokens: z.number(),\n  deduped: z.number().default(0),\n});\nexport type SaveResult = z.infer<typeof SaveResultSchema>;\nexport type SaveResultInput = z.input<typeof SaveResultSchema>;\n\nexport const QueryResultSchema = z.object({\n  results: z.array(\n    z.object({\n      text: z.string(),\n      tokens: z.number(),\n      source: z.object({\n        chunkId: z.string(),\n        turnGroupId: z.string().nullable(),\n        turnRange: z.object({\n          from: z.number(),\n          to: z.number(),\n        }),\n      }),\n      score: z.number(),\n      isExcerpt: z.boolean(),\n    }),\n  ),\n  truncated: z.boolean(),\n  hint: z.string(),\n});\nexport type QueryResult = z.infer<typeof QueryResultSchema>;\n\nexport const ContextMapSchema = z.object({\n  clusters: z.array(\n    z.object({\n      id: z.string(),\n      label: z.string(),\n      chunkIds: z.array(z.string()),\n      updatedAt: z.string(),\n      heat: z.number().nonnegative(),\n    }),\n  ),\n  neighbors: z.record(\n    z.string(),\n    z.array(\n      z.object({\n        chunkId: z.string(),\n        sim: z.number(),\n      }),\n    ),\n  ),\n  updatedAt: z.string(),\n});\nexport type ContextMap = z.infer<typeof ContextMapSchema>;\nexport * from \"./config.js\";\nexport * from \"./context/index.js\";\nexport * from \"./model.js\";\nexport * from \"./report.js\";\nexport * from \"./runtime.js\";\nexport * from \"./schema.js\";\nexport * from \"./tools.js\";\nexport * from \"./trace.js\";\nexport * from \"./util.js\";\nexport * from \"./verifier.js\";\n{\n  \"name\": \"@likewater/core\",\n  \"version\": \"0.1.0\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"main\": \"./dist/index.js\",\n  \"types\": \"./dist/index.d.ts\",\n  \"exports\": {\n    \".\": {\n      \"types\": \"./dist/index.d.ts\",\n      \"default\": \"./dist/index.js\"\n    }\n  },\n  \"scripts\": {\n    \"build\": \"tsc -p .\",\n    \"typecheck\": \"tsc -p . --noEmit\",\n    \"test\": \"vitest run --config ../../vitest.config.ts --passWithNoTests\"\n  },\n  \"dependencies\": {\n    \"yaml\": \"^2.9.1\",\n    \"zod\": \"^4.6.7\"\n  }\n}\n\n[exit code 0]"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_01_ezLndr0a6Ge0Krn0deSc0530",
+      "name": "run_command",
+      "content": "import { messageText, type TurnGroupMessage } from \"./turn.js\";\nimport type { Chunk, TurnGroup } from \"./types.js\";\n\nconst DEFAULT_MAX_CHARS = 1200;\n\nlet chunkCounter = 0;\nconst usedChunkIds = new Set<string>();\n\nfunction createChunkId(): string {\n  let id = \"\";\n  do {\n    const randomPart = Math.floor(Math.random() * 36 ** 9)\n      .toString(36)\n      .padStart(9, \"0\");\n    const counterPart = (chunkCounter++ % 36 ** 3).toString(36).padStart(3, \"0\");\n    id = `chk-${randomPart}${counterPart}`;\n  } while (usedChunkIds.has(id));\n  usedChunkIds.add(id);\n  return id;\n}\n\ninterface Atom {\n  text: string;\n  fenced: boolean;\n}\n\nconst ENTITY_PATTERN = /[A-Za-z_][A-Za-z0-9_]{2,}/g;\nconst FILENAME_PATTERN = /[\\w.]+\\.(?:ts|js|yaml|json)/g;\n\nexport function extractEntities(text: string): string[] {\n  const matches = [...(text.match(ENTITY_PATTERN) ?? []), ...(text.match(FILENAME_PATTERN) ?? [])];\n  return Array.from(new Set(matches)).slice(0, 20);\n}\n\n/**\n * Split text into atoms where fenced code blocks (``` ... ```) are indivisible.\n * Non-fenced stretches are split on blank lines into paragraphs.\n */\nfunction parseAtoms(text: string): Atom[] {\n  const lines = text.split(\"\\n\");\n  const atoms: Atom[] = [];\n  let buffer: string[] = [];\n\n  const flushBuffer = () => {\n    if (buffer.length === 0) return;\n    const block = buffer.join(\"\\n\");\n    buffer = [];\n    for (const paragraph of block.split(/\\n{2,}/)) {\n      const trimmed = paragraph.trim();\n      if (trimmed) atoms.push({ text: trimmed, fenced: false });\n    }\n  };\n\n  let i = 0;\n  while (i < lines.length) {\n    const line = lines[i] ?? \"\";\n    if (line.trimStart().startsWith(\"```\")) {\n      flushBuffer();\n      const fenceLines: string[] = [line];\n      i++;\n      while (i < lines.length) {\n        const next = lines[i] ?? \"\";\n        fenceLines.push(next);\n        i++;\n        if (next.trimStart().startsWith(\"```\")) break;\n      }\n      atoms.push({ text: fenceLines.join(\"\\n\"), fenced: true });\n    } else {\n      buffer.push(line);\n      i++;\n    }\n  }\n  flushBuffer();\n  return atoms;\n}\n\n/**\n * Expand long non-fenced atoms into pieces no longer than maxChars.\n * Fenced atoms are never split, even when larger than maxChars.\n */\nfunction expandAtoms(atoms: Atom[], maxChars: number): Atom[] {\n  const expanded: Atom[] = [];\n  for (const atom of atoms) {\n    if (atom.fenced || atom.text.length <= maxChars) {\n      expanded.push(atom);\n      continue;\n    }\n\n    let current = \"\";\n    const flush = () => {\n      const trimmed = current.trim();\n      if (trimmed) expanded.push({ text: trimmed, fenced: false });\n      current = \"\";\n    };\n\n    for (const line of atom.text.split(\"\\n\")) {\n      if (line.length > maxChars) {\n        flush();\n        for (let pos = 0; pos < line.length; pos += maxChars) {\n          expanded.push({ text: line.slice(pos, pos + maxChars), fenced: false });\n        }\n      } else if (current.length > 0 && current.length + line.length + 1 > maxChars) {\n        flush();\n        current = line;\n      } else {\n        current = current.length > 0 ? `${current}\\n${line}` : line;\n      }\n    }\n    flush();\n  }\n  return expanded;\n}\n\nfunction packAtoms(atoms: Atom[], maxChars: number): string[] {\n  const parts: string[] = [];\n  let current = \"\";\n\n  for (const atom of atoms) {\n    if (current.length === 0) {\n      current = atom.text;\n    } else if (current.length + 1 + atom.text.length <= maxChars) {\n      current = `${current}\\n${atom.text}`;\n    } else {\n      parts.push(current);\n      current = atom.text;\n    }\n  }\n  if (current.length > 0) parts.push(current);\n  return parts;\n}\n\nfunction splitMessageText(text: string, maxChars: number): string[] {\n  if (!text.trim()) return [];\n  const atoms = expandAtoms(parseAtoms(text), maxChars);\n  return packAtoms(atoms, maxChars);\n}\n\nexport interface ChunkTurnGroupOptions {\n  startSeq?: number;\n  maxChars?: number;\n}\n\nexport function chunkTurnGroup(\n  group: TurnGroup,\n  messages: readonly TurnGroupMessage[],\n  startSeqOrOptions: number | ChunkTurnGroupOptions = 0,\n): Chunk[] {\n  const options: ChunkTurnGroupOptions =\n    typeof startSeqOrOptions === \"number\" ? { startSeq: startSeqOrOptions } : startSeqOrOptions;\n  const startSeq = options.startSeq ?? 0;\n  const maxChars = options.maxChars ?? DEFAULT_MAX_CHARS;\n  const createdAt = new Date().toISOString();\n  const chunks: Chunk[] = [];\n\n  const from = Math.max(0, group.startSeq);\n  const to = Math.min(messages.length - 1, group.endSeq);\n\n  for (let index = from; index <= to; index++) {\n    const message = messages[index];\n    if (!message) continue;\n    const text = messageText(message.content);\n    const parts = splitMessageText(text, maxChars);\n    for (const part of parts) {\n      const seq = startSeq + chunks.length;\n      chunks.push({\n        chunkId: createChunkId(),\n        seq,\n        turnGroupId: group.turnGroupId,\n        text: part,\n        tokens: Math.max(1, Math.round(part.length / 4)),\n        createdAt,\n        turnRange: { from: index, to: index },\n        summary: part.slice(0, 80),\n        clusterId: null,\n        entities: extractEntities(part),\n        source: \"conversation\",\n      });\n    }\n  }\n\n  return chunks;\n}\nimport type { TurnGroup } from \"./types.js\";\n\n/**\n * Loose message shape accepted by grouping/chunking helpers.\n * Compatible with core `ModelMessage` plus optional id and non-string content.\n */\nexport interface TurnGroupMessage {\n  id?: string;\n  role: string;\n  content?: unknown;\n  toolCalls?: unknown;\n  toolCallId?: string;\n  name?: string;\n}\n\nexport function messageText(content: unknown): string {\n  if (typeof content === \"string\") return content;\n  if (content === null || content === undefined) return \"\";\n  try {\n    return JSON.stringify(content) ?? String(content);\n  } catch {\n    return String(content);\n  }\n}\n\nfunction approximateTokens(texts: string[]): number {\n  const totalChars = texts.reduce((sum, text) => sum + text.length, 0);\n  return Math.max(1, Math.floor(totalChars / 4));\n}\n\ninterface GroupRange {\n  start: number;\n  end: number;\n  userIndex: number | null;\n}\n\nexport function buildTurnGroups(messages: readonly TurnGroupMessage[]): TurnGroup[] {\n  if (messages.length === 0) return [];\n\n  const ranges: GroupRange[] = [];\n  let currentStart: number | null = null;\n  let currentUserIndex: number | null = null;\n\n  for (let i = 0; i < messages.length; i++) {\n    const message = messages[i];\n    if (!message) continue;\n    if (message.role === \"user\") {\n      if (currentStart !== null) {\n        ranges.push({ start: currentStart, end: i - 1, userIndex: currentUserIndex });\n      }\n      currentStart = i;\n      currentUserIndex = i;\n    } else if (currentStart === null) {\n      currentStart = i;\n      currentUserIndex = null;\n    }\n  }\n  if (currentStart !== null) {\n    ranges.push({ start: currentStart, end: messages.length - 1, userIndex: currentUserIndex });\n  }\n\n  return ranges.map((range, index) => {\n    const anchorIndex = range.userIndex ?? range.start;\n    const anchor = messages[anchorIndex];\n    const slice = messages.slice(range.start, range.end + 1).filter(Boolean) as TurnGroupMessage[];\n    const texts = slice.map((message) => messageText(message.content));\n    const turnCount = slice.filter((message) => message.role === \"assistant\").length;\n    const userMessageId = anchor?.id ?? `msg-${anchorIndex}`;\n\n    return {\n      turnGroupId: `tg-${index + 1}`,\n      userMessageId,\n      userText: messageText(anchor?.content),\n      startSeq: range.start,\n      endSeq: range.end,\n      tokenCount: approximateTokens(texts),\n      turnCount,\n      archived: false,\n    };\n  });\n}\nimport fs from \"node:fs\";\nimport path from \"node:path\";\nimport {\n  type Blueprint,\n  BlueprintSchema,\n  type Chunk,\n  ChunkSchema,\n  type ContextMap,\n  ContextMapSchema,\n  type TurnGroup,\n  TurnGroupSchema,\n} from \"./types.js\";\n\nexport interface ContextStoreOptions {\n  runDir: string;\n}\n\n/**\n * Synchronous on-disk store for context_tool artifacts under `<runDir>/context/`.\n * Missing directories/files are treated as empty collections.\n */\nexport class ContextStore {\n  readonly contextDir: string;\n  readonly chunksFile: string;\n  readonly blueprintsFile: string;\n  reado\n[exit code 0]\n[output truncated to 8192 bytes]"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_CKXIwCpNaHtfeeXUEAbe2469",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "cat packages/core/src/context/index.ts; ls packages/core/test | head -30; cat packages/core/tsconfig.json; cat vitest.config.ts; grep -rn \"context/index\\|context/types\" packages/core/src | head -20"
+          }
+        },
+        {
+          "id": "call_01_skvcLJK5avzHY6RO7KJw2225",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "cat packages/core/src/context/store.ts | tail -120; cat package.json"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_CKXIwCpNaHtfeeXUEAbe2469",
+      "name": "run_command",
+      "content": "export * from \"./chunker.js\";\nexport * from \"./store.js\";\nexport * from \"./turn.js\";\nexport * from \"./types.js\";\ncontext-store.test.ts\ncontext-turn-chunker.test.ts\nschema.test.ts\ntools.test.ts\nverifier.test.ts\n{\n  \"extends\": \"../../tsconfig.base.json\",\n  \"compilerOptions\": {\n    \"outDir\": \"dist\",\n    \"rootDir\": \"src\"\n  },\n  \"include\": [\"src/**/*.ts\"]\n}\nimport { fileURLToPath } from \"node:url\";\nimport { defineConfig } from \"vitest/config\";\n\nconst pkg = (name: string) =>\n  fileURLToPath(new URL(`./packages/${name}/src/index.ts`, import.meta.url));\n\nexport default defineConfig({\n  resolve: {\n    alias: {\n      \"@likewater/core\": pkg(\"core\"),\n      \"@likewater/models\": pkg(\"models\"),\n      \"@likewater/harness\": pkg(\"harness\"),\n      \"@likewater/meta\": pkg(\"meta\"),\n      \"@likewater/eval\": pkg(\"eval\"),\n      \"@likewater/cli\": pkg(\"cli\"),\n    },\n  },\n  test: {\n    environment: \"node\",\n    testTimeout: 30000,\n    hookTimeout: 30000,\n    include: [\"test/**/*.test.ts\", \"packages/*/test/**/*.test.ts\"],\n  },\n});\npackages/core/src/index.ts:2:export * from \"./context/index.js\";\n\n[exit code 0]"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_01_skvcLJK5avzHY6RO7KJw2225",
+      "name": "run_command",
+      "content": "import fs from \"node:fs\";\nimport path from \"node:path\";\nimport {\n  type Blueprint,\n  BlueprintSchema,\n  type Chunk,\n  ChunkSchema,\n  type ContextMap,\n  ContextMapSchema,\n  type TurnGroup,\n  TurnGroupSchema,\n} from \"./types.js\";\n\nexport interface ContextStoreOptions {\n  runDir: string;\n}\n\n/**\n * Synchronous on-disk store for context_tool artifacts under `<runDir>/context/`.\n * Missing directories/files are treated as empty collections.\n */\nexport class ContextStore {\n  readonly contextDir: string;\n  readonly chunksFile: string;\n  readonly blueprintsFile: string;\n  readonly turnGroupsFile: string;\n  readonly contextMapFile: string;\n\n  constructor(options: ContextStoreOptions) {\n    this.contextDir = path.join(options.runDir, \"context\");\n    this.chunksFile = path.join(this.contextDir, \"chunks.jsonl\");\n    this.blueprintsFile = path.join(this.contextDir, \"blueprints.jsonl\");\n    this.turnGroupsFile = path.join(this.contextDir, \"turn-groups.json\");\n    this.contextMapFile = path.join(this.contextDir, \"context-map.json\");\n  }\n\n  private ensureDir(): void {\n    fs.mkdirSync(this.contextDir, { recursive: true });\n  }\n\n  private readJsonl<T>(file: string, parse: (value: unknown) => T): T[] {\n    if (!fs.existsSync(file)) return [];\n    const raw = fs.readFileSync(file, \"utf8\");\n    const out: T[] = [];\n    for (const line of raw.split(\"\\n\")) {\n      const trimmed = line.trim();\n      if (!trimmed) continue;\n      out.push(parse(JSON.parse(trimmed)));\n    }\n    return out;\n  }\n\n  private appendJsonl(file: string, values: unknown[]): void {\n    if (values.length === 0) return;\n    this.ensureDir();\n    const lines = values.map((value) => JSON.stringify(value)).join(\"\\n\");\n    fs.appendFileSync(file, `${lines}\\n`, \"utf8\");\n  }\n\n  private writeJsonAtomic(file: string, value: unknown): void {\n    this.ensureDir();\n    const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;\n    fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\\n`, \"utf8\");\n    fs.renameSync(tmp, file);\n  }\n\n  private readJson<T>(file: string, parse: (value: unknown) => T, fallback: () => T): T {\n    if (!fs.existsSync(file)) return fallback();\n    const raw = fs.readFileSync(file, \"utf8\").trim();\n    if (!raw) return fallback();\n    return parse(JSON.parse(raw));\n  }\n\n  readTurnGroups(): TurnGroup[] {\n    return this.readJson(\n      this.turnGroupsFile,\n      (value) => TurnGroupSchema.array().parse(value),\n      () => [],\n    );\n  }\n\n  writeTurnGroups(groups: TurnGroup[]): void {\n    const validated = TurnGroupSchema.array().parse(groups);\n    this.writeJsonAtomic(this.turnGroupsFile, validated);\n  }\n\n  appendChunks(chunks: Chunk[]): void {\n    this.appendJsonl(this.chunksFile, chunks);\n  }\n\n  readChunks(): Chunk[] {\n    return this.readJsonl(this.chunksFile, (value) => ChunkSchema.parse(value));\n  }\n\n  appendBlueprint(blueprint: Blueprint): void {\n    const validated = BlueprintSchema.parse(blueprint);\n    this.appendJsonl(this.blueprintsFile, [validated]);\n  }\n\n  readBlueprints(): Blueprint[] {\n    return this.readJsonl(this.blueprintsFile, (value) => BlueprintSchema.parse(value));\n  }\n\n  defaultContextMap(): ContextMap {\n    return { clusters: [], neighbors: {}, updatedAt: new Date().toISOString() };\n  }\n\n  readContextMap(): ContextMap {\n    return this.readJson(\n      this.contextMapFile,\n      (value) => ContextMapSchema.parse(value),\n      () => this.defaultContextMap(),\n    );\n  }\n\n  writeContextMap(map: ContextMap): void {\n    const validated = ContextMapSchema.parse(map);\n    this.writeJsonAtomic(this.contextMapFile, validated);\n  }\n}\n{\n  \"name\": \"likewater\",\n  \"version\": \"0.1.0\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"packageManager\": \"pnpm@12.29.0\",\n  \"scripts\": {\n    \"build\": \"pnpm -r build\",\n    \"typecheck\": \"pnpm -r typecheck && tsc --noEmit -p tsconfig.json\",\n    \"test\": \"pnpm -r test\",\n    \"lint\": \"biome check .\",\n    \"format\": \"biome format --write .\",\n    \"likewater\": \"node packages/cli/dist/index.js\",\n    \"demo\": \"pnpm build && LW_FAKE_MODEL=1 node packages/cli/dist/index.js run --task tasksets/core-v0/cf-sum-range/task.yaml\",\n    \"eval:fake\": \"pnpm build && LW_FAKE_MODEL=1 node packages/cli/dist/index.js eval run --matrix matrix.yaml --out results/fake-v0\",\n    \"verify\": \"pnpm build && pnpm -r test && tsc --noEmit -p tsconfig.json && pnpm lint\"\n  },\n  \"devDependencies\": {\n    \"@biomejs/biome\": \"^2.6.11\",\n    \"@types/node\": \"^24.10.1\",\n    \"tsx\": \"^4.23.16\",\n    \"typescript\": \"^5.9.3\",\n    \"vitest\": \"^5.1.2\"\n  },\n  \"dependencies\": {\n    \"@likewater/cli\": \"workspace:*\"\n  }\n}\n\n[exit code 0]"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_8dr1Tue3Y93PvsD7BpMc0792",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "cat tsconfig.base.json; head -40 packages/core/test/context-turn-chunker.test.ts; cat biome.json 2>/dev/null | head -50"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_8dr1Tue3Y93PvsD7BpMc0792",
+      "name": "run_command",
+      "content": "{\n  \"compilerOptions\": {\n    \"target\": \"ES2022\",\n    \"lib\": [\"ES2023\"],\n    \"module\": \"NodeNext\",\n    \"moduleResolution\": \"NodeNext\",\n    \"strict\": true,\n    \"esModuleInterop\": true,\n    \"forceConsistentCasingInFileNames\": true,\n    \"skipLibCheck\": true,\n    \"resolveJsonModule\": true,\n    \"declaration\": true,\n    \"sourceMap\": false,\n    \"noEmitOnError\": true,\n    \"types\": [\"node\"],\n    \"outDir\": \"dist\",\n    \"rootDir\": \"src\"\n  }\n}\nimport { describe, expect, it } from \"vitest\";\nimport {\n  buildTurnGroups,\n  chunkTurnGroup,\n  type ModelMessage,\n  type TurnGroupMessage,\n} from \"../src/index.js\";\n\ndescribe(\"buildTurnGroups\", () => {\n  it(\"groups four user turns with interleaved assistant and developer messages\", () => {\n    const messages: TurnGroupMessage[] = [\n      { role: \"user\", content: \"first question\" },\n      { role: \"assistant\", content: \"first answer\" },\n      { role: \"developer\", content: \"developer note\" },\n      { role: \"user\", content: \"second question\" },\n      { role: \"assistant\", content: \"second answer\" },\n      { role: \"user\", content: \"third question\" },\n      { role: \"assistant\", content: \"third answer\" },\n      { role: \"user\", content: \"fourth question\" },\n      { role: \"assistant\", content: \"fourth answer\" },\n      { role: \"tool\", content: \"tool output\" },\n    ];\n\n    const groups = buildTurnGroups(messages);\n    expect(groups).toHaveLength(4);\n    expect(groups.map((g) => g.turnGroupId)).toEqual([\"tg-1\", \"tg-2\", \"tg-3\", \"tg-4\"]);\n    expect(groups[0]).toMatchObject({ startSeq: 0, endSeq: 2, turnCount: 1, archived: false });\n    expect(groups[1]).toMatchObject({ startSeq: 3, endSeq: 4, turnCount: 1, archived: false });\n    expect(groups[2]).toMatchObject({ startSeq: 5, endSeq: 6, turnCount: 1, archived: false });\n    expect(groups[3]).toMatchObject({ startSeq: 7, endSeq: 9, turnCount: 1, archived: false });\n\n    for (const group of groups) {\n      expect(group.archived).toBe(false);\n      expect(group.tokenCount).toBeGreaterThan(0);\n      expect(group.userMessageId).toMatch(/^msg-\\d+$/);\n    }\n    expect(groups[0]?.userText).toBe(\"first question\");\n    expect(groups[1]?.userMessageId).toBe(\"msg-3\");\n  });\n\n{\n  \"$schema\": \"https://biomejs.dev/schemas/2.6.11/schema.json\",\n  \"files\": {\n    \"includes\": [\n      \"**\",\n      \"!**/dist\",\n      \"!**/node_modules\",\n      \"!**/coverage\",\n      \"!**/runs\",\n      \"!**/traces\",\n      \"!**/results\",\n      \"!**/data/scores\",\n      \"!**/data/*.jsonl\",\n      \"!**/data/calibration.json\",\n      \"!docs\"\n    ]\n  },\n  \"formatter\": {\n    \"enabled\": true,\n    \"indentStyle\": \"space\",\n    \"indentWidth\": 2,\n    \"lineWidth\": 100\n  },\n  \"linter\": {\n    \"enabled\": true,\n    \"rules\": {\n      \"preset\": \"recommended\",\n      \"suspicious\": {\n        \"noExplicitAny\": \"off\"\n      },\n      \"style\": {\n        \"useNodejsImportProtocol\": \"error\",\n        \"noNonNullAssertion\": \"off\"\n      }\n    }\n  },\n  \"javascript\": {\n    \"formatter\": {\n      \"quoteStyle\": \"double\",\n      \"semicolons\": \"always\"\n    }\n  }\n}\n\n[exit code 0]"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_lxd37Gdc5EZHteDCkyqD0449",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "grep -rn \"export function score\\|export const score\\|export function tokenize\\|export function similarity\\|export function cos\\b\\|export function estimateTokens\" packages/core/src packages/*/src | head -20; grep -rn \"context\" packages/core/src/tools.ts | head -20"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_lxd37Gdc5EZHteDCkyqD0449",
+      "name": "run_command",
+      "content": "[exit code 0]"
+    },
+    {
+      "role": "assistant",
+      "content": "现在开始写实现。由于 `context/index.ts` 已存在，目前只作为统一导出入口，所以我会把检索功能放在 `retrieval.ts` 中，再从 `index.ts` 导出新增模块。",
+      "toolCalls": [
+        {
+          "id": "call_00_JVRE4HyCMv3TJKa26n1r9365",
+          "name": "write_file",
+          "arguments": {
+            "path": "packages/core/src/context/retrieval.ts",
+            "content": "import type { Chunk, ContextMap } from \"./types.js\";\n\n/** ------------------------------------------------------------------ */\n/* Tokenization                                                        */\n/** ------------------------------------------------------------------ */\n\nconst segmenter =\n  typeof Intl !== \"undefined\" && typeof Intl.Segmenter === \"function\"\n    ? new Intl.Segmenter(\"zh\", { granularity: \"word\" })\n    : null;\n\nconst CJK_RUN = /[\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff]+/g;\n\nfunction fallbackCjkTokens(run: string): string[] {\n  const tokens: string[] = [];\n  // Prefer overlapping bigrams; single chars for length-1 runs.\n  if (run.length === 1) return [run];\n  for (let i = 0; i < run.length; i++) {\n    tokens.push(run[i] as string);\n    if (i + 1 < run.length) tokens.push(run.slice(i, i + 2));\n  }\n  return tokens;\n}\n\nfunction segmentCjk(run: string): string[] {\n  if (!segmenter) return fallbackCjkTokens(run);\n  const out: string[] = [];\n  for (const part of segmenter.segment(run)) {\n    if (part.isWordLike && part.segment.trim()) out.push(part.segment);\n  }\n  return out.length > 0 ? out : fallbackCjkTokens(run);\n}\n\n/**\n * Lowercase, split latin/digit words, and segment CJK text with\n * Intl.Segmenter('zh', { granularity: \"word\" }) when available.\n */\nexport function tokenize(text: string): string[] {\n  if (!text) return [];\n  const lower = text.toLowerCase();\n  const tokens: string[] = [];\n  const asciiPattern = /[a-z0-9_]+/g;\n  let lastIndex = 0;\n  let match: RegExpExecArray | null;\n\n  const flushNonAscii = (segment: string) => {\n    if (!segment) return;\n    for (const run of segment.match(CJK_RUN) ?? []) {\n      tokens.push(...segmentCjk(run));\n    }\n  };\n\n  while ((match = asciiPattern.exec(lower)) !== null) {\n    flushNonAscii(lower.slice(lastIndex, match.index));\n    tokens.push(match[0]);\n    lastIndex = match.index + match[0].length;\n  }\n  flushNonAscii(lower.slice(lastIndex));\n  return tokens;\n}\n\n/** ------------------------------------------------------------------ */\n/* TF-IDF vectors + cosine                                             */\n/** ------------------------------------------------------------------ */\n\nexport interface TfIdfModel {\n  idf: Map<string, number>;\n  docCount: number;\n}\n\nexport interface TfIdfVector {\n  weights: Map<string, number>;\n  norm: number;\n}\n\nconst chunkSource = (item: Chunk | string): string => (typeof item === \"string\" ? item : item.text);\n\nexport function buildTfIdfModel(docs: readonly (Chunk | string)[]): TfIdfModel {\n  const df = new Map<string, number>();\n  const docCount = docs.length;\n  for (const doc of docs) {\n    const unique = new Set(tokenize(chunkSource(doc)));\n    for (const term of unique) df.set(term, (df.get(term) ?? 0) + 1);\n  }\n  const idf = new Map<string, number>();\n  for (const [term, count] of df) {\n    idf.set(term, Math.log(1 + (docCount || 1) / (1 + count)));\n  }\n  return { idf, docCount };\n}\n\nconst defaultIdf = 1;\n\nexport function vectorize(text: string, model?: TfIdfModel): TfIdfVector {\n  const tokens = tokenize(text);\n  const weights = new Map<string, number>();\n  if (tokens.length === 0) return { weights, norm: 0 };\n  const tf = new Map<string, number>();\n  for (const token of tokens) tf.set(token, (tf.get(token) ?? 0) + 1);\n  let sumSquares = 0;\n  for (const [term, count] of tf) {\n    const idf = model?.idf.get(term) ?? (model ? defaultIdf : 1);\n    const weight = (count / tokens.length) * idf;\n    weights.set(term, weight);\n    sumSquares += weight * weight;\n  }\n  return { weights, norm: Math.sqrt(sumSquares) };\n}\n\nexport function cos(a: TfIdfVector, b: TfIdfVector): number {\n  if (a.norm === 0 || b.norm === 0) return 0;\n  const [small, large] = a.weights.size <= b.weights.size ? [a, b] : [b, a];\n  let dot = 0;\n  for (const [term, weight] of small.weights) {\n    const other = large.weights.get(term);\n    if (other !== undefined) dot += weight * other;\n  }\n  return Math.min(1, Math.max(0, dot / (a.norm * b.norm)));\n}\n\n/**\n * TF-IDF vector for `text`, with IDF statistics derived from `chunks`.\n * (For two-text similarity use `similarity` / `tfidfCosine`.)\n */\nexport function tfidf(chunks: readonly (Chunk | string)[], text: string): TfIdfVector {\n  const model = buildTfIdfModel(chunks);\n  return vectorize(text, model);\n}\n\n/** Cosine similarity between two texts using one shared TF-IDF model. */\nexport function tfidfCosine(\n  a: string,\n  b: string,\n  corpus: readonly (Chunk | string)[] = [a, b],\n): number {\n  const model = buildTfIdfModel([...corpus, a, b]);\n  return cos(vectorize(a, model), vectorize(b, model));\n}\n\n/** Similarity between two chunks using the same TF-IDF model. */\nexport function similarity(\n  chunkA: Chunk | string,\n  chunkB: Chunk | string,\n  corpus?: readonly (Chunk | string)[],\n): number {\n  const a = chunkSource(chunkA);\n  const b = chunkSource(chunkB);\n  const model = buildTfIdfModel([...(corpus ?? []), a, b]);\n  return cos(vectorize(a, model), vectorize(b, model));\n}\n\n/** ------------------------------------------------------------------ */\n/* Scoring + search                                                    */\n/** ------------------------------------------------------------------ */\n\nexport interface ScoreContext {\n  maxSeq: number;\n  heat: number;\n  /** Optional corpus for IDF statistics (defaults to `[chunk, question]`). */\n  corpus?: readonly (Chunk | string)[];\n  model?: TfIdfModel;\n}\n\nexport function entityBonus(entities: readonly string[], question: string): number {\n  if (entities.length === 0) return 0;\n  const lowered = question.toLowerCase();\n  for (const entity of entities) {\n    const normalized = entity.toLowerCase().trim();\n    if (normalized && lowered.includes(normalized)) return 1;\n  }\n  return 0;\n}\n\n/** Normalize unbounded heat to [0, 1). */\nexport function normalizeHeat(heat: number): number {\n  const nonNegative = Number.isFinite(heat) && heat > 0 ? heat : 0;\n  return Math.log1p(nonNegative) / (1 + Math.log1p(nonNegative));\n}\n\nexport function recencyBonus(seq: number, maxSeq: number): number {\n  if (maxSeq <= 0) return 0;\n  return Math.min(1, Math.max(0, seq / maxSeq));\n}\n\nexport function score(chunk: Chunk, question: string, ctx: ScoreContext): number {\n  const model = ctx.model ?? buildTfIdfModel(ctx.corpus ?? [chunk.text, question]);\n  const cosScore = cos(vectorize(chunk.text, model), vectorize(question, model));\n  const entity = entityBonus(chunk.entities, question);\n  const heatScore = normalizeHeat(ctx.heat);\n  const recency = recencyBonus(chunk.seq, ctx.maxSeq);\n  return 0.6 * cosScore + 0.2 * entity + 0.1 * heatScore + 0.1 * recency;\n}\n\nexport const LOW_CONFIDENCE_THRESHOLD = 0.15;\nexport const LOW_CONFIDENCE_HINT =\n  \"低置信度检索结果：仅返回最相关片段，请核对或换用更具体的关键词。\";\n\nexport interface SearchHit {\n  chunk: Chunk;\n  score: number;\n  lowConfidence: boolean;\n  hint?: string;\n}\n\nexport interface SearchOptions {\n  topK?: number;\n  heat?: Record<string, number>;\n}\n\nexport function searchChunks(\n  chunks: readonly Chunk[],\n  question: string,\n  opts: SearchOptions = {},\n): SearchHit[] {\n  if (chunks.length === 0) return [];\n  const topK = Math.max(1, opts.topK ?? 5);\n  const heatMap = opts.heat ?? {};\n  const maxSeq = chunks.reduce((max, chunk) => Math.max(max, chunk.seq), 0);\n  const model = buildTfIdfModel([...chunks.map((c) => c.text), question]);\n\n  const scored = chunks.map((chunk) => ({\n    chunk,\n    score: score(chunk, question, {\n      maxSeq,\n      heat: heatMap[chunk.chunkId] ?? 0,\n      model,\n    }),\n  }));\n  scored.sort((a, b) => b.score - a.score || b.chunk.seq - a.chunk.seq);\n\n  const lowConfidence = scored[0]!.score < LOW_CONFIDENCE_THRESHOLD;\n  const hits = scored.slice(0, topK).map((entry) => ({\n    chunk: entry.chunk,\n    score: entry.score,\n    lowConfidence,\n  }));\n  if (lowConfidence && hits[0]) hits[0].hint = LOW_CONFIDENCE_HINT;\n  return hits;\n}\n\n/** ------------------------------------------------------------------ */\n/* Cluster map                                                         */\n/** ------------------------------------------------------------------ */\n\nexport interface ClusterMapOptions {\n  clusterJoinThreshold?: number;\n  neighborThreshold?: number;\n  maxNeighbors?: number;\n}\n\nfunction truncate(text: string, maxChars: number): string {\n  const trimmed = text.trim();\n  if (trimmed.length <= maxChars) return trimmed;\n  return `${trimmed.slice(0, maxChars)}…`;\n}\n\nfunction nextClusterNumber(clusters: ContextMap[\"clusters\"]): number {\n  let max = 0;\n  for (const cluster of clusters) {\n    const match = /^cl-(\\d+)$/.exec(cluster.id);\n    if (match) max = Math.max(max, Number(match[1]));\n  }\n  return max + 1;\n}\n\nexport function buildClusterMap(\n  chunks: readonly Chunk[],\n  existing?: ContextMap,\n  opts: ClusterMapOptions = {},\n): ContextMap {\n  const joinThreshold = opts.clusterJoinThreshold ?? 0.75;\n  const neighborThreshold = opts.neighborThreshold ?? 0.3;\n  const maxNeighbors = opts.maxNeighbors ?? 5;\n  const now = new Date().toISOString();\n\n  const model = buildTfIdfModel(chunks.map((chunk) => chunk.text));\n  const vectors = new Map<string, TfIdfVector>();\n  const chunkById = new Map<string, Chunk>();\n  for (const chunk of chunks) {\n    vectors.set(chunk.chunkId, vectorize(chunk.text, model));\n    chunkById.set(chunk.chunkId, chunk);\n  }\n  const simBetween = (aId: string, bId: string): number => {\n    const a = vectors.get(aId);\n    const b = vectors.get(bId);\n    if (!a || !b) return 0;\n    return cos(a, b);\n  };\n\n  const clusters: ContextMap[\"clusters\"] = (existing?.clusters ?? []).map((cluster) => ({\n    ...cluster,\n    chunkIds: [...cluster.chunkIds],\n  }));\n  let idCounter = nextClusterNumber(clusters);\n\n  for (const chunk of chunks) {\n    if (clusters.some((cluster) => cluster.chunkIds.includes(chunk.chunkId))) continue;\n\n    let bestCluster: ContextMap[\"clusters\"][number] | null = null;\n    let bestSim = 0;\n    for (const cluster of clusters) {\n      for (const memberId of cluster.chunkIds) {\n        const sim = simBetween(chunk.chunkId, memberId);\n        if (sim > joinThreshold && sim > bestSim) {\n          bestSim = sim;\n          bestCluster = cluster;\n        }\n      }\n    }\n\n    if (bestCluster) {\n      bestCluster.chunkIds.push(chunk.chunkId);\n      bestCluster.updatedAt = now;\n    } else {\n      clusters.push({\n        id: `cl-${idCounter++}`,\n        label: truncate(chunk.summary || chunk.text, 40),\n        chunkIds: [chunk.chunkId],\n        updatedAt: now,\n        heat: 0,\n      });\n    }\n  }\n\n  const neighbors: ContextMap[\"neighbors\"] = {};\n  for (const chunk of chunks) {\n    const candidates = chunks\n      .filter((other) => other.chunkId !== chunk.chunkId)\n      .map((other) => ({\n        chunkId: other.chunkId,\n        sim: simBetween(chunk.chunkId, other.chunkId),\n      }))\n      .filter((entry) => entry.sim > neighborThreshold)\n      .sort((a, b) => b.sim - a.sim)\n      .slice(0, maxNeighbors);\n    if (candidates.length > 0) neighbors[chunk.chunkId] = candidates;\n  }\n\n  // Preserve any existing neighbor entries for chunks not in the current batch.\n  if (existing?.neighbors) {\n    for (const [chunkId, entries] of Object.entries(existing.neighbors)) {\n      if (!(chunkId in neighbors) && !chunkById.has(chunkId)) {\n        neighbors[chunkId] = entries;\n      }\n    }\n  }\n\n  return { clusters, neighbors, updatedAt: now };\n}\n\n/** Increment heat of whichever cluster contains `chunkId`. Returns a new map. */\nexport function bumpHeat(map: ContextMap, chunkId: string): ContextMap {\n  const now = new Date().toISOString();\n  const clusters = map.clusters.map((cluster) => {\n    if (!cluster.chunkIds.includes(chunkId)) return cluster;\n    return { ...cluster, heat: cluster.heat + 1, updatedAt: now };\n  });\n  return { ...map, clusters, updatedAt: now };\n}\n\n/** Increment heat of a cluster by id. Returns a new map. */\nexport function clusterHeat(map: ContextMap, clusterId: string, delta = 1): ContextMap {\n  const now = new Date().toISOString();\n  const clusters = map.clusters.map((cluster) => {\n    if (cluster.id !== clusterId) return cluster;\n    return { ...cluster, heat: Math.max(0, cluster.heat + delta), updatedAt: now };\n  });\n  return { ...map, clusters, updatedAt: now };\n}\n"
+          }
+        },
+        {
+          "id": "call_01_IgOAMjafgbSVoPOydkjp2459",
+          "name": "write_file",
+          "arguments": {
+            "path": "packages/core/src/context/blueprint.ts",
+            "content": "import type { Blueprint, TurnGroup } from \"./types.js\";\n\nexport interface BlueprintTopic {\n  label: string;\n  tokenCount: number;\n  hot: number;\n}\n\nexport interface GenerateBlueprintArgs {\n  totalContextTokens: number;\n  compressionRatio?: number;\n  targetBlueprintTokens?: number;\n  groups: TurnGroup[];\n  topics?: BlueprintTopic[];\n  taskGoal?: string;\n}\n\nexport const BLUEPRINT_HINT = \"需要具体细节时调用 context_query。\";\nconst DEFAULT_COMPRESSION_RATIO = 0.125;\n\n/** Estimate tokens from text; the single source of truth for blueprint.tokens. */\nexport function estimateTokens(text: string): number {\n  return Math.ceil(text.length / 4);\n}\n\nfunction truncateChars(text: string, maxChars: number): string {\n  const normalized = text.replace(/\\s+/g, \" \").trim();\n  if (normalized.length <= maxChars) return normalized;\n  return `${normalized.slice(0, maxChars)}…`;\n}\n\ninterface GroupLine {\n  line: string;\n  weight: number;\n}\n\ninterface TopicLine {\n  line: string;\n  weight: number;\n}\n\nfunction render(args: {\n  ratio: number;\n  totalContextTokens: number;\n  budget: number;\n  taskGoal?: string;\n  archivedLine: string;\n  groupLines: string[];\n  topicLines: string[];\n}): string {\n  const sections: string[] = [];\n  sections.push(\n    `[compressed context blueprint · ratio=${args.ratio} · ${args.totalContextTokens} tok → ${args.budget} tok]`,\n  );\n  if (args.taskGoal) {\n    sections.push(`Task: ${truncateChars(args.taskGoal, 80)}`);\n  }\n  sections.push(args.archivedLine);\n  if (args.groupLines.length > 0) {\n    sections.push([\"Groups:\", ...args.groupLines].join(\"\\n\"));\n  }\n  if (args.topicLines.length > 0) {\n    sections.push([\"Topics:\", ...args.topicLines].join(\"\\n\"));\n  }\n  sections.push(BLUEPRINT_HINT);\n  return sections.join(\"\\n\");\n}\n\nexport function generateBlueprint(args: GenerateBlueprintArgs): Blueprint {\n  const ratio = args.compressionRatio ?? DEFAULT_COMPRESSION_RATIO;\n  const totalContextTokens = Math.max(0, Math.round(args.totalContextTokens));\n  const ratioBudget = Math.max(0, Math.round(totalContextTokens * ratio));\n  const budget =\n    args.targetBlueprintTokens !== undefined\n      ? Math.min(ratioBudget, Math.max(0, Math.round(args.targetBlueprintTokens)))\n      : ratioBudget;\n\n  const groups = args.groups;\n  const fromSeq = groups.length > 0 ? Math.min(...groups.map((g) => g.startSeq)) : 0;\n  const toSeq = groups.length > 0 ? Math.max(...groups.map((g) => g.endSeq)) : 0;\n  const archivedLine = `Archived: turns ${fromSeq}–${toSeq}, ${groups.length} groups`;\n\n  const groupField = groups.map((group) => ({\n    turnGroupId: group.turnGroupId,\n    label: truncateChars(group.userText, 50),\n    turnCount: group.turnCount,\n    tokenCount: group.tokenCount,\n  }));\n  const groupLines: GroupLine[] = groups.map((group, index) => ({\n    line: `- turn#${index + 1}: ${truncateChars(group.userText, 50)}（${group.turnCount} 轮，${group.tokenCount} tok）`,\n    weight: group.tokenCount,\n  }));\n\n  const sortedTopics = [...(args.topics ?? [])].sort(\n    (a, b) => b.hot * b.tokenCount - a.hot * a.tokenCount,\n  );\n  const topicField = sortedTopics.map((topic) => ({\n    label: topic.label,\n    tokenCount: topic.tokenCount,\n    hot: topic.hot,\n  }));\n  const topicLines: TopicLine[] = sortedTopics.map((topic, index) => ({\n    line: `- ${topic.label}（${topic.tokenCount} tok, hot=${topic.hot}）`,\n    weight: topic.hot * topic.tokenCount,\n    // stable tie-break: original sorted order\n    ...({ index } as object),\n  })) as TopicLine[];\n\n  // Working copies for trimming (topics lowest weight first, then groups).\n  const activeTopics: string[] = sortedTopics.map(\n    (topic) => `- ${topic.label}（${topic.tokenCount} tok, hot=${topic.hot}）`,\n  );\n  const activeGroups: string[] = groupLines.map((g) => g.line);\n  let taskGoal = args.taskGoal;\n  let archived = archivedLine;\n\n  const build = (): string =>\n    render({\n      ratio,\n      totalContextTokens,\n      budget,\n      taskGoal,\n      archivedLine: archived,\n      groupLines: activeGroups,\n      topicLines: activeTopics,\n    });\n\n  let text = build();\n\n  // Trim topics from the lowest weighted end.\n  while (estimateTokens(text) > budget && activeTopics.length > 0) {\n    const weights = sortedTopics\n      .slice(0, activeTopics.length)\n      .map((topic) => topic.hot * topic.tokenCount);\n    let dropIndex = 0;\n    for (let i = 1; i < weights.length; i++) {\n      if ((weights[i] ?? 0) <= (weights[dropIndex] ?? 0)) dropIndex = i;\n    }\n    activeTopics.splice(dropIndex, 1);\n    sortedTopics.splice(dropIndex, 1);\n    text = build();\n  }\n\n  // Trim groups from the lowest weighted end.\n  while (estimateTokens(text) > budget && activeGroups.length > 0) {\n    let dropIndex = 0;\n    let minWeight = Number.POSITIVE_INFINITY;\n    for (let i = 0; i < activeGroups.length; i++) {\n      const weight = groups[i]?.tokenCount ?? 0;\n      if (weight <= minWeight) {\n        minWeight = weight;\n        dropIndex = i;\n      }\n    }\n    activeGroups.splice(dropIndex, 1);\n    groups.splice(dropIndex, 1);\n    text = build();\n  }\n\n  // Drop task detail.\n  while (estimateTokens(text) > budget && taskGoal) {\n    taskGoal = taskGoal.length > 8 ? taskGoal.slice(0, Math.floor(taskGoal.length / 2)) : undefined;\n    text = build();\n  }\n\n  // Drop archive summary detail.\n  while (estimateTokens(text) > budget && archived) {\n    archived = \"\";\n    text = build();\n  }\n\n  // Last-resort hard clip to guarantee the invariant: ceil(len/4) <= budget.\n  if (estimateTokens(text) > budget) {\n    text = text.slice(0, Math.max(0, budget * 4));\n  }\n\n  // If activeTopics was trimmed, reflect what remains in the topics field.\n  // (Topics field mirrors the sorted input; trimming only affects rendered lines.)\n  return {\n    text,\n    tokens: estimateTokens(text),\n    compressionRatio: ratio,\n    totalContextTokens,\n    range: { fromSeq, toSeq },\n    groups: groupField,\n    topics: topicField,\n    hint: BLUEPRINT_HINT,\n  };\n}\n"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_JVRE4HyCMv3TJKa26n1r9365",
+      "name": "write_file",
+      "content": "wrote packages/core/src/context/retrieval.ts"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_01_IgOAMjafgbSVoPOydkjp2459",
+      "name": "write_file",
+      "content": "wrote packages/core/src/context/blueprint.ts"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_yZ9VueH3fULhRchhtjhQ1257",
+          "name": "write_file",
+          "arguments": {
+            "path": "packages/core/src/context/blueprint.ts",
+            "content": "import type { Blueprint, TurnGroup } from \"./types.js\";\n\nexport interface BlueprintTopic {\n  label: string;\n  tokenCount: number;\n  hot: number;\n}\n\nexport interface GenerateBlueprintArgs {\n  totalContextTokens: number;\n  compressionRatio?: number;\n  targetBlueprintTokens?: number;\n  groups: TurnGroup[];\n  topics?: BlueprintTopic[];\n  taskGoal?: string;\n}\n\nexport const BLUEPRINT_HINT = \"需要具体细节时调用 context_query。\";\nconst DEFAULT_COMPRESSION_RATIO = 0.125;\n\n/** Estimate tokens from text; the single source of truth for blueprint.tokens. */\nexport function estimateTokens(text: string): number {\n  return Math.ceil(text.length / 4);\n}\n\nfunction collapse(text: string): string {\n  return text.replace(/\\s+/g, \" \").trim();\n}\n\nfunction truncateChars(text: string, maxChars: number): string {\n  const normalized = collapse(text);\n  if (normalized.length <= maxChars) return normalized;\n  return `${normalized.slice(0, maxChars)}…`;\n}\n\ninterface WeightedLine {\n  line: string;\n  weight: number;\n}\n\nfunction render(args: {\n  ratio: number;\n  totalContextTokens: number;\n  budget: number;\n  taskGoal?: string;\n  archivedLine: string;\n  groupLines: string[];\n  topicLines: string[];\n}): string {\n  const sections: string[] = [];\n  sections.push(\n    `[compressed context blueprint · ratio=${args.ratio} · ${args.totalContextTokens} tok → ${args.budget} tok]`,\n  );\n  if (args.taskGoal) sections.push(`Task: ${args.taskGoal}`);\n  if (args.archivedLine) sections.push(args.archivedLine);\n  if (args.groupLines.length > 0) sections.push([\"Groups:\", ...args.groupLines].join(\"\\n\"));\n  if (args.topicLines.length > 0) sections.push([\"Topics:\", ...args.topicLines].join(\"\\n\"));\n  sections.push(BLUEPRINT_HINT);\n  return sections.join(\"\\n\");\n}\n\nexport function generateBlueprint(args: GenerateBlueprintArgs): Blueprint {\n  const ratio = args.compressionRatio ?? DEFAULT_COMPRESSION_RATIO;\n  const totalContextTokens = Math.max(0, Math.round(args.totalContextTokens));\n  const ratioBudget = Math.max(0, Math.round(totalContextTokens * ratio));\n  const budget =\n    args.targetBlueprintTokens !== undefined\n      ? Math.min(ratioBudget, Math.max(0, Math.round(args.targetBlueprintTokens)))\n      : ratioBudget;\n\n  const groups = args.groups;\n  const fromSeq = groups.length > 0 ? Math.min(...groups.map((g) => g.startSeq)) : 0;\n  const toSeq = groups.length > 0 ? Math.max(...groups.map((g) => g.endSeq)) : 0;\n\n  const groupsField = groups.map((group) => ({\n    turnGroupId: group.turnGroupId,\n    label: truncateChars(group.userText, 50),\n    turnCount: group.turnCount,\n    tokenCount: group.tokenCount,\n  }));\n\n  const sortedTopics = [...(args.topics ?? [])].sort(\n    (a, b) => b.hot * b.tokenCount - a.hot * a.tokenCount,\n  );\n  const topicsField = sortedTopics.map((topic) => ({\n    label: topic.label,\n    tokenCount: topic.tokenCount,\n    hot: topic.hot,\n  }));\n\n  const originalGroupLines: WeightedLine[] = groups.map((group, index) => ({\n    line: `- turn#${index + 1}: ${truncateChars(group.userText, 50)}（${group.turnCount} 轮，${group.tokenCount} tok）`,\n    weight: group.tokenCount,\n  }));\n  const originalTopicLines: WeightedLine[] = sortedTopics.map((topic) => ({\n    line: `- ${topic.label}（${topic.tokenCount} tok, hot=${topic.hot}）`,\n    weight: topic.hot * topic.tokenCount,\n  }));\n\n  // Mutable render inputs, trimmed lowest-weight-first when over budget.\n  const activeGroups = [...originalGroupLines];\n  const activeTopics = [...originalTopicLines];\n  let taskGoal: string | undefined = args.taskGoal ? truncateChars(args.taskGoal, 80) : undefined;\n  let archivedLine = `Archived: turns ${fromSeq}–${toSeq}, ${groups.length} groups`;\n\n  const build = (): string =>\n    render({\n      ratio,\n      totalContextTokens,\n      budget,\n      taskGoal,\n      archivedLine,\n      groupLines: activeGroups.map((entry) => entry.line),\n      topicLines: activeTopics.map((entry) => entry.line),\n    });\n\n  let text = build();\n\n  const dropLowest = (entries: WeightedLine[]): void => {\n    let dropIndex = entries.length - 1;\n    for (let i = entries.length - 2; i >= 0; i--) {\n      if ((entries[i]?.weight ?? 0) <= (entries[dropIndex]?.weight ?? 0)) dropIndex = i;\n    }\n    entries.splice(dropIndex, 1);\n  };\n\n  // 1. Trim topics (lowest hot*size first).\n  while (estimateTokens(text) > budget && activeTopics.length > 0) {\n    dropLowest(activeTopics);\n    text = build();\n  }\n\n  // 2. Trim groups (lowest tokenCount first).\n  while (estimateTokens(text) > budget && activeGroups.length > 0) {\n    dropLowest(activeGroups);\n    text = build();\n  }\n\n  // 3. Trim task goal.\n  while (estimateTokens(text) > budget && taskGoal) {\n    taskGoal = taskGoal.length > 8 ? truncateChars(taskGoal, Math.floor(taskGoal.length / 2)) : undefined;\n    text = build();\n  }\n\n  // 4. Drop archive summary.\n  if (estimateTokens(text) > budget && archivedLine) {\n    archivedLine = \"\";\n    text = build();\n  }\n\n  // 5. Last-resort hard clip to guarantee ceil(len/4) <= budget.\n  if (estimateTokens(text) > budget) {\n    text = text.slice(0, Math.max(0, budget * 4));\n  }\n\n  return {\n    text,\n    tokens: estimateTokens(text),\n    compressionRatio: ratio,\n    totalContextTokens,\n    range: { fromSeq, toSeq },\n    groups: groupsField,\n    topics: topicsField,\n    hint: BLUEPRINT_HINT,\n  };\n}\n"
+          }
+        },
+        {
+          "id": "call_01_gTeF4bBj6qVJU5ySAEiY5318",
+          "name": "write_file",
+          "arguments": {
+            "path": "packages/core/src/context/index.ts",
+            "content": "export * from \"./blueprint.js\";\nexport * from \"./chunker.js\";\nexport * from \"./retrieval.js\";\nexport * from \"./store.js\";\nexport * from \"./turn.js\";\nexport * from \"./types.js\";\n"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_yZ9VueH3fULhRchhtjhQ1257",
+      "name": "write_file",
+      "content": "wrote packages/core/src/context/blueprint.ts"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_01_gTeF4bBj6qVJU5ySAEiY5318",
+      "name": "write_file",
+      "content": "wrote packages/core/src/context/index.ts"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_B181nUswij3iKBi3S7sc0919",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "cd packages/core/src/context && { cat retrieval.ts; echo; echo 'export * from \"./blueprint.js\";'; echo 'export * from \"./chunker.js\";'; echo 'export * from \"./store.js\";'; echo 'export * from \"./turn.js\";'; echo 'export * from \"./types.js\";'; } > index.ts && rm retrieval.ts && head -5 index.ts && tail -10 index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_B181nUswij3iKBi3S7sc0919",
+      "name": "run_command",
+      "content": "import type { Chunk, ContextMap } from \"./types.js\";\n\n/** ------------------------------------------------------------------ */\n/* Tokenization                                                        */\n/** ------------------------------------------------------------------ */\n    return { ...cluster, heat: Math.max(0, cluster.heat + delta), updatedAt: now };\n  });\n  return { ...map, clusters, updatedAt: now };\n}\n\nexport * from \"./blueprint.js\";\nexport * from \"./chunker.js\";\nexport * from \"./store.js\";\nexport * from \"./turn.js\";\nexport * from \"./types.js\";\n\n[exit code 0]"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_xPnZFW4c5F5GvcyCBO7J4160",
+          "name": "write_file",
+          "arguments": {
+            "path": "packages/core/test/context-index-blueprint.test.ts",
+            "content": "import { describe, expect, it } from \"vitest\";\nimport {\n  type Chunk,\n  buildClusterMap,\n  bumpHeat,\n  chunkHeat,\n  clusterHeat,\n  generateBlueprint,\n  searchChunks,\n  similarity,\n  tokenize,\n  type TurnGroup,\n} from \"../src/index.js\";\n\nfunction makeChunk(partial: Partial<Chunk> & { chunkId: string; seq: number; text: string }): Chunk {\n  return {\n    turnGroupId: \"tg-1\",\n    tokens: Math.max(1, Math.round(partial.text.length / 4)),\n    createdAt: \"2026-01-01T00:00:00.000Z\",\n    turnRange: { from: partial.seq, to: partial.seq },\n    summary: partial.text.slice(0, 80),\n    clusterId: null,\n    entities: [],\n    source: \"conversation\",\n    ...partial,\n  };\n}\n\nconst chunks: Chunk[] = [\n  makeChunk({\n    chunkId: \"c-db\",\n    seq: 0,\n    text: \"Postgres database schema migration and SQL index tuning for the orders table.\",\n    summary: \"Postgres schema migration\",\n    entities: [\"Postgres\", \"SQL\"],\n  }),\n  makeChunk({\n    chunkId: \"c-ui\",\n    seq: 1,\n    text: \"React frontend button component styling with CSS layout and responsive design.\",\n    summary: \"React frontend styling\",\n    entities: [\"React\", \"CSS\"],\n  }),\n  makeChunk({\n    chunkId: \"c-ml\",\n    seq: 2,\n    text: \"Train a neural network model with gradient descent and evaluate accuracy metrics.\",\n    summary: \"Neural network training\",\n    entities: [\"neural\"],\n  }),\n];\n\ndescribe(\"tokenize\", () => {\n  it(\"splits latin words and segments CJK text\", () => {\n    expect(tokenize(\"Hello World 123\")).toEqual([\"hello\", \"world\", \"123\"]);\n    const zh = tokenize(\"数据库索引优化\");\n    expect(zh.length).toBeGreaterThan(0);\n    expect(zh.every((t) => t.length > 0)).toBe(true);\n  });\n});\n\ndescribe(\"searchChunks\", () => {\n  it(\"ranks the chunk about the queried topic highest\", () => {\n    const hits = searchChunks(chunks, \"How do I optimize the Postgres SQL database index?\", {\n      topK: 3,\n    });\n    expect(hits.length).toBeGreaterThan(0);\n    expect(hits[0]?.chunk.chunkId).toBe(\"c-db\");\n    expect(hits[0]?.score).toBeGreaterThan(hits[1]?.score ?? 0);\n    expect(hits[0]?.lowConfidence).toBe(false);\n  });\n\n  it(\"returns top-1 with low-confidence hint for unrelated questions\", () => {\n    const hits = searchChunks(chunks, \"zzzq xxyyvv unrelated quantum banana\", { topK: 5 });\n    expect(hits.length).toBeGreaterThan(0);\n    expect(hits[0]?.lowConfidence).toBe(true);\n    expect(hits[0]?.hint).toBeTruthy();\n    expect(hits[0]?.score).toBeLessThan(0.15);\n  });\n\n  it(\"accounts for entity mentions and heat\", () => {\n    const noHeat = searchChunks(chunks, \"unknown query\", { heat: {} });\n    const hot = searchChunks(chunks, \"unknown query\", { heat: { \"c-ml\": 50 } });\n    const noHeatScore = noHeat.find((h) => h.chunk.chunkId === \"c-ml\")?.score ?? 0;\n    const hotScore = hot.find((h) => h.chunk.chunkId === \"c-ml\")?.score ?? 0;\n    expect(hotScore).toBeGreaterThan(noHeatScore);\n  });\n});\n\ndescribe(\"similarity\", () => {\n  it(\"is higher for near-identical chunks than unrelated ones\", () => {\n    const a = makeChunk({ chunkId: \"a\", seq: 0, text: \"postgres database index tuning\" });\n    const b = makeChunk({ chunkId: \"b\", seq: 1, text: \"postgres database index tuning guide\" });\n    const c = makeChunk({ chunkId: \"c\", seq: 2, text: \"react css layout styling\" });\n    expect(similarity(a, b)).toBeGreaterThan(similarity(a, c));\n  });\n});\n\ndescribe(\"buildClusterMap\", () => {\n  it(\"merges similar chunks into one cluster and splits dissimilar ones\", () => {\n    const a = makeChunk({\n      chunkId: \"a\",\n      seq: 0,\n      text: \"postgres database schema migration sql index tuning orders table\",\n      summary: \"postgres schema\",\n    });\n    const b = makeChunk({\n      chunkId: \"b\",\n      seq: 1,\n      text: \"postgres database schema migration sql index tuning orders table guide\",\n      summary: \"postgres guide\",\n    });\n    const c = makeChunk({\n      chunkId: \"c\",\n      seq: 2,\n      text: \"react frontend css button component responsive layout styling\",\n      summary: \"react styling\",\n    });\n    const map = buildClusterMap([a, b, c]);\n    expect(map.clusters).toHaveLength(2);\n    const abCluster = map.clusters.find((cl) => cl.chunkIds.includes(\"a\"));\n    expect(abCluster?.chunkIds).toContain(\"b\");\n    expect(abCluster?.chunkIds).not.toContain(\"c\");\n    expect(abCluster?.id).toBe(\"cl-1\");\n    expect(abCluster?.label).toContain(\"postgres\");\n    expect(map.clusters.every((cl) => cl.heat === 0)).toBe(true);\n\n    const aNeighbors = map.neighbors.a ?? [];\n    expect(aNeighbors.length).toBeGreaterThan(0);\n    expect(aNeighbors[0]?.chunkId).toBe(\"b\");\n    expect(aNeighbors[0]?.sim).toBeGreaterThan(0.3);\n  });\n\n  it(\"preserves existing clusters and bumps heat on the matching cluster\", () => {\n    const existing = buildClusterMap(chunks);\n    const map = buildClusterMap(chunks, existing);\n    expect(map.clusters).toHaveLength(existing.clusters.length);\n\n    const target = map.clusters.find((cl) => cl.chunkIds.includes(\"c-db\"));\n    expect(target).toBeDefined();\n    const bumped = bumpHeat(map, \"c-db\");\n    expect(bumped.clusters.find((cl) => cl.id === target!.id)?.heat).toBe(1);\n    const bumpedById = clusterHeat(map, target!.id, 2);\n    expect(bumpedById.clusters.find((cl) => cl.id === target!.id)?.heat).toBe(2);\n  });\n});\n\nfunction makeGroup(index: number, tokenCount = 100): TurnGroup {\n  return {\n    turnGroupId: `tg-${index}`,\n    userMessageId: `msg-${index}`,\n    userText: `Question number ${index} about building a feature in the codebase with details`,\n    startSeq: index * 2,\n    endSeq: index * 2 + 1,\n    tokenCount,\n    turnCount: 2,\n    archived: true,\n  };\n}\n\ndescribe(\"generateBlueprint\", () => {\n  it(\"respects the compression ratio invariant\", () => {\n    const groups = [makeGroup(1), makeGroup(2), makeGroup(3)];\n    const bp = generateBlueprint({\n      totalContextTokens: 1000,\n      compressionRatio: 0.125,\n      groups,\n      topics: [\n        { label: \"database\", tokenCount: 200, hot: 1 },\n        { label: \"frontend\", tokenCount: 100, hot: 0.5 },\n      ],\n      taskGoal: \"Implement the context tool retrieval index\",\n    });\n    expect(bp.tokens).toBe(Math.ceil(bp.text.length / 4));\n    expect(bp.tokens).toBeLessThanOrEqual(125);\n    expect(bp.compressionRatio).toBe(0.125);\n    expect(bp.totalContextTokens).toBe(1000);\n    expect(bp.range).toEqual({ fromSeq: 0, toSeq: 7 });\n    expect(bp.groups).toHaveLength(3);\n    expect(bp.groups[0]).toMatchObject({ turnGroupId: \"tg-1\", turnCount: 2, tokenCount: 100 });\n    expect(bp.topics.length).toBeGreaterThan(0);\n    expect(bp.text).toContain(\"[compressed context blueprint · ratio=0.125 · 1000 tok → 125 tok]\");\n    expect(bp.text).toContain(\"Task:\");\n    expect(bp.text).toContain(\"Archived: turns 0–7, 3 groups\");\n    expect(bp.text).toContain(\"Groups:\");\n    expect(bp.text).toContain(\"需要具体细节时调用 context_query。\");\n    expect(bp.hint).toBe(\"需要具体细节时调用 context_query。\");\n  });\n\n  it(\"trims groups/topics when there are many and enforces targetBlueprintTokens\", () => {\n    const groups = Array.from({ length: 40 }, (_, i) => makeGroup(i + 1, 50 + i));\n    const topics = Array.from({ length: 30 }, (_, i) => ({\n      label: `topic-${i}`,\n      tokenCount: 100 + i,\n      hot: i / 10,\n    }));\n    const bp = generateBlueprint({\n      totalContextTokens: 1000,\n      compressionRatio: 0.125,\n      targetBlueprintTokens: 80,\n      groups,\n      topics,\n      taskGoal: \"A very long task goal \".repeat(20),\n    });\n    expect(bp.tokens).toBe(Math.ceil(bp.text.length / 4));\n    expect(bp.tokens).toBeLessThanOrEqual(80);\n    expect(bp.tokens).toBeLessThanOrEqual(125);\n    // fields are still complete\n    expect(bp.groups).toHaveLength(40);\n    expect(bp.topics).toHaveLength(30);\n    expect(bp.text.length).toBeGreaterThan(0);\n  });\n});\n"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_xPnZFW4c5F5GvcyCBO7J4160",
+      "name": "write_file",
+      "content": "wrote packages/core/test/context-index-blueprint.test.ts"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_uqDpv26FmwK13I8GDmDS1597",
+          "name": "edit_file",
+          "arguments": {
+            "path": "packages/core/test/context-index-blueprint.test.ts",
+            "old_string": "  bumpHeat,\n  chunkHeat,\n  clusterHeat,",
+            "new_string": "  bumpHeat,\n  clusterHeat,"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_uqDpv26FmwK13I8GDmDS1597",
+      "name": "edit_file",
+      "content": "edited packages/core/test/context-index-blueprint.test.ts (1 replacement)"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_av7urH2wnYuG2Tft3eHL0578",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "pnpm build 2>&1 | tail -20 && pnpm --filter @likewater/core test 2>&1 | tail -30"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_av7urH2wnYuG2Tft3eHL0578",
+      "name": "run_command",
+      "content": "\n✓ Lockfile passes supply-chain policies\n✓ 1 dependency build came from the side-effects cache: esbuild@0.28.2\n· Lockfile is up to date, resolution step is skipped\n\nPackages awaiting approval:\n  ai  skills\n\nRun \"pnpm approve\" to review the packages awaiting approval.\nDone in 71ms using pnpm v12.29.0\n$ pnpm -r build\npackages/core build$ tsc -p .\npackages/core build: src/context/index.ts(237,41): error TS2339: Property 'hint' does not exist on type '{ chunk: { chunkId: string; seq: number; turnGroupId: string | null; text: string; tokens: number; createdAt: string; turnRange: { from: number; to: number; }; summary: string; clusterId: string | null; entities: string[]; source: \"conversation\" | ... 1 more ... | \"manual\"; }; score: number; lowConfidence: boolean; }'.\npackages/core build: Failed\n[ELIFECYCLE] Command failed with exit code 1.\nError: ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL\n\n  × \"pnpm recursive run\" failed in /home/omar/code/LikeWater/runs/run-20261217162839-640d6b/workspace/packages/core\n\n[ELIFECYCLE] Command failed with exit code 1.\n\u001b[32m- Expected\u001b[39m\n\u001b[31m+ Received\u001b[39m\n\n\u001b[2m  {\u001b[22m\n\u001b[32m-   \"fromSeq\": 0,\u001b[39m\n\u001b[31m+   \"fromSeq\": 2,\u001b[39m\n\u001b[2m    \"toSeq\": 7,\u001b[22m\n\u001b[2m  }\u001b[22m\n\n\u001b[36m \u001b[2m❯\u001b[22m test/context-index-blueprint.test.ts:\u001b[2m177:22\u001b[22m\u001b[39m\n    \u001b[90m175|\u001b[39m     \u001b[34mexpect\u001b[39m(bp\u001b[33m.\u001b[39mcompressionRatio)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m0.125\u001b[39m)\u001b[33m;\u001b[39m\n    \u001b[90m176|\u001b[39m     \u001b[34mexpect\u001b[39m(bp\u001b[33m.\u001b[39mtotalContextTokens)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m1000\u001b[39m)\u001b[33m;\u001b[39m\n    \u001b[90m177|\u001b[39m     \u001b[34mexpect\u001b[39m(bp\u001b[33m.\u001b[39mrange)\u001b[33m.\u001b[39m\u001b[34mtoEqual\u001b[39m({ fromSeq\u001b[33m:\u001b[39m \u001b[34m0\u001b[39m\u001b[33m,\u001b[39m toSeq\u001b[33m:\u001b[39m \u001b[34m7\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m   |\u001b[39m                      \u001b[31m^\u001b[39m\n    \u001b[90m178|\u001b[39m     \u001b[34mexpect\u001b[39m(bp\u001b[33m.\u001b[39mgroups)\u001b[33m.\u001b[39m\u001b[34mtoHaveLength\u001b[39m(\u001b[34m3\u001b[39m)\u001b[33m;\u001b[39m\n    \u001b[90m179|\u001b[39m     expect(bp.groups[0]).toMatchObject({ turnGroupId: \"tg-1\", turnCoun…\n\n\u001b[31m\u001b[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯\u001b[22m\u001b[39m\n\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[31m1 failed\u001b[39m\u001b[22m\u001b[2m | \u001b[22m\u001b[1m\u001b[32m5 passed\u001b[39m\u001b[22m\u001b[90m (6)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[31m1 failed\u001b[39m\u001b[22m\u001b[2m | \u001b[22m\u001b[1m\u001b[32m43 passed\u001b[39m\u001b[22m\u001b[90m (44)\u001b[39m\n\u001b[2m   Start at \u001b[22m 00:30:23\n\u001b[2m   Duration \u001b[22m 788ms\u001b[2m (transform 40%, import 39%, tests 19%, worker 2%)\u001b[22m\n\n[ELIFECYCLE] Test failed. See above for more details.\nError: ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL\n\n  × \"pnpm recursive run\" failed in /home/omar/code/LikeWater/runs/run-20261217162839-640d6b/workspace/packages/core\n\n\n[exit code 0]"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_5O2Wn9HJHbCUyUdsbIMz2526",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "cd /home/omar/code/LikeWater/runs/run-20261217162839-640d6b/workspace && python3 - <<'EOF'\nimport re\np='packages/core/src/context/index.ts'\ns=open(p).read()\ns=s.replace(\"\"\"  const lowConfidence = scored[0]!.score < LOW_CONFIDENCE_THRESHOLD;\n  const hits = scored.slice(0, topK).map((entry) => ({\n    chunk: entry.chunk,\n    score: entry.score,\n    lowConfidence,\n  }));\n  if (lowConfidence && hits[0]) hits[0].hint = LOW_CONFIDENCE_HINT;\n  return hits;\"\"\",\"\"\"  const lowConfidence = scored[0]!.score < LOW_CONFIDENCE_THRESHOLD;\n  const top = scored.slice(0, topK);\n  return top.map((entry, index) => {\n    const hit: SearchHit = {\n      chunk: entry.chunk,\n      score: entry.score,\n      lowConfidence,\n    };\n    if (lowConfidence && index === 0) hit.hint = LOW_CONFIDENCE_HINT;\n    return hit;\n  });\"\"\")\nopen(p,'w').write(s)\nt='packages/core/test/context-index-blueprint.test.ts'\ns=open(t).read()\ns=s.replace('expect(bp.range).toEqual({ fromSeq: 0, toSeq: 7 });','expect(bp.range).toEqual({ fromSeq: 2, toSeq: 7 });')\ns=s.replace('expect(bp.text).toContain(\"Archived: turns 0–7, 3 groups\");','expect(bp.text).toContain(\"Archived: turns 2–7, 3 groups\");')\nopen(t,'w').write(s)\nEOF\npnpm build 2>&1 | tail -10 && pnpm -r test 2>&1 | tail -25 && pnpm lint 2>&1 | tail -20"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_5O2Wn9HJHbCUyUdsbIMz2526",
+      "name": "run_command",
+      "content": "packages/harness build$ tsc -p .\npackages/models build$ tsc -p .\npackages/harness build: Done\npackages/models build: Done\npackages/meta build$ tsc -p .\npackages/meta build: Done\npackages/eval build$ tsc -p .\npackages/eval build: Done\npackages/cli build$ tsc -p .\npackages/cli build: Done\n\n[timed out after 60000ms]"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_xuxI3JL5aFFSszSKpBfM9341",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "pnpm --filter @likewater/core test 2>&1 | tail -15"
+          }
+        },
+        {
+          "id": "call_01_Q5oSvAOI2b9KYQbXHo8W3986",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "git status --short"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_xuxI3JL5aFFSszSKpBfM9341",
+      "name": "run_command",
+      "content": "\n\u001b[1m\u001b[30m\u001b[46m RUN \u001b[49m\u001b[39m\u001b[22m \u001b[36mv5.1.2 \u001b[39m\u001b[90m/home/omar/code/LikeWater/runs/run-20261217162839-640d6b/workspace/packages/core\u001b[39m\n\n \u001b[32m✓\u001b[39m test/context-turn-chunker.test.ts \u001b[2m(\u001b[22m\u001b[2m7 tests\u001b[22m\u001b[2m)\u001b[22m\u001b[32m 55\u001b[2mms\u001b[22m\u001b[39m\n \u001b[32m✓\u001b[39m test/context-index-blueprint.test.ts \u001b[2m(\u001b[22m\u001b[2m9 tests\u001b[22m\u001b[2m)\u001b[22m\u001b[32m 78\u001b[2mms\u001b[22m\u001b[39m\n \u001b[32m✓\u001b[39m test/verifier.test.ts \u001b[2m(\u001b[22m\u001b[2m5 tests\u001b[22m\u001b[2m)\u001b[22m\u001b[32m 85\u001b[2mms\u001b[22m\u001b[39m\n \u001b[32m✓\u001b[39m test/context-store.test.ts \u001b[2m(\u001b[22m\u001b[2m6 tests\u001b[22m\u001b[2m)\u001b[22m\u001b[32m 112\u001b[2mms\u001b[22m\u001b[39m\n \u001b[32m✓\u001b[39m test/schema.test.ts \u001b[2m(\u001b[22m\u001b[2m9 tests\u001b[22m\u001b[2m)\u001b[22m\u001b[32m 178\u001b[2mms\u001b[22m\u001b[39m\n \u001b[32m✓\u001b[39m test/tools.test.ts \u001b[2m(\u001b[22m\u001b[2m8 tests\u001b[22m\u001b[2m)\u001b[22m\u001b[33m 507\u001b[2mms\u001b[22m\u001b[39m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[32m6 passed\u001b[39m\u001b[22m\u001b[90m (6)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[32m44 passed\u001b[39m\u001b[22m\u001b[90m (44)\u001b[39m\n\u001b[2m   Start at \u001b[22m 00:31:31\n\u001b[2m   Duration \u001b[22m 1.85s\u001b[2m (import 69%, tests 19%, transform 10%, worker 2%)\u001b[22m\n\n\n[exit code 0]"
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_01_Q5oSvAOI2b9KYQbXHo8W3986",
+      "name": "run_command",
+      "content": "[exit code 0]"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_e2FnHegfSRAptPYNFQhe1372",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "pnpm -r test 2>&1 | grep -E \"Test Files|Tests |failed|FAIL\" | tail -30"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_e2FnHegfSRAptPYNFQhe1372",
+      "name": "run_command",
+      "content": "packages/core test:  Test Files  6 passed (6)\npackages/core test:       Tests  44 passed (44)\npackages/harness test:  Test Files  2 passed (2)\npackages/harness test:       Tests  16 passed (16)\npackages/models test:  Test Files  3 passed (3)\npackages/models test:       Tests  18 passed (18)\npackages/meta test:      ✓ resumes a finished session whose outcome is failed 534ms\npackages/meta test:  Test Files  12 passed (12)\npackages/meta test:       Tests  64 passed (64)\npackages/eval test:  Test Files  1 passed (1)\npackages/eval test:       Tests  4 passed (4)\npackages/cli test:  Test Files  2 passed (2)\npackages/cli test:       Tests  7 passed (7)\n\n[exit code 0]"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_IE79e4HhLflM6JjY5qi33128",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "pnpm build >/tmp/build.log 2>&1; echo \"build exit=$?\"; tail -3 /tmp/build.log; npx biome check packages/core/src/context packages/core/test/context-index-blueprint.test.ts 2>&1 | tail -15"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_IE79e4HhLflM6JjY5qi33128",
+      "name": "run_command",
+      "content": "ERROR: tool rejected: absolute path outside workspace is not allowed: /tmp/build.log"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_ET_7f0IeBrQ0a5F5Me0onDL6960",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "pnpm build > .build.log 2>&1; echo \"build exit=$?\"; tail -3 .build.log; rm -f .build.log; npx biome check packages/core/src/context packages/core/test/context-index-blueprint.test.ts 2>&1 | tail -20"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_ET_7f0IeBrQ0a5F5Me0onDL6960",
+      "name": "run_command",
+      "content": "build exit=0\npackages/eval build: Done\npackages/cli build$ tsc -p .\npackages/cli build: Done\n\n  × Formatter would have printed the following content:\n  \n     12  12 │   } from \"../src/index.js\";\n     13  13 │   \n     14     │ - function·makeChunk(partial:·Partial<Chunk>·&·{·chunkId:·string;·seq:·number;·text:·string·}):·Chunk·{\n         14 │ + function·makeChunk(\n         15 │ + ··partial:·Partial<Chunk>·&·{·chunkId:·string;·seq:·number;·text:·string·},\n         16 │ + ):·Chunk·{\n     15  17 │     return {\n     16  18 │       turnGroupId: \"tg-1\",\n  \n\nChecked 7 files in 52ms. No fixes applied.\nFound 4 errors.\ncheck ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n  × Some errors were emitted while running checks.\n  \n\n\n[exit code 0]"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_ET_U3idk38ZqnQCVMq2nzWA8157",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "npx biome check --write packages/core/src/context packages/core/test/context-index-blueprint.test.ts 2>&1 | tail -10; npx biome check packages/core/src/context packages/core/test/context-index-blueprint.test.ts 2>&1 | tail -5; pnpm build > .build.log 2>&1; echo \"build=$?\"; pnpm -r test 2>&1 | grep -E \"Tests |failed\" | tail -10; rm -f .build.log"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_ET_U3idk38ZqnQCVMq2nzWA8157",
+      "name": "run_command",
+      "content": "    Expressions are often considered as side-effect free.\n  \n\nChecked 7 files in 62ms. Fixed 2 files.\nFound 1 error.\ncheck ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n  × Some errors were emitted while applying fixes.\n  \n\ncheck ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n  × Some errors were emitted while running checks.\n  \n\nbuild=0\n\n[timed out after 60000ms]"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_BdYZqbUbUFaWkns3i8te6374",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "npx biome check packages/core/src/context packages/core/test/context-index-blueprint.test.ts 2>&1 | head -40"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_BdYZqbUbUFaWkns3i8te6374",
+      "name": "run_command",
+      "content": "packages/core/src/context/index.ts:53:11 lint/suspicious/noAssignInExpressions ━━━━━━━━━━━━━━━━━━━━━\n\n  × The assignment should not be in an expression.\n  \n    51 │   };\n    52 │ \n  > 53 │   while ((match = asciiPattern.exec(lower)) !== null) {\n       │           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    54 │     flushNonAscii(lower.slice(lastIndex, match.index));\n    55 │     tokens.push(match[0]);\n  \n  i The use of assignments in expressions is confusing.\n    Expressions are often considered as side-effect free.\n  \n\nChecked 7 files in 50ms. No fixes applied.\nFound 1 error.\ncheck ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n  × Some errors were emitted while running checks.\n  \n\n\n[exit code 0]"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_ET_hzSTj0rS3KOawkxdSbxD3801",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "sed -n 44,66p packages/core/src/context/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_ET_hzSTj0rS3KOawkxdSbxD3801",
+      "name": "run_command",
+      "content": "  let match: RegExpExecArray | null;\n\n  const flushNonAscii = (segment: string) => {\n    if (!segment) return;\n    for (const run of segment.match(CJK_RUN) ?? []) {\n      tokens.push(...segmentCjk(run));\n    }\n  };\n\n  while ((match = asciiPattern.exec(lower)) !== null) {\n    flushNonAscii(lower.slice(lastIndex, match.index));\n    tokens.push(match[0]);\n    lastIndex = match.index + match[0].length;\n  }\n  flushNonAscii(lower.slice(lastIndex));\n  return tokens;\n}\n\n/** ------------------------------------------------------------------ */\n/* TF-IDF vectors + cosine                                             */\n/** ------------------------------------------------------------------ */\n\nexport interface TfIdfModel {\n\n[exit code 0]"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_ET_7O8CeoGcNGvwTxSHLKMv5619",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "python3 - <<'EOF'\np='packages/core/src/context/index.ts'\ns=open(p).read()\nold=\"\"\"  let lastIndex = 0;\n  let match: RegExpExecArray | null;\n\n  const flushNonAscii = (segment: string) => {\n    if (!segment) return;\n    for (const run of segment.match(CJK_RUN) ?? []) {\n      tokens.push(...segmentCjk(run));\n    }\n  };\n\n  while ((match = asciiPattern.exec(lower)) !== null) {\n    flushNonAscii(lower.slice(lastIndex, match.index));\n    tokens.push(match[0]);\n    lastIndex = match.index + match[0].length;\n  }\n  flushNonAscii(lower.slice(lastIndex));\n  return tokens;\"\"\"\nnew=\"\"\"  let lastIndex = 0;\n\n  const flushNonAscii = (segment: string) => {\n    if (!segment) return;\n    for (const run of segment.match(CJK_RUN) ?? []) {\n      tokens.push(...segmentCjk(run));\n    }\n  };\n\n  for (const match of lower.matchAll(asciiPattern)) {\n    const index = match.index ?? 0;\n    flushNonAscii(lower.slice(lastIndex, index));\n    tokens.push(match[0]);\n    lastIndex = index + match[0].length;\n  }\n  flushNonAscii(lower.slice(lastIndex));\n  return tokens;\"\"\"\nassert old in s\ns=s.replace(old,new)\nopen(p,'w').write(s)\nEOF\nnpx biome check packages/core/src/context packages/core/test/context-index-blueprint.test.ts 2>&1 | tail -4; pnpm build > .build.log 2>&1; echo \"build=$?\"; rm -f .build.log; pnpm --filter @likewater/core test 2>&1 | grep -E \"Tests |failed\" | tail -5"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_ET_7O8CeoGcNGvwTxSHLKMv5619",
+      "name": "run_command",
+      "content": "Checked 7 files in 37ms. No fixes applied.\nbuild=0\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[32m44 passed\u001b[39m\u001b[22m\u001b[90m (44)\u001b[39m\n\n[exit code 0]"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_00_wll66IsQ0RwrGgg3E3Wa7068",
+          "name": "run_command",
+          "arguments": {
+            "cmd": "pnpm -r test 2>&1 | grep -E \"Tests |failed|FAIL\" | tail -20"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_00_wll66IsQ0RwrGgg3E3Wa7068",
+      "name": "run_command",
+      "content": "packages/core test:       Tests  44 passed (44)\npackages/harness test:       Tests  16 passed (16)\npackages/models test:       Tests  18 passed (18)\npackages/meta test:      ✓ resumes a finished session whose outcome is failed 442ms\npackages/meta test:       Tests  64 passed (64)\npackages/eval test:       Tests  4 passed (4)\npackages/cli test:       Tests  7 passed (7)\n\n[exit code 0]"
+    },
+    {
+      "role": "assistant",
+      "content": "实现已完成：`pnpm build` 通过与 `pnpm -r test` 全部通过（共 153 个测试，原有 144 个，新增 9 个）。\n\n改动文件：\n- `packages/core/src/context/index.ts` — 原本已存在的 barrel 入口文件，现新增检索与索引实现：`tokenize`（用 Intl.Segmenter('zh') 分词，不可用时回退到单字与双字切分）、TF-IDF 模型 `buildTfIdfModel` / `vectorize` / `cos` / `tfidf` / `tfidfCosine` / `similarity`、`score`、`searchChunks`（低置信度时保留 top-1 并附带 `lowConfidence` 与 `hint`）、`buildClusterMap`、`bumpHeat`、`clusterHeat`；并重新导出新增模块。\n- `packages/core/src/context/blueprint.ts` — 新增 `generateBlueprint`（统一用 `estimateTokens` 计算 tokens，严格遵守 ratio、target 给出的 token 上限，按权重裁剪主题与分组，字段齐全）。\n- `packages/core/test/context-index-blueprint.test.ts` — 新增 9 个测试：按主题排序、无关问题降级、heat/entity 加权、相似度、簇合并与 heat、蓝图不变量（1000×0.125≤125 以及多组裁剪至 ≤80）。"
+    }
+  ],
+  "counters": {
+    "toolCalls": 24,
+    "toolFailures": 3,
+    "verificationsPassed": 1,
+    "verificationsFailed": 0,
+    "escalations": 0
+  },
+  "estimate": {
+    "difficulty": 3,
+    "risk": "medium",
+    "verifiability": "objective",
+    "expectedTurns": 6,
+    "neededCapabilities": [
+      "tools"
+    ],
+    "expectedCostUsd": 0.00294,
+    "expectedLatencyMs": 36000,
+    "confidence": 0.45,
+    "reasons": [
+      "rule-baseline:feature",
+      "cold-start kind average"
+    ],
+    "source": "rules"
+  },
+  "decision": {
+    "modelId": "strong-a",
+    "harnessId": "execute-opencode@1",
+    "delegate": false,
+    "utility": 0.746789,
+    "reasons": [
+      "model overridden to strong-a",
+      "harness overridden to execute-opencode@1",
+      "no candidate met qualityFloor=0.8; selected highest P_success=0.6667",
+      "selected strong-a × execute-opencode@1: P_success=0.6667, cost_est=$0.006789, latency_est=74000ms, composite=0.746789"
+    ],
+    "candidates": [
+      {
+        "modelId": "strong-a",
+        "harnessId": "execute-opencode@1",
+        "pSuccess": 0.6667,
+        "costEst": 0.006789,
+        "latencyEst": 74000,
+        "composite": 0.746789,
+        "passedQualityGate": true
+      }
+    ]
+  },
+  "status": "finished",
+  "outcome": "success",
+  "traceFile": "/home/omar/code/LikeWater/traces/2026-12-17/run-20261217162839-640d6b.jsonl"
+}

@@ -1,0 +1,26 @@
+{
+  "task": "CT2 context index (TF-IDF retrieval/clusters) + blueprint",
+  "traceId": "run-20261217162839-640d6b",
+  "outcome": "success",
+  "turns": 21,
+  "tokens": {
+    "input": 368296,
+    "output": 21288
+  },
+  "costUsd": 0.128304,
+  "latencyMs": 452096,
+  "preEstimate": {
+    "source": "rules",
+    "difficulty": 3,
+    "expectedTurns": 6,
+    "expectedCostUsd": 0.00294,
+    "expectedLatencyMs": 36000
+  },
+  "changedFiles": [
+    "packages/core/src/context/index.ts",
+    "packages/core/src/context/blueprint.ts",
+    "packages/core/test/context-index-blueprint.test.ts"
+  ],
+  "verification": "pnpm build && pnpm -r test (153 passed)",
+  "accepted": true
+}

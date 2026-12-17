@@ -1,0 +1,46 @@
+id: selfdev-ct2-context-index-blueprint
+kind: feature
+difficulty: 3
+input: |
+  在 LikeWater 仓库实现 context_tool 的「检索索引」与「蓝图生成」（最多 50 轮；读必要文件后尽快动手）。
+
+  已有：packages/core/src/context/{types,store,turn,chunker}.ts（zod schema: Chunk, Blueprint, ContextMap 等）。
+  新增 2 个文件 + 测试：
+  1. packages/core/src/context/index.ts（向量/检索/相似度/簇）：
+     - tokenize(text)：小写 + 英文/数字单词拆词 + 中文用 Intl.Segmenter('zh', {granularity:'word'})（若可用，不可用则按单字/双字切）。
+     - tfidf(chunks, text) 余弦相似度 cos(a,b)；similarity(chunkA, chunkB) 用同一 TF-IDF。
+     - score(chunk, question, ctx:{maxSeq, heat}) = 0.6*cos(tfidf(chunk), tfidf(question)) + 0.2*entityBonus(chunk.entities, question) + 0.1*log1p(heat) 归一 + 0.1*recencyBonus(chunk.seq/maxSeq)；entityBonus：question 里出现 chunk.entities 的任一实体得 1，否则 0。
+     - searchChunks(chunks, question, opts:{topK=5, heat?:Record<string,number>}) → Array<{chunk, score}> 按 score 降序取 topK；**最高分 < 0.15 时仍返回 top-1 与 hint**（返回值可带 lowConfidence 标记或 hint 字符串）。
+     - buildClusterMap(chunks, existing?: ContextMap, opts:{clusterJoinThreshold=0.75}) → ContextMap：对每个 chunk 如果和某簇内任一 chunk 相似度 > 阈值则并入该簇，否则新建簇（id "cl-<n>", label 取簇内首个 chunk 的 summary 截断，heat 初始 0/保留已有）；同时维护 neighbors（每个 chunk 的 top 相似 chunk 列表，sim > 0.3 才记）。 
+     - bumpHeat(map, chunkId) / clusterHeat 辅助（把包含该 chunk 的簇 heat += 1）。
+  2. packages/core/src/context/blueprint.ts：
+     - `export function generateBlueprint(args: { totalContextTokens: number; compressionRatio?: number; targetBlueprintTokens?: number; groups: TurnGroup[]; topics?: {label:string; tokenCount:number; hot:number}[]; taskGoal?: string; })` → Blueprint
+       - 默认 compressionRatio 0.125；硬不变量：blueprint.tokens === 文本估算 tokens（len/4 向上取整或 round，自己统一并保持一致），且必须 <= round(totalContextTokens * compressionRatio) 且 <= targetBlueprintTokens（若给）。超了就从低权重主题行/细节开始裁剪直到满足。
+       - text 包含：头行 `[compressed context blueprint · ratio=<ratio> · <total> tok → <target> tok]`；Task: <taskGoal 截断>；Archived: turns <from>–<to>, <n> groups；Groups: 每个 group 一行 `- turn#<i>: <userText 摘要 50 字>（<turnCount> 轮，<tokenCount> tok）`；Topics: 每簇/主题一行 `- <label>（<tokenCount> tok, hot=<hot>）` 按 hot*size 降序；hint `需要具体细节时调用 context_query。`
+       - range = {fromSeq: min startSeq, toSeq: max endSeq}；groups 字段按 schema 填；topics 字段填。
+  3. packages/core/src/context/index.ts（context 目录的 index）导出新文件；core 的 index 已导出 context。
+  4. 测试 packages/core/test/context-index-blueprint.test.ts：
+     - 3 个不同主题 chunk，问其中一个主题 → 该 chunk 分数最高；
+     - 无关问题 → 仍返回非空（top-1 + hint/lowConfidence）；
+     - buildClusterMap：相似文本并入同簇、不相似另开簇；neighbors 有 sim；
+     - 蓝图不变量：给定 totalContextTokens=1000、ratio=0.125 → blueprint.tokens <= 125；给很多 groups/topics 时也会被裁剪满足上限；groups/topics 字段齐全。
+  验收：pnpm build && pnpm -r test 全绿（现在 144 个测试）。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 0.3
+  maxLatencyMs: 1200000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace
