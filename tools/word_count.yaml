@@ -1,0 +1,15 @@
+name: word_count
+description: Count the whitespace-separated words in a UTF-8 text file inside the workspace and print the number.
+parameters:
+  type: object
+  properties:
+    path:
+      type: string
+      description: Relative path of the file to count words in
+  required:
+    - path
+  additionalProperties: false
+command: >-
+  python3 -c "import json,os; a=json.loads(os.environ['LW_TOOL_ARGS']); print(len(open(a['path'], encoding='utf-8').read().split()))"
+timeoutMs: 30000
+maxOutputBytes: 4000

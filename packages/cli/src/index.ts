@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   dumpYaml,
   findRepoRoot,
+  loadCustomTools,
   readTrace,
   repoPaths,
   summarizeTrace,
@@ -326,7 +327,10 @@ function cmdModelsList(parsed: ParsedArgs): void {
 
 function cmdHarnessList(parsed: ParsedArgs): void {
   const rootDir = resolveRoot(parsed);
-  const library = new HarnessLibrary({ dir: path.join(rootDir, "harnesses") });
+  const library = new HarnessLibrary({
+    dir: path.join(rootDir, "harnesses"),
+    extraToolNames: loadCustomTools(rootDir).map((def) => def.name),
+  });
   const entries = library.list();
   console.log("id                 version  level   createdBy  target");
   for (const entry of entries) {
@@ -347,7 +351,10 @@ function cmdHarnessShow(parsed: ParsedArgs): void {
   const rootDir = resolveRoot(parsed);
   const idRef = parsed.positional[2];
   if (!idRef) throw new Error("harness show requires <id or id@version>");
-  const library = new HarnessLibrary({ dir: path.join(rootDir, "harnesses") });
+  const library = new HarnessLibrary({
+    dir: path.join(rootDir, "harnesses"),
+    extraToolNames: loadCustomTools(rootDir).map((def) => def.name),
+  });
   const compiled = library.load(idRef);
   console.log(dumpYaml(compiled.spec).trimEnd());
   console.log(`\n# compiled slots: ${compiled.slots.join(", ")}`);
@@ -419,6 +426,26 @@ function cmdReplay(parsed: ParsedArgs): void {
   }
 }
 
+function cmdToolsList(parsed: ParsedArgs): void {
+  const rootDir = resolveRoot(parsed);
+  const tools = loadCustomTools(rootDir);
+  if (tools.length === 0) {
+    console.log("No custom tools defined in tools/.");
+    return;
+  }
+  console.log("name                timeoutMs  maxOutputBytes  description");
+  for (const tool of tools) {
+    console.log(
+      [
+        tool.name.padEnd(18),
+        String(tool.timeoutMs).padStart(9),
+        String(tool.maxOutputBytes).padStart(15),
+        tool.description,
+      ].join("  "),
+    );
+  }
+}
+
 function printHelp(): void {
   console.log(`likewater — LikeWater P1 CLI
 
@@ -436,6 +463,7 @@ Usage:
   likewater harness list
   likewater harness show <id[@version]>
   likewater harness tune <harnessId>
+  likewater tools list
   likewater eval run --matrix <yaml> --out <dir>
   likewater replay --trace <jsonl>
 
@@ -498,6 +526,12 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         return 0;
       }
       throw new Error("harness requires subcommand list|show|tune");
+    case "tools":
+      if (sub === "list") {
+        cmdToolsList(parsed);
+        return 0;
+      }
+      throw new Error("tools requires subcommand list");
     case "eval":
       if (sub === "run") {
         await cmdEvalRun(parsed);

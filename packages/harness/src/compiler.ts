@@ -31,7 +31,12 @@ export function extractSlots(template: string): string[] {
   return slots;
 }
 
-export function lintHarness(spec: HarnessSpec): string[] {
+export interface CompileHarnessOptions {
+  /** Additional allowed tool names (e.g. custom tools loaded from `<root>/tools/`). */
+  extraToolNames?: string[];
+}
+
+export function lintHarness(spec: HarnessSpec, options: CompileHarnessOptions = {}): string[] {
   const issues: string[] = [];
   const slots = extractSlots(spec.systemTemplate);
   for (const slot of slots) {
@@ -39,7 +44,7 @@ export function lintHarness(spec: HarnessSpec): string[] {
       issues.push(`invalid slot {{${slot}}}; allowed slots: ${ALLOWED_SLOTS.join(", ")}`);
     }
   }
-  const allowedToolSet = new Set<string>(ALL_TOOL_NAMES);
+  const allowedToolSet = new Set<string>([...ALL_TOOL_NAMES, ...(options.extraToolNames ?? [])]);
   for (const tool of spec.tools.allow) {
     if (!allowedToolSet.has(tool)) {
       issues.push(
@@ -77,7 +82,10 @@ export function lintHarness(spec: HarnessSpec): string[] {
   return issues;
 }
 
-export function compileHarness(input: unknown): CompiledHarness {
+export function compileHarness(
+  input: unknown,
+  options: CompileHarnessOptions = {},
+): CompiledHarness {
   const parsed = HarnessSpecSchema.safeParse(input);
   if (!parsed.success) {
     const issues = parsed.error.issues.map(
@@ -86,7 +94,7 @@ export function compileHarness(input: unknown): CompiledHarness {
     throw new HarnessCompileError(issues);
   }
   const spec = parsed.data;
-  const issues = lintHarness(spec);
+  const issues = lintHarness(spec, options);
   if (issues.length > 0) throw new HarnessCompileError(issues);
   const slots = extractSlots(spec.systemTemplate);
   return {

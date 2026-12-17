@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   loadContextConfig,
+  loadCustomTools,
   loadYamlFile,
   type ModelAdapter,
   type ReportContext,
@@ -145,7 +146,10 @@ export class Pipeline {
     this.fake = options.fake ?? isFakeModelEnv(this.env);
     this.scoring = loadScoringConfig(this.rootDir);
     this.models = loadModelsConfig(path.join(this.rootDir, "models", "models.yaml"));
-    this.library = new HarnessLibrary({ dir: path.join(this.rootDir, "harnesses") });
+    this.library = new HarnessLibrary({
+      dir: path.join(this.rootDir, "harnesses"),
+      extraToolNames: loadCustomTools(this.rootDir).map((def) => def.name),
+    });
     this.adapterFactory = options.adapterFactory;
     this.solutionDirName = options.solutionDirName ?? "solution";
     this.rng = options.rng;

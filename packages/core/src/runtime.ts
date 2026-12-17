@@ -12,6 +12,7 @@ import {
   toContextManagerConfig,
   toSchedulerConfig,
 } from "./context/index.js";
+import { loadCustomTools } from "./custom-tools.js";
 import type { ModelAdapter, ModelMessage, ModelResponse, ModelToolCall } from "./model.js";
 import {
   buildDeterministicReport,
@@ -662,8 +663,12 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
   const taskVerifiersDir = path.join(setup.taskDir, "verifiers");
 
   const registry = new ToolRegistry();
+  const customTools = loadCustomTools(setup.rootDir);
+  for (const def of customTools) registry.registerCustomTool(def);
+  const customNames = customTools.map((def) => def.name);
   const contextManager = setup.contextManager;
-  const taskTools = task.tools && task.tools.length > 0 ? task.tools : [...ALL_TOOL_NAMES];
+  const taskTools =
+    task.tools && task.tools.length > 0 ? task.tools : [...ALL_TOOL_NAMES, ...customNames];
   const baseAllowedTools = harness.spec.tools.allow.filter((tool) => taskTools.includes(tool));
   const allowedTools = contextManager
     ? [...baseAllowedTools, CONTEXT_QUERY_TOOL_NAME]

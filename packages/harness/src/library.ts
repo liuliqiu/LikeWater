@@ -23,14 +23,18 @@ export interface HarnessIndex {
 export interface HarnessLibraryOptions {
   dir?: string;
   rootDir?: string;
+  /** Additional allowed tool names (custom tools) accepted by harness linting. */
+  extraToolNames?: string[];
 }
 
 const HARNESS_FILE_RE = /^(.+)@(\d+)\.yaml$/;
 
 export class HarnessLibrary {
   readonly dir: string;
+  readonly extraToolNames: string[];
 
   constructor(options: HarnessLibraryOptions | string = {}) {
+    this.extraToolNames = typeof options === "string" ? [] : [...(options.extraToolNames ?? [])];
     if (typeof options === "string") {
       this.dir = path.resolve(options);
     } else if (options.dir) {
@@ -39,6 +43,10 @@ export class HarnessLibrary {
       this.dir = path.join(path.resolve(options.rootDir ?? process.cwd()), "harnesses");
     }
     fs.mkdirSync(this.dir, { recursive: true });
+  }
+
+  private compileOptions(): { extraToolNames: string[] } {
+    return { extraToolNames: this.extraToolNames };
   }
 
   get indexPath(): string {
@@ -54,7 +62,7 @@ export class HarnessLibrary {
     const specs: HarnessSpec[] = [];
     for (const file of files) {
       const spec = loadYamlFile<unknown>(path.join(this.dir, file));
-      specs.push(compileHarness(spec).spec);
+      specs.push(compileHarness(spec, this.compileOptions()).spec);
     }
     return specs.sort((a, b) => a.id.localeCompare(b.id) || a.version - b.version);
   }
@@ -108,7 +116,7 @@ export class HarnessLibrary {
   load(idRef: string): CompiledHarness {
     const file = this.resolveFile(idRef);
     const raw = loadYamlFile<unknown>(file);
-    return compileHarness(raw);
+    return compileHarness(raw, this.compileOptions());
   }
 
   loadSpec(idRef: string): HarnessSpec {
@@ -156,7 +164,7 @@ export class HarnessLibrary {
       }
       version = requestedVersion;
     }
-    const compiled = compileHarness({ ...input, version });
+    const compiled = compileHarness({ ...input, version }, this.compileOptions());
     const file = path.join(this.dir, `${compiled.spec.id}@${version}.yaml`);
     if (fs.existsSync(file)) {
       throw new Error(`Refusing to overwrite existing harness file ${path.basename(file)}`);

@@ -61,6 +61,20 @@ describe("HarnessLibrary", () => {
     expect(fs.readdirSync(dir).filter((f) => f.endsWith(".yaml"))).toEqual([]);
   });
 
+  it("passes extraToolNames through to harness compilation", () => {
+    const strict = new HarnessLibrary({ dir });
+    expect(() =>
+      strict.save(spec({ id: "custom-harness", tools: { allow: ["word_count"] } })),
+    ).toThrow(/word_count/);
+    const permissive = new HarnessLibrary({ dir, extraToolNames: ["word_count"] });
+    const saved = permissive.save(
+      spec({ id: "custom-harness", tools: { allow: ["read_file", "word_count"] } }),
+    );
+    expect(saved.spec.tools.allow).toEqual(["read_file", "word_count"]);
+    expect(permissive.load("custom-harness").spec.tools.allow).toContain("word_count");
+    expect(permissive.listSpecs().map((s) => s.id)).toContain("custom-harness");
+  });
+
   it("rebuilds a missing/stale index from files on disk", () => {
     const library = new HarnessLibrary({ dir });
     library.save(spec());

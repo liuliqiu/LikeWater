@@ -9,7 +9,14 @@ export const REPO_ROOT = path.resolve(HERE, "../..");
 /** Create an isolated temp repository root with config + tasksets copied in. */
 export function createTempRoot(prefix = "lw-test-"): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  for (const dir of ["tasksets", "harnesses", "models", "scoring", "data/public-benchmarks"]) {
+  for (const dir of [
+    "tasksets",
+    "harnesses",
+    "models",
+    "scoring",
+    "tools",
+    "data/public-benchmarks",
+  ]) {
     const src = path.join(REPO_ROOT, dir);
     if (fs.existsSync(src)) {
       fs.cpSync(src, path.join(root, dir), { recursive: true });

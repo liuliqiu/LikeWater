@@ -59,6 +59,7 @@ likewater calibration show [--kind k]
 likewater models list
 likewater harness list
 likewater harness show <id[@version]>
+likewater tools list
 likewater eval run --matrix <yaml> --out <dir>
 likewater replay --trace <jsonl>
 ```
@@ -172,6 +173,34 @@ entityRegex: ["[A-Za-z_][A-Za-z0-9_]{2,}", "[\\w.]+\\.(?:ts|js|yaml|json)"]
 单个任务可在其 `task.yaml` 中用可选 `context:` 块部分覆盖根配置（同样拒绝未知字段），例如 `context: { hardAt: 0.9, queryTopK: 3 }`。合并顺序为 内置默认值 → 根 `context.yaml` → `task.context`。
 
 trace 中会记录 5 种 context 事件：`context.checked`（每轮检查的比例/阈值/概率与是否掷中）、`context.compacted`（压缩了哪些组、块数、压缩前后 token）、`context.queried`（`context_query` 检索问题、预算、命中数与分数）、`context.injected`（注入的蓝图/查询结果锚点与 token）、`context.evicted`（TTL 到期驱逐的锚点）。
+
+## 自定义工具
+
+仓库根 `tools/` 目录下可以放自定义工具定义（`.yaml` / `.yml` / `.json`）。每次 run 开始时 runtime 都会重新扫描该目录并注册工具（`loadCustomTools`，**改文件即生效，无需重新编译**）；harness 在 `tools.allow` 里直接写工具名即可引用，模型像内置工具一样调用（`getDefinitions` / `execute` 自然包含它们）。
+
+定义格式（示例见 `tools/word_count.yaml`）：
+
+```yaml
+name: word_count # /^[a-z][a-z0-9_]{2,31}$/，勿与内置工具重名
+description: Count the whitespace-separated words in a UTF-8 text file inside the workspace and print the number.
+parameters: # 任意 JSON Schema，默认 {type: object, properties: {}}
+  type: object
+  properties:
+    path: { type: string }
+  required: [path]
+  additionalProperties: false
+command: >- # 在 workspace 下以 sh -c 运行（与 run_command 同一套安全执行器）
+  python3 -c "import json,os; a=json.loads(os.environ['LW_TOOL_ARGS']); print(len(open(a['path'], encoding='utf-8').read().split()))"
+timeoutMs: 30000 # 可选，默认 30000
+maxOutputBytes: 4000 # 可选，默认 4000
+```
+
+- 参数通过环境变量 `LW_TOOL_ARGS`（`JSON.stringify(args)`）传入；工具内需自行读取。
+- exit 0：stdout 作为结果（超过 `maxOutputBytes` 会截断并提示）；非 0：结果 `ok=false`，包含 stderr 与 exit code。
+- 同名重复或非法定义会带文件名报错。
+- harness 默认只接受内置 7 个工具名；自定义工具名由 Pipeline 加载 `tools/` 后作为 `extraToolNames` 传入 `HarnessLibrary` / `compileHarness(spec, { extraToolNames })`，因此 harness 里引用一个未定义的工具名仍会被拒绝。
+- runtime 默认 `taskTools = [...ALL_TOOL_NAMES, ...customNames]`；若 `task.yaml` 显式写了 `tools:` 则以它为准（需包含自定义工具名才可用）。
+- `likewater tools list` 可列出当前可用自定义工具。
 
 ## 架构与包结构
 
