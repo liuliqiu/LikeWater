@@ -1,0 +1,51 @@
+id: selfdev-ct6-context-config-eval
+kind: feature
+difficulty: 4
+input: |
+  在 LikeWater 仓库完成 context_tool 的配置化与 eval 矩阵支持（最多 50 轮；读必要文件后尽快动手）。
+
+  已有：packages/core/src/context/ 全套模块（ContextManager/ContextScheduler/ContextToolService/ContextStore 等）+ runtime 里 --context-mode off|on 集成；packages/eval/src/{taskset,runner}.ts；packages/core/src/schema.ts 的 TaskSpecSchema。
+  要求：
+  1. 仓库根新增 `context.yaml`（默认值按文档）：
+     compressionRatio: 0.125
+     checkpoints: [0.40, 0.60, 0.80]
+     forceAt: 0.80
+     hardAt: 0.95
+     sigmoidA: 4
+     sigmoidB: 2
+     sigmoidG: 2
+     sigmoidC: 0
+     largeGroupThreshold: 0.05
+     keepRecentTurnGroups: 2
+     cooldownTurns: 3
+     injectTtlTurns: 6
+     dedupThreshold: 0.97
+     clusterJoinThreshold: 0.75
+     blueprintMaxTokens: 2000
+     queryTopK: 5
+     queryDefaultBudget: 1500
+     entityRegex: ["[A-Za-z_][A-Za-z0-9_]{2,}", "[\\w.]+\\.(?:ts|js|yaml|json)"]
+  2. 配置加载与 task 级覆盖：在 core（或 meta）加 `loadContextConfig(rootDir)`：读 `<rootDir>/context.yaml`（不存在则用默认值），zod 校验；TaskSpecSchema 增加可选 `context` 字段（部分覆盖，未知字段拒绝即可）。让 context.yaml 的数值真正作用到 ContextManager/scheduler 的配置（pipeline/runtime 构造 ContextManager 时传入合并后的 config：root 的 context.yaml + task.context 覆盖）；若当前 scheduler 参数名与 yaml 字段对应即可映射（sigmoidA 等）。
+  3. eval：MatrixConfig（packages/eval/src/runner.ts 或 taskset.ts）增加 `contextModes?: ("off" | "on")[]`（缺省 ["off"]）；runMatrix 对每个 (task × model × harness × repeat × contextMode) 运行并传 contextMode 给 pipeline.run；MatrixRow 加 contextMode 字段；summarizeRows 按 (modelId, harnessId, contextMode) 分组；report.md 表加 Context Mode 列；report.json 含 contextMode；控制台表也加上。现有 matrix.yaml/matrix-harnesses.yaml 可补 contextModes。
+  4. 测试：context.yaml 解析/默认值合并/非法值报错；task.context 覆盖生效（可以单测 config merge 函数）；eval 用 fake 模型小矩阵 contextModes ["off","on"] 跑 2 个任务 → rows 数翻倍、report 含两种 contextMode 且汇总行分开（可参考 packages/eval/test/eval.test.ts）。
+  5. README 加「context_tool」小节：是什么、如何开启（likewater run --context-mode on）、context.yaml 配置项位置、5 个 trace 事件（context.checked/compacted/queried/injected/evicted）。
+  6. pnpm build && pnpm -r test 全绿（现在 181 个测试）+ biome check 干净。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 2.0
+  maxLatencyMs: 1800000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

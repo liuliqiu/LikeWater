@@ -3,6 +3,9 @@ import path from "node:path";
 import { loadYamlFile, type TaskSpec, TaskSpecSchema } from "@likewater/core";
 import { z } from "zod";
 
+export const ContextModeSchema = z.enum(["off", "on"]);
+export type ContextMode = z.infer<typeof ContextModeSchema>;
+
 export const MatrixSchema = z.object({
   taskset: z.string().min(1),
   models: z.array(z.string().min(1)).min(1),
@@ -13,8 +16,14 @@ export const MatrixSchema = z.object({
   tasks: z.array(z.string()).optional(),
   /** Optional subset of task kinds. */
   taskKinds: z.array(z.string()).optional(),
+  /** context_tool modes to evaluate; defaults to ["off"]. */
+  contextModes: z.array(ContextModeSchema).min(1).optional(),
 });
 export type MatrixConfig = z.infer<typeof MatrixSchema>;
+
+export function matrixContextModes(matrix: MatrixConfig): ContextMode[] {
+  return matrix.contextModes && matrix.contextModes.length > 0 ? matrix.contextModes : ["off"];
+}
 
 export interface TasksetTask {
   task: TaskSpec;
@@ -30,7 +39,8 @@ export interface TasksetInfo {
 
 export function loadMatrix(filePath: string): MatrixConfig {
   const raw = loadYamlFile<unknown>(path.resolve(filePath));
-  return MatrixSchema.parse(raw);
+  const parsed = MatrixSchema.parse(raw);
+  return { ...parsed, contextModes: matrixContextModes(parsed) };
 }
 
 export function loadTaskset(

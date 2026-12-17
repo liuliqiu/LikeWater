@@ -162,7 +162,7 @@ describe("likewater CLI e2e (FakeModel, offline)", () => {
     expect(fs.existsSync(jsonPath)).toBe(true);
     const md = fs.readFileSync(mdPath, "utf8");
     expect(md).toContain("FakeModel offline data");
-    expect(md).toContain("| Model | Harness | Runs |");
+    expect(md).toContain("| Model | Harness | Context Mode | Runs |");
     const parsed = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
     expect(parsed.rows).toHaveLength(6);
     expect(parsed.summary).toHaveLength(2);

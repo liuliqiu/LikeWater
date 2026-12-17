@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PartialContextConfigSchema } from "./context/config.js";
 
 /** A JSON value, used for verifier expected values and tool arguments. */
 export type JsonValue =
@@ -65,6 +66,8 @@ export const TaskSpecSchema = z.object({
   difficulty: z.number().int().min(1).max(5).optional(),
   /** Optional risk override for the estimator fallback. */
   risk: z.enum(["low", "medium", "high"]).optional(),
+  /** Optional context_tool config overrides (merged over root context.yaml). */
+  context: PartialContextConfigSchema.optional(),
 });
 export type TaskSpec = z.infer<typeof TaskSpecSchema>;
 

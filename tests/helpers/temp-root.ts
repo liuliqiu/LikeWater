@@ -15,7 +15,7 @@ export function createTempRoot(prefix = "lw-test-"): string {
       fs.cpSync(src, path.join(root, dir), { recursive: true });
     }
   }
-  for (const file of ["matrix.yaml", "pnpm-workspace.yaml"]) {
+  for (const file of ["context.yaml", "matrix.yaml", "pnpm-workspace.yaml"]) {
     const src = path.join(REPO_ROOT, file);
     if (fs.existsSync(src)) fs.copyFileSync(src, path.join(root, file));
   }

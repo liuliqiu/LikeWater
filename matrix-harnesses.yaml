@@ -3,3 +3,4 @@ models: [strong-a]
 harnesses: [execute-opencode@1, execute-pi@1, execute-freehand@1]
 repeats: 1
 reporter: deterministic
+contextModes: [off, on]

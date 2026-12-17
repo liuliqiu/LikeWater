@@ -1,0 +1,40 @@
+{
+  "task": "CT6 context.yaml config + TaskSpec.context override + eval contextModes + README",
+  "traceId": "run-20261217225551-591197",
+  "outcome": "success",
+  "turns": 45,
+  "tokens": {
+    "input": 3084401,
+    "output": 56973
+  },
+  "costUsd": 0.937322,
+  "latencyMs": 659725,
+  "preEstimate": {
+    "source": "rules",
+    "difficulty": 3,
+    "expectedTurns": 6,
+    "expectedCostUsd": 0.00294,
+    "expectedLatencyMs": 36000
+  },
+  "changedFiles": [
+    "context.yaml",
+    "packages/core/src/context/config.ts",
+    "packages/core/src/context/chunker.ts",
+    "packages/core/src/context/tool.ts",
+    "packages/core/src/context/index.ts",
+    "packages/core/src/runtime.ts",
+    "packages/core/src/schema.ts",
+    "packages/core/test/context-config.test.ts",
+    "packages/eval/src/runner.ts",
+    "packages/eval/src/taskset.ts",
+    "packages/eval/test/eval.test.ts",
+    "packages/meta/src/pipeline.ts",
+    "packages/cli/test/e2e.test.ts",
+    "tests/helpers/temp-root.ts",
+    "README.md",
+    "matrix.yaml",
+    "matrix-harnesses.yaml"
+  ],
+  "verification": "pnpm build && pnpm -r test (190 passed); biome check clean",
+  "accepted": true
+}

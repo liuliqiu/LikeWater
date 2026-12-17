@@ -1,0 +1,18 @@
+compressionRatio: 0.125
+checkpoints: [0.40, 0.60, 0.80]
+forceAt: 0.80
+hardAt: 0.95
+sigmoidA: 4
+sigmoidB: 2
+sigmoidG: 2
+sigmoidC: 0
+largeGroupThreshold: 0.05
+keepRecentTurnGroups: 2
+cooldownTurns: 3
+injectTtlTurns: 6
+dedupThreshold: 0.97
+clusterJoinThreshold: 0.75
+blueprintMaxTokens: 2000
+queryTopK: 5
+queryDefaultBudget: 1500
+entityRegex: ["[A-Za-z_][A-Za-z0-9_]{2,}", "[\\w.]+\\.(?:ts|js|yaml|json)"]
