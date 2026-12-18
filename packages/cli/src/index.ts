@@ -9,6 +9,8 @@ import {
   repoPaths,
   resolveRootDir,
   summarizeTrace,
+  type TaskSpec,
+  type TraceEvent,
   traceCost,
 } from "@likewater/core";
 import { formatMatrixConsole, loadMatrix, runMatrix } from "@likewater/eval";
@@ -239,6 +241,128 @@ async function cmdEstimate(parsed: ParsedArgs): Promise<void> {
   }
 }
 
+function formatDuration(ms: number): string {
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
+function formatInt(value: number): string {
+  return Math.round(value).toLocaleString("en-US");
+}
+
+function sumModelTokens(events: TraceEvent[]): { input: number; output: number } {
+  let input = 0;
+  let output = 0;
+  for (const event of events) {
+    if (event.type !== "model.called") continue;
+    input += event.tokens.input;
+    output += event.tokens.output;
+  }
+  return { input, output };
+}
+
+interface StatusTracker {
+  onEvent: (event: TraceEvent) => void;
+}
+
+function createStatusTracker(options: {
+  task?: TaskSpec;
+  write: (line: string) => void;
+}): StatusTracker {
+  const { task, write } = options;
+  const startedAt = Date.now();
+  let turn = 0;
+  let modelId = "-";
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let costUsd = 0;
+  let contextRatio: number | undefined;
+
+  const suffix = (): string => {
+    const parts: string[] = [];
+    const budget = task?.budget;
+    if (budget?.maxUsd !== undefined || budget?.maxTurns !== undefined) {
+      const remaining: string[] = [];
+      if (budget.maxUsd !== undefined) {
+        remaining.push(`$${Math.max(0, budget.maxUsd - costUsd).toFixed(2)}`);
+      }
+      if (budget.maxTurns !== undefined) {
+        remaining.push(`${Math.max(0, budget.maxTurns - turn)} 轮`);
+      }
+      parts.push(`budget 剩余 ${remaining.join(" / ")}`);
+    }
+    if (contextRatio !== undefined) {
+      parts.push(`context ${contextRatio.toFixed(2)}`);
+    }
+    return parts.length > 0 ? ` · ${parts.join(" · ")}` : "";
+  };
+
+  const statusLine = (delta?: number): string => {
+    const total = inputTokens + outputTokens;
+    const deltaText = delta !== undefined ? ` (+${formatInt(delta)})` : "";
+    return [
+      `model ${modelId} · tokens ${formatInt(total)}${deltaText}`,
+      `cost $${costUsd.toFixed(3)}`,
+      formatDuration(Date.now() - startedAt),
+    ].join(" · ");
+  };
+
+  const onEvent = (event: TraceEvent): void => {
+    switch (event.type) {
+      case "turn.started":
+        turn = event.turn;
+        if (event.modelId) modelId = event.modelId;
+        write(`[turn ${turn}] ${statusLine()}${suffix()}`);
+        break;
+      case "model.called": {
+        modelId = event.modelId;
+        const delta = event.tokens.input + event.tokens.output;
+        inputTokens += event.tokens.input;
+        outputTokens += event.tokens.output;
+        costUsd += event.costUsd;
+        write(`  ${statusLine(delta)}${suffix()}`);
+        break;
+      }
+      case "tool.called":
+        if (event.ok) {
+          write(`  → ${event.name} ok (${Math.round(event.latencyMs)}ms)`);
+        } else {
+          write(`  ✗ ${event.name} failed: ${event.error ?? "error"}`);
+        }
+        break;
+      case "tool.rejected":
+        write(`  ✗ tool rejected: ${event.reason}`);
+        break;
+      case "context.checked":
+        contextRatio = event.ratio;
+        write(
+          `  context.checked ratio=${event.ratio.toFixed(2)} p=${event.probability.toFixed(2)}`,
+        );
+        break;
+      case "verification.result":
+        write(`  verification: ${event.pass ? "pass" : "fail"} (${event.checks.length} checks)`);
+        break;
+      case "escalated":
+        write(`  ↑ escalated ${event.fromModelId} → ${event.toModelId}: ${event.reason}`);
+        break;
+      case "budget.exceeded":
+        write(`  ! budget exceeded (${event.kind}): ${event.actual} > ${event.limit}`);
+        break;
+      case "run.finished":
+        write(
+          `[done] outcome ${event.outcome} · ${formatInt(inputTokens + outputTokens)} tokens · $${costUsd.toFixed(3)} · ${formatDuration(Date.now() - startedAt)}`,
+        );
+        break;
+      default:
+        break;
+    }
+  };
+
+  return { onEvent };
+}
+
 async function cmdRun(parsed: ParsedArgs): Promise<void> {
   const resumePath = flagString(parsed, "resume");
   const taskPath = flagString(parsed, "task");
@@ -283,6 +407,23 @@ async function cmdRun(parsed: ParsedArgs): Promise<void> {
       workspaceDir: flagString(parsed, "workspace"),
     });
   }
+  const jsonOutput = flagBool(parsed, "json");
+  const statusEnabled = !jsonOutput;
+  let statusTask = textTask?.task;
+  if (!statusTask && taskPath) {
+    try {
+      statusTask = loadTaskFile(path.resolve(taskPath)).task;
+    } catch {
+      // Status display is best-effort; errors surface from pipeline.run below.
+    }
+  }
+  // Status lines go to stderr so stdout stays machine-parseable (and clean for --json).
+  const statusTracker = statusEnabled
+    ? createStatusTracker({
+        task: statusTask,
+        write: (line) => console.error(line),
+      })
+    : undefined;
   let result: Awaited<ReturnType<Pipeline["run"]>> | undefined;
   try {
     result = await pipeline.run({
@@ -299,6 +440,7 @@ async function cmdRun(parsed: ParsedArgs): Promise<void> {
       reporterMode: reporterFlag as "auto" | "deterministic" | undefined,
       contextMode: contextModeFlag as "on" | "off" | undefined,
       recompute: !flagBool(parsed, "no-score"),
+      onEvent: statusTracker?.onEvent,
     });
   } finally {
     if (textTask) {
@@ -308,6 +450,25 @@ async function cmdRun(parsed: ParsedArgs): Promise<void> {
   }
   if (!result) throw new Error("run failed without producing a result");
   const decisionEvent = result.events.find((e) => e.type === "dispatch.decided");
+  const tokens = sumModelTokens(result.events);
+  const sessionFile = path.join(result.runDir, "session.json");
+  const sessionPath = fs.existsSync(sessionFile) ? sessionFile : undefined;
+  if (jsonOutput) {
+    const payload = {
+      traceId: result.traceId,
+      outcome: result.outcome,
+      turns: result.turns,
+      tokens,
+      costUsd: result.costUsd,
+      latencyMs: result.latencyMs,
+      estimate: result.estimate,
+      report: result.report ?? null,
+      traceFile: result.tracePath,
+      ...(sessionPath ? { sessionFile: sessionPath } : {}),
+    };
+    console.log(JSON.stringify(payload, null, 2));
+    return;
+  }
   console.log(`traceId: ${result.traceId}`);
   console.log(`trace: ${result.tracePath}`);
   console.log(`workspace: ${result.workspaceDir}`);
@@ -320,18 +481,27 @@ async function cmdRun(parsed: ParsedArgs): Promise<void> {
   console.log(`costUsd: ${result.costUsd}`);
   console.log(`turns: ${result.turns}`);
   console.log(`latencyMs: ${result.latencyMs}`);
+  console.log(
+    `tokens: input=${tokens.input} output=${tokens.output} total=${tokens.input + tokens.output}`,
+  );
+  if (sessionPath) console.log(`session: ${sessionPath}`);
+  const report = result.report;
+  const observedDifficulty = report?.observedDifficulty ?? result.estimate.difficulty;
+  console.log(
+    `预估 vs 实际: difficulty ${result.estimate.difficulty} → ${observedDifficulty}; turns ${result.estimate.expectedTurns} → ${result.turns}; cost $${result.estimate.expectedCostUsd} → $${result.costUsd}; latency ${result.estimate.expectedLatencyMs}ms → ${result.latencyMs}ms`,
+  );
   if (flagBool(parsed, "dry-run")) {
     console.log("dry-run: execution skipped after estimate + dispatch");
     return;
   }
-  if (result.report) {
-    console.log(`reporter: ${result.report.reporter ?? "deterministic"}`);
-    console.log(`observedDifficulty: ${result.report.observedDifficulty}/5`);
-    console.log(`calibration: ${JSON.stringify(result.report.calibration)}`);
-    console.log(`attribution: ${result.report.attribution.join(", ") || "-"}`);
-    console.log(`recommendations: ${result.report.recommendations.join("; ")}`);
+  if (report) {
+    console.log(`reporter: ${report.reporter ?? "deterministic"}`);
+    console.log(`observedDifficulty: ${report.observedDifficulty}/5`);
+    console.log(`calibration: ${JSON.stringify(report.calibration)}`);
+    console.log(`attribution: ${report.attribution.join(", ") || "-"}`);
+    console.log(`recommendations: ${report.recommendations.join("; ")}`);
   }
-  if (!flagBool(parsed, "no-score") && result.report) {
+  if (!flagBool(parsed, "no-score") && report) {
     console.log(
       `scores: ${repoPaths(pipeline.rootDir).modelsScoresPath} (${pipeline.rootDir}/data/calibration.json)`,
     );
@@ -577,13 +747,13 @@ Usage:
   likewater init     [dir] [--force]
   likewater estimate --task <task.yaml> [--json]
   likewater run      --task <task.yaml> [--model m] [--harness h] [--dry-run]
-                     [--no-report] [--no-score] [--allow-irreversible]
+                     [--no-report] [--no-score] [--allow-irreversible] [--json]
                      [--reporter auto|deterministic] [--context-mode on|off]
   likewater run      --resume <session.json> [--max-turns n] [--no-report]
                      [--no-score] [--reporter auto|deterministic]
   likewater run      --text "<task description>" [--kind k] [--workspace dir]
                      [--model m] [--harness h] [--dry-run] [--no-report]
-                     [--no-score] [--reporter auto|deterministic]
+                     [--no-score] [--json] [--reporter auto|deterministic]
                      [--context-mode on|off]
   likewater score recompute [--from data/reports.jsonl]
   likewater score show [--task-class k]
