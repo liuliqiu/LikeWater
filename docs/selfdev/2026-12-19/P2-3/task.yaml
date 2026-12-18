@@ -1,0 +1,41 @@
+id: selfdev-p2-3-summary-enhance
+kind: feature
+difficulty: 3
+input: |
+  在 LikeWater 仓库实现 P2-3「总结增强」（最多 50 轮；读必要文件后尽快动手）。
+
+  现状：ExecutionReport（packages/core/src/schema.ts）有 outcome、estimate、actual、calibration、attribution、recommendations 等字段；P0-4 的 session 存储已写 summary.md（可能很简略）；CLI 有 sessions list/show/resume。
+  要求：
+  1. 新增可读总结生成器（例如 packages/core/src/report-summary.ts 或 cli 内，导出函数 `formatReportSummary(report: ExecutionReport, extra?: {traceId?, traceFile?, taskText?}): string`），生成 Markdown 可读总结，包含：
+     - 标题/任务 id/outcome（成功/失败/中止等）
+     - 预估 vs 实际上表（difficulty、turns、costUsd、latencyMs 四行，带偏差/误差）
+     - attribution（没有就写「无」）
+     - recommendations（没有就写「无」）
+     - traceId、traceFile、耗时/tokens（可从 report.actual 或注入信息取）
+     - 若有 needsThoroughReview/thoroughReasons（如 report 上有）一并展示
+  2. 接入：
+     - session 存储（P0-4 逻辑）写入 session 目录的 summary.md 时改用这个 formatReportSummary（有 report 时），并附 JSON 版 report.json（若已有保留）；
+     - `likewater sessions show <id>` 打印该 session 的可读总结（summary.md 或现场格式化），并保留原有 metadata 信息；
+     - 新增顶层别名 `likewater show <id>` 等价 sessions show（可选但建议）；
+     - `run` 结束摘要里可以简略复用（可选，不要破坏现有输出断言）。
+  3. 测试（packages/cli/test/ 或 core/test）：用 FakeModel 跑一个任务后有 session summary.md 含「预估 vs 实际」（或英文等价）表、outcome、attribution/recommendations 段、traceId；`sessions show <id>` 输出包含这些内容；formatReportSummary 单测（构造一个 ExecutionReport 对象，验证输出 markdown 含预期字段，aborted/failed 也测）。
+  4. pnpm build && pnpm -r test 全绿（现在 263 个测试）+ biome check 干净。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.5
+  maxLatencyMs: 1800000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

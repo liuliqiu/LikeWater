@@ -3,6 +3,7 @@ export * from "./context/index.js";
 export * from "./custom-tools.js";
 export * from "./model.js";
 export * from "./report.js";
+export * from "./report-summary.js";
 export * from "./runtime.js";
 export * from "./schema.js";
 export * from "./tools.js";
