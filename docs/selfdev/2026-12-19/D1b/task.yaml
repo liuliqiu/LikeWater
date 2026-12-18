@@ -1,0 +1,41 @@
+id: selfdev-d1b-readme
+kind: docs
+difficulty: 2
+input: |
+  在 LikeWater 仓库更新 README.md（只改 README.md，最多 50 轮；**不要逐条跑命令验证**，基于代码/现有 help 文本直接写）。
+
+  步骤（请控制在 10 轮内完成）：
+  1. 读 packages/cli/src/index.ts 的 usage/help 文本（知道所有子命令和参数），读当前 README.md。
+  2. 用 write_file 重写 README.md（中文），必须包含：
+     - 顶部简介 + 安装：
+       * 要求 Node >= 22（按 packages/cli/package.json engines）
+       * 发布后 `npm i -g @likewater/cli` / `npx @likewater/cli <cmd>`；本地未发布时 `pnpm build && npm link packages/cli`（或 `pnpm exec likewater`）先跑
+       * 首次运行自检（--version、缺 .env 提示）
+     - 配置：`.env` 示例（ALIYUN_TP_BASE_URL / ALIYUN_TP_API_KEY、DEEPSEEK_BASE_URL / DEEPSEEK_API_KEY、LW_FAKE_MODEL=1 离线演示、LW_HOME 自定义 sessions 目录）；models/models.yaml 多 provider 简述 + `likewater models list`
+     - 快速开始：`likewater init`（生成 .likewater/）+ `likewater run --task .likewater/tasks/hello/task.yaml`（LW_FAKE_MODEL=1）；`likewater run --text "..." [--kind]`；`--json`；`--context-mode on|off`；`--model/--harness`
+     - 命令参考表（一行一个）：run、estimate、score recompute/show、calibration show、models list、harness list/show/tune、tools list、sessions list/show/resume、ps、status、attach、stop、fork、btw、repl（或无参 likewater）、eval run、replay、show。参数按 CLI 实际写（读 index.ts 的 usage）。
+     - REPL：`likewater`（无参数）或 `likewater repl`，命令 /help /status /btw <问题> /bg <文本> /sessions /quit；状态行说明。
+     - background / fork / btw 概念 + 各一条示例命令；`--bg`→ps/status/attach/stop；fork <session> [--at n] [--model] [--harness] [--text]；btw <session> "问题"
+     - context_tool 小节：--context-mode、context.yaml、5 个 trace 事件（context.checked/compacted/queried/injected/evicted）
+     - 自定义工具 tools/（word_count 示例、likewater tools list）、harness tune、eval contextModes 简述
+     - 架构与包结构简述、开发/测试命令（pnpm build / -r test / biome check / verify）
+  3. 跑一次 `pnpm build && pnpm -r test && pnpm exec biome check .` 确认全绿（现在 267 个测试），然后结束。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.5
+  maxLatencyMs: 1800000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

@@ -4,135 +4,229 @@
 
 **LikeWater / 若水** 是一个“模型感知型 Agent”项目：不把大模型当作可替换零件，而是按模型能力与任务情境，匹配不同的约束强度（harness）、路由与协作方式。
 
-本仓库当前实现 **P1 闭环**（估计 → 分派 → 执行 → 校验 → 复盘 → 评分/校准），P2/P3（harness 动态生成、小模型打分路由、ACP 委派、Web/UI）尚未实现。详细规格见 [`docs/p1-plan.md`](docs/p1-plan.md)，P1 实际运行记录与已知限制见 [`docs/p1-report.md`](docs/p1-report.md)，全部 harness 说明与新增三种执行模板（opencode/pi/freehand）见 [`docs/harnesses.md`](docs/harnesses.md)。
+本仓库当前实现 **P1 闭环**（估计 → 分派 → 执行 → 校验 → 复盘 → 评分/校准），并带有会话持久化、后台任务、REPL、fork、btw 旁路问答和 context_tool 上下文压缩。P2/P3（harness 动态生成、小模型打分路由、ACP 委派、Web/UI）尚未实现。详细规格见 [`docs/p1-plan.md`](docs/p1-plan.md)，P1 实际运行记录与已知限制见 [`docs/p1-report.md`](docs/p1-report.md)，全部 harness 说明与三种执行模板（opencode/pi/freehand）见 [`docs/harnesses.md`](docs/harnesses.md)。
 
-## 快速开始
+## 安装
 
-环境：Node v24、pnpm 12。
+要求 **Node.js >= 22**（见 `packages/cli/package.json` 的 `engines`；低版本会直接报错退出）。
+
+发布后：
+
+```sh
+npm i -g @likewater/cli           # 全局安装，之后直接用 likewater
+npx @likewater/cli <cmd>          # 或者不安装，临时运行
+```
+
+本地未发布时（在本仓库内开发/试用）：
 
 ```sh
 pnpm install
 pnpm build
+npm link packages/cli            # 把 likewater 链接到全局
+# 或者不 link，直接用：
+pnpm exec likewater <cmd>        # 等价于 node packages/cli/dist/index.js
 ```
 
-**不需要任何 API key 的 FakeModel 演示：**
+首次运行自检：
 
 ```sh
-LW_FAKE_MODEL=1 pnpm exec likewater run --task tasksets/core-v0/cf-sum-range/task.yaml
-# 或者显式指定 fake 模型：
-pnpm exec likewater run --task tasksets/core-v0/de-invoice/task.yaml --model fake:cheap-b
+likewater --version              # 打印 CLI 版本（0.1.0）
+likewater --help                 # 查看全部子命令与参数
 ```
 
-也可以在 `pnpm build` 后直接运行 `./node_modules/.bin/likewater ...`（`pnpm exec likewater` 会找到同一个 bin）。
+首次运行真实模型命令（`run`/`estimate`/`eval`/`harness tune`）时，如果当前目录/仓库根目录没有 `.env`，也没有任何 `*_API_KEY`/`*_BASE_URL` 环境变量，CLI 会在 stderr 打印**首次使用提示**（告知如何配置 `.env`、如何用 `likewater models list` 查看所需环境变量、如何用 `LW_FAKE_MODEL=1` 离线演示）。设置 `LW_NO_FIRST_RUN_CHECK=1` 可关闭提示。
 
-端到端演示输出（FakeModel，离线、确定性）：
+## 配置
+
+### `.env`
+
+复制 `.env.example` 为 `.env`（已 gitignore），按需填写：
+
+```sh
+# 阿里云百炼 Token Plan（个人版，OpenAI 兼容）；key 以 sk-sp- 开头
+ALIYUN_TP_BASE_URL=https://your-aliyun-token-plan-endpoint/v1
+ALIYUN_TP_API_KEY=...
+
+# DeepSeek 官方直连（对比模型 deepseek-flash-direct）
+DEEPSEEK_BASE_URL=https://api.deepseek.com/v1
+DEEPSEEK_API_KEY=...
+
+# 离线演示（不需要任何 key，确定性脚本化模型）
+LW_FAKE_MODEL=1
+
+# 自定义 sessions/后台任务存储目录（默认 ~/.likewater）
+LW_HOME=/path/to/likewater-home
+```
+
+`.env` 会从解析出的仓库根目录加载（`init` 生成的 `.likewater/.env` 同样生效）。key 与 base URL **只从环境变量读取，不进仓库**；`models.yaml` 只保存环境变量名。只配阿里云一组时，`deepseek-flash-direct` 会因缺 `DEEPSEEK_*` 被标为不可用并自动剔除，不影响主力模型运行。
+
+### 多 provider：`models/models.yaml`
+
+`models/models.yaml` 用 `providers:` 声明命名凭据组，每个 provider 给出 `baseUrlEnv` / `apiKeyEnv`，模型用 `provider: <provider-id>` 引用（zod 校验引用必须存在）。默认配置：
+
+- `aliyun-token-plan`（`ALIYUN_TP_BASE_URL` / `ALIYUN_TP_API_KEY`）：阿里云百炼 Token Plan，OpenAI 兼容。`strong-a`（`deepseek-v4.1-flash-1214`，tier strong）与 `cheap-b`（`qwen3.8-flash`，tier cheap）是估计/执行/复盘的主力。
+- `deepseek-direct`（`DEEPSEEK_BASE_URL` / `DEEPSEEK_API_KEY`）：DeepSeek 官方直连，`deepseek-flash-direct`（`deepseek-flash`，tier strong）保留作对比。
+- 旧写法仍兼容：`provider: openai-compatible` + 模型条目自带 `baseUrlEnv` / `apiKeyEnv`（不写 provider 时默认 `LW_BASE_URL` / `LW_API_KEY`）。`provider: anthropic` 目前会被明确拒绝。
+
+每个模型还可配 `contextWindow`、`maxOutputTokens`、`costPerMTok{in,out}`、`capabilities{tools,structuredOutput}`、`latencyP95Ms`、`tier`、`notes`。查看模型与凭据状态：
+
+```sh
+likewater models list
+```
+
+输出每个模型的 id、tier、provider、服务商模型名、凭据是否齐全（`ready`/`missing`）以及缺失的 env 名（不打印 key）。缺凭据不会崩溃：路由与评测自动剔除不可用模型并向 stderr 打警告；只有全部模型都不可用时才报错。`LW_FAKE_MODEL=1` 演示模式不需要任何凭据。
+
+## 快速开始
+
+```sh
+# 1) 初始化一个项目（生成 <dir>/.likewater/：context.yaml、config.yaml、
+#    scoring/scoring.yaml、models/models.yaml、.env.example、harnesses/、tasks/hello/）
+likewater init
+# 或初始化指定目录；已有 .likewater/ 时需 --force 才会覆盖
+likewater init ./myproj
+
+# 2) 离线跑内置 hello 任务（FakeModel，无需 key）
+LW_FAKE_MODEL=1 likewater run --task .likewater/tasks/hello/task.yaml
+
+# 3) 用自然语言描述任务（自动生成临时任务目录，结束后清理，产物写入 session）
+likewater run --text "写一个 hello world 脚本" [--kind code-fix] [--workspace dir]
+
+# 4) 机器可读输出
+likewater run --task <task.yaml> --json
+
+# 5) 开关上下文压缩
+likewater run --task <task.yaml> --context-mode on   # 默认 off
+
+# 6) 显式指定模型 / harness
+likewater run --task <task.yaml> --model strong-a --harness execute-medium@1
+likewater run --task <task.yaml> --model fake:strong-a   # 仅本次走 FakeModel
+
+# 仓库自带任务集演示
+LW_FAKE_MODEL=1 likewater run --task tasksets/core-v0/cf-sum-range/task.yaml
+```
+
+常用 `run` 参数：`--task <task.yaml>`（与 `--text` 互斥）、`--text "<描述>"`、`--kind k`、`--workspace dir`、`--resume <session.json>`、`--max-turns n`、`--model m`、`--harness h`、`--dry-run`（只估计+分派不执行）、`--no-report`、`--no-score`、`--allow-irreversible`、`--reporter auto|deterministic`、`--context-mode on|off`、`--json`、`--bg`、`--root <dir>`。
+
+默认流程：先 `cheap-b` + `estimate-tight@1` 估计，Router v0 分派执行模型与 harness；执行失败按 `escalationPolicy` 升级一次；复盘默认 `strong-a` + `report-medium@1`，失败自动回退确定性 Reporter。状态行打印到 stderr，stdout 可被脚本解析（`--json` 时 stdout 只有 JSON）。FakeModel 是脚本化、无网络、确定性的适配器：执行阶段读取任务目录下 `solution/` 作为参考解（仅用于演示/测试，真实模型不会读取 `solution/`）。
+
+**FakeModel 端到端演示输出（节选）：**
 
 ```text
-traceId: run-20261215154527-391d21
-trace: .../traces/2026-12-15/run-20261215154527-391d21.jsonl
-workspace: .../runs/run-20261215154527-391d21/workspace
+traceId: run-...
 outcome: success
 dispatch: strong-a × execute-medium@1
 costUsd: 0.004184
 turns: 3
-latencyMs: 931
-reporter: deterministic
-observedDifficulty: 3/5
-calibration: {"difficultyError":0,"costRatio":1.6603,"latencyRatio":0.0378}
-attribution: -
-recommendations: Keep the current model/harness pairing; no changes recommended.
-scores: .../data/scores/models.json (.../data/calibration.json)
+预估 vs 实际: difficulty 2 → 3; turns 3 → 3; cost $... → $0.004184; ...
 ```
 
-完整 trace 摘要、评分与 2×2 矩阵结果见 [`docs/p1-report.md`](docs/p1-report.md)。
+## 命令参考
 
-## 命令
+| 命令                                                                                                                                                                                                 | 说明                                                                                                                                    |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `likewater run --task <task.yaml> [--model m] [--harness h] [--dry-run] [--no-report] [--no-score] [--allow-irreversible] [--json] [--reporter auto\|deterministic] [--context-mode on\|off] [--bg]` | 估计→分派→执行→校验→复盘；`--text "<描述>" [--kind k] [--workspace dir]` 走文本任务；`--resume <session.json> [--max-turns n]` 续跑会话 |
+| `likewater estimate --task <task.yaml> [--json]`                                                                                                                                                     | 只做任务估计，打印 difficulty/risk/verifiability/expectedTurns/cost/latency/confidence/ranges/reasons                                   |
+| `likewater score recompute [--from data/reports.jsonl]`                                                                                                                                              | 从报告聚合重算 `data/scores/models.json` 与 `data/calibration.json`                                                                     |
+| `likewater score show [--task-class k]`                                                                                                                                                              | 查看模型评分表（static/measured/blended）                                                                                               |
+| `likewater calibration show [--kind k]`                                                                                                                                                              | 查看按任务 kind 的难度/成本/延迟校准误差                                                                                                |
+| `likewater models list`                                                                                                                                                                              | 列出模型及其凭据状态、缺失 env                                                                                                          |
+| `likewater harness list`                                                                                                                                                                             | 列出 harness 库（id、version、level、createdBy、target）                                                                                |
+| `likewater harness show <id[@version]>`                                                                                                                                                              | 查看编译后的 harness spec、slots 与允许的工具                                                                                           |
+| `likewater harness tune <harnessId>`                                                                                                                                                                 | 根据评分/校准提出并保存 harness 调优版本（需要凭据或 `LW_FAKE_MODEL=1`）                                                                |
+| `likewater tools list`                                                                                                                                                                               | 列出 `tools/` 下已定义的自定义工具                                                                                                      |
+| `likewater sessions list`                                                                                                                                                                            | 列出持久化会话（`LW_HOME` 或 `~/.likewater/sessions/`）                                                                                 |
+| `likewater sessions show <id>`                                                                                                                                                                       | 查看会话元数据 + 可读报告摘要                                                                                                           |
+| `likewater sessions resume <id> [--max-turns n]`                                                                                                                                                     | 续跑未成功结束的会话（已成功的会话拒绝 resume）                                                                                         |
+| `likewater show <id>`                                                                                                                                                                                | `sessions show <id>` 的别名                                                                                                             |
+| `likewater ps`                                                                                                                                                                                       | 列出后台/最近会话状态表                                                                                                                 |
+| `likewater status <id>`                                                                                                                                                                              | 查看后台会话状态与结果（无后台数据时回退到会话元数据）                                                                                  |
+| `likewater attach <id>`                                                                                                                                                                              | 跟踪后台会话日志直到结束，打印结果摘要（`LW_ATTACH_TIMEOUT_MS` 默认 120000）                                                            |
+| `likewater stop <id>`                                                                                                                                                                                | 停止运行中的后台会话                                                                                                                    |
+| `likewater fork <sessionId> [--at n] [--model m] [--harness h] [--text "<新任务>"] [--json]`                                                                                                         | 从会话某轮分叉出新会话并继续执行                                                                                                        |
+| `likewater btw <sessionId> "<question>" [--model m] [--json]`                                                                                                                                        | 对已有会话提旁路问题（追加到 `btw.jsonl`，不污染 trace）                                                                                |
+| `likewater repl`（或无参数 `likewater`）                                                                                                                                                             | 进入交互式 REPL                                                                                                                         |
+| `likewater eval run --matrix <yaml> --out <dir>`                                                                                                                                                     | 按矩阵（taskset × models × harnesses × repeats × contextModes）评测，输出 `report.json`/`report.md`                                     |
+| `likewater replay --trace <jsonl>`                                                                                                                                                                   | 回放 trace：摘要、总模型成本、outcome、observedDifficulty、attribution                                                                  |
+| `likewater init [dir] [--force]`                                                                                                                                                                     | 初始化 `.likewater/` 项目（含 hello 任务与最小配置）                                                                                    |
 
-```sh
-likewater estimate --task <task.yaml> [--json]
-likewater run      --task <task.yaml> [--model m] [--harness h] [--dry-run]
-                   [--no-report] [--no-score] [--allow-irreversible]
-                   [--reporter auto|deterministic] [--context-mode on|off]
-likewater score recompute [--from data/reports.jsonl]
-likewater score show [--task-class k]
-likewater calibration show [--kind k]
-likewater models list
-likewater harness list
-likewater harness show <id[@version]>
-likewater tools list
-likewater eval run --matrix <yaml> --out <dir>
-likewater replay --trace <jsonl>
-```
+全局选项：`--root <dir>` 覆盖仓库根目录（优先级：`--root` > `LW_ROOT` > 最近包含 `.likewater/` 或 `models/models.yaml` 的祖先目录 > 当前目录）；`--help`；`-v, --version`。
 
-通用选项：`--root <dir>` 覆盖仓库根目录（默认向上查找 `pnpm-workspace.yaml` 或读取 `LW_ROOT`）。
-
-FakeModel 模式：`LW_FAKE_MODEL=1` 对整条链路生效；`--model fake:<configured-id>`（如 `fake:strong-a`、`fake:cheap-b`）只对本次运行生效。FakeModel 是**脚本化、无网络、确定性**的适配器；执行阶段读取任务目录下的 `solution/` 作为参考解（仅用于演示/测试，真实模型不会读取 `solution/`）。
-
-常用示例：
-
-```sh
-pnpm exec likewater estimate --task tasksets/core-v0/de-invoice/task.yaml --json
-LW_FAKE_MODEL=1 pnpm exec likewater eval run --matrix matrix.yaml --out results/fake-v0
-pnpm exec likewater score show --task-class code-fix
-pnpm exec likewater calibration show --kind code-fix
-pnpm exec likewater models list
-pnpm exec likewater harness show execute-medium@1
-pnpm exec likewater replay --trace traces/2026-12-15/<traceId>.jsonl
-```
-
-## 真实模型配置（多 provider / 多组 base URL + key）
-
-真实模型走 `ai` + `@ai-sdk/openai-compatible`（P1 仅实现 OpenAI-compatible 适配器；`models.yaml` 里 `provider: anthropic` 目前会被明确拒绝）。**key 与 base URL 只从环境变量读取，不进仓库**；`models.yaml` 只保存环境变量名。
-
-`models/models.yaml` 用 `providers:` 声明命名凭据组，每个 provider 给出 `baseUrlEnv` / `apiKeyEnv`，模型用 `provider: <provider-id>` 引用。默认配置：
-
-- `aliyun-token-plan`（`ALIYUN_TP_BASE_URL` / `ALIYUN_TP_API_KEY`）：阿里云百炼 Token Plan 个人版，OpenAI 兼容，一个 base URL + 一个 `sk-sp-` 开头的 key。`strong-a` 用 `deepseek-v4.1-flash-1214`，`cheap-b` 用 `qwen3.8-flash`；两者是估计/执行/复盘的主力。
-- `deepseek-direct`（`DEEPSEEK_BASE_URL` / `DEEPSEEK_API_KEY`）：DeepSeek 官方直连，`deepseek-flash-direct`（`deepseek-flash`，tier strong）保留作对比。
-- 旧写法仍兼容：`provider: openai-compatible` + 模型条目自带 `baseUrlEnv` / `apiKeyEnv`（不写 provider 时默认 `LW_BASE_URL` / `LW_API_KEY`）。zod 会校验 `provider` 引用必须存在。
-
-1. 复制 `.env.example` 为 `.env`（已 gitignore），按需填入：
-
-   ```sh
-   # 阿里云百炼 Token Plan（个人版，OpenAI 兼容）；key 以 sk-sp- 开头
-   ALIYUN_TP_BASE_URL=https://your-aliyun-token-plan-endpoint/v1
-   ALIYUN_TP_API_KEY=...
-   # DeepSeek 官方直连（对比模型 deepseek-flash-direct）
-   DEEPSEEK_BASE_URL=https://api.deepseek.com/v1
-   DEEPSEEK_API_KEY=...
-   ```
-
-   只配阿里云一组时，`deepseek-flash-direct` 会因缺 `DEEPSEEK_*` 被标为不可用并自动剔除，不影响主力模型运行。`.env.example` 也保留了 fake/cassette 说明。
-
-2. 查看模型与凭据状态：
-
-   ```sh
-   pnpm exec likewater models list
-   ```
-
-   输出每个模型的 id、tier、provider、服务商模型名、凭据是否齐全，以及缺失的 env 名（不打印 key）。`models/models.yaml` 中每个模型还可配 `contextWindow`、`maxOutputTokens`、`costPerMTok{in,out}`、`capabilities{tools,structuredOutput}`、`latencyP95Ms`、`tier`、`notes`。价格用于成本估算与 cost_est：`strong-a` 用阿里云 Token Plan 忙时国际站价（夜间 22:00–08:00 5 折），`cheap-b` 用 ¥1/¥3 折算美元，`deepseek-flash-direct` 沿用原 `deepseek-flash` 价格；请按实际账单调整。
-
-3. 不需要 `LW_FAKE_MODEL`，直接运行：
-
-   ```sh
-   pnpm exec likewater estimate --task tasksets/core-v0/cf-sum-range/task.yaml
-   pnpm exec likewater run --task tasksets/core-v0/cf-sum-range/task.yaml
-   pnpm exec likewater eval run --matrix matrix.yaml --out results/live-<date>
-   ```
-
-**缺凭据降级**：配置解析不会因缺 env 崩溃。`models list` 会标出每个模型缺哪个 env；路由与评测时自动剔除不可用模型并向 stderr 打警告；只有全部模型都不可用时才报错，错误信息列出缺失的 env 名。`scoring/scoring.yaml` 的 `routing.preferredProviders: [aliyun-token-plan]` 只作为同质量候选的 tie-break，不改变质量门槛结论。`LW_FAKE_MODEL=1` 演示模式和 cassette replay 不需要任何凭据，不受缺失 env 影响。
-
-`likewater run` 默认先调 `cheap-b` + `estimate-tight@1` 做估计，Router v0 分派执行模型与 harness；执行失败按 harness 的 `escalationPolicy` 升级到更强模型一次；复盘默认 `strong-a` + `report-medium@1`，失败自动回退确定性 Reporter；`--reporter deterministic` 可强制确定性复盘。若配置的估计/复盘模型不可用，会警告并回退到其它可用模型。估计/复盘结构化输出失败会重试一次并最终回退，不会打断链路。
+**FakeModel 模式**：`LW_FAKE_MODEL=1` 对整条链路生效；`--model fake:<configured-id>`（或 `--model fake`）只对本次运行生效。
 
 ### Cassette 录制/回放
 
 ```sh
 LW_CASSETTE=record LW_CASSETTE_FILE=tests/fixtures/cassettes/my-run.json \
-  pnpm exec likewater run --task tasksets/core-v0/cf-sum-range/task.yaml
+  likewater run --task tasksets/core-v0/cf-sum-range/task.yaml
 LW_CASSETTE=replay LW_CASSETTE_FILE=tests/fixtures/cassettes/my-run.json \
-  LW_FAKE_MODEL=1 pnpm exec likewater estimate --task tasksets/core-v0/cf-sum-range/task.yaml
+  LW_FAKE_MODEL=1 likewater estimate --task tasksets/core-v0/cf-sum-range/task.yaml
 ```
 
-Cassette 按请求内容哈希保存 request/response JSON；回放不需要 key 和网络。仓库里的 `tests/fixtures/cassettes/sample.json` 是通过本地 mock OpenAI-compatible 服务录制的一次 `AiSdkAdapter` 交互样例。
+Cassette 按请求内容哈希保存 request/response JSON；回放不需要 key 和网络。
+
+## REPL
+
+```sh
+likewater            # 无参数直接进入 REPL
+likewater repl       # 等价写法
+```
+
+REPL 支持管道输入（不需要 TTY）。提示符为 `likewater> `，每次操作后打印状态行：
+
+```text
+[status | session <id> | outcome <outcome> | turns <n> | cost $<usd> | context <pct>%]
+# 尚无会话时：
+[status | no active session]
+```
+
+REPL 命令：
+
+- `/help` — 显示命令帮助
+- `/status` — 当前（最近）会话的状态明细：id、outcome、turns、tokens、costUsd
+- `/btw <问题>` — 对当前会话提旁路问题（需先跑过任务）
+- `/bg <文本>` — 以 `run --text <文本> --bg` 启动后台任务
+- `/sessions` — 列出已存储会话
+- `/quit`（或 `/exit`）— 退出 REPL
+- 其它非 `/` 开头的输入 — 当作任务描述执行（等价于 `likewater run --text <文本>`），成功后成为当前会话
+
+## 会话：后台、fork 与 btw
+
+会话持久化在 `LW_HOME`（默认 `~/.likewater`）下的 `sessions/<id>/`（含 `session.json`、`trace.jsonl`、`summary.md`、后台 `status.json`/`result.json`/`run.log` 等）。`sessions list/show/resume`、`show`、`fork`、`btw`、`ps`/`status`/`attach`/`stop` 均围绕这些会话工作。
+
+### 后台运行（background）
+
+在任意 `run` 后加 `--bg`，CLI 会剥离 `--bg` 后在子进程中以前台方式运行同一命令，立即打印 `started background session <id>`。之后用以下命令管理：
+
+```sh
+likewater run --task .likewater/tasks/hello/task.yaml --bg   # 启动后台会话
+likewater ps                      # 查看所有后台/最近会话（id/status/pid/elapsed/task/turns/cost/outcome）
+likewater status <id>             # 查看单个会话状态（含 pid、elapsed、traceId、log、resultFile）
+likewater attach <id>             # 跟踪 run.log 直到结束并打印结果摘要
+likewater stop <id>               # 停止运行中的后台会话
+```
+
+后台会话结束后会写出 `result.json` 并把状态更新为 `completed`/`failed`。
+
+### 分叉（fork）
+
+`likewater fork <sessionId>` 读取该会话的 `session.json`（可带 `LW_FAKE_MODEL=1`/凭据），复制出新的会话目录与工作区快照，然后从指定轮次继续执行：
+
+```sh
+likewater fork <sessionId> --at 2 --model strong-a --harness execute-medium@1 \
+  --text "在原基础上再补一个测试"
+```
+
+- `--at <turn>`：回退到第 n 轮的分叉点（越界会被 clamp 到可用轮数并提示）；缺省从会话末尾继续。
+- `--text`：替换/给出新的任务描述；`--model`/`--harness`：在新会话中覆盖模型与 harness。
+- 其余 `run` 选项（`--json`、`--dry-run`、`--no-report`、`--no-score`、`--reporter`、`--context-mode`、`--allow-irreversible`）会透传给新会话的执行。
+
+### 旁路问答（btw）
+
+`likewater btw <sessionId> "<question>"` 针对已有会话的 trace/报告回答一个旁路问题（默认用估计模型），回答追加到会话目录的 `btw.jsonl`，**不修改 trace、不消耗主会话预算**：
+
+```sh
+likewater btw <sessionId> "这次运行为什么在第 2 轮调用了 write_file？" [--model cheap-b] [--json]
+```
 
 ## context_tool
 
@@ -141,13 +235,11 @@ Cassette 按请求内容哈希保存 request/response JSON；回放不需要 key
 开启方式（默认 `off`，保持旧行为）：
 
 ```sh
-likewater run --task tasksets/core-v0/cf-sum-range/task.yaml --context-mode on
-LW_FAKE_MODEL=1 pnpm exec likewater run --task tasksets/core-v0/cf-sum-range/task.yaml --context-mode on
+likewater run --task <task.yaml> --context-mode on
+LW_FAKE_MODEL=1 likewater run --task .likewater/tasks/hello/task.yaml --context-mode on
 ```
 
-eval 矩阵可按模式对比：在 `matrix.yaml` 里设置 `contextModes: [off, on]`（缺省 `["off"]`），`report.md` / `report.json` / 控制台汇总都会带 `Context Mode` 列并分模式汇总。
-
-配置位于仓库根 `context.yaml`（不存在时使用内置默认值，zod 严格校验，未知字段报错）：
+`likewater init` 生成的 `.likewater/context.yaml`（仓库根也可放 `context.yaml`；不存在时使用内置默认值，zod 严格校验，未知字段报错）：
 
 ```yaml
 compressionRatio: 0.125 # 蓝图相对被压缩上下文的压缩比
@@ -172,13 +264,23 @@ entityRegex: ["[A-Za-z_][A-Za-z0-9_]{2,}", "[\\w.]+\\.(?:ts|js|yaml|json)"]
 
 单个任务可在其 `task.yaml` 中用可选 `context:` 块部分覆盖根配置（同样拒绝未知字段），例如 `context: { hardAt: 0.9, queryTopK: 3 }`。合并顺序为 内置默认值 → 根 `context.yaml` → `task.context`。
 
-trace 中会记录 5 种 context 事件：`context.checked`（每轮检查的比例/阈值/概率与是否掷中）、`context.compacted`（压缩了哪些组、块数、压缩前后 token）、`context.queried`（`context_query` 检索问题、预算、命中数与分数）、`context.injected`（注入的蓝图/查询结果锚点与 token）、`context.evicted`（TTL 到期驱逐的锚点）。
+trace 中会记录 5 种 context 事件：
 
-## 自定义工具
+- `context.checked` — 每轮检查的比例/阈值/概率与是否掷中
+- `context.compacted` — 压缩了哪些组、块数、压缩前后 token
+- `context.queried` — `context_query` 检索问题、预算、命中数与分数
+- `context.injected` — 注入的蓝图/查询结果锚点与 token
+- `context.evicted` — TTL 到期驱逐的锚点
 
-仓库根 `tools/` 目录下可以放自定义工具定义（`.yaml` / `.yml` / `.json`）。每次 run 开始时 runtime 都会重新扫描该目录并注册工具（`loadCustomTools`，**改文件即生效，无需重新编译**）；harness 在 `tools.allow` 里直接写工具名即可引用，模型像内置工具一样调用（`getDefinitions` / `execute` 自然包含它们）。
+eval 矩阵可按模式对比：在 `matrix.yaml` 里设置 `contextModes: [off, on]`（缺省 `["off"]`），`report.md` / `report.json` / 控制台汇总都会带 `Context Mode` 列并分模式汇总。
 
-定义格式（示例见 `tools/word_count.yaml`）：
+## 自定义工具、harness 与评测
+
+### 自定义工具 `tools/`
+
+仓库根（或项目根）`tools/` 目录下可以放自定义工具定义（`.yaml` / `.yml` / `.json`）。每次 run 开始时 runtime 都会重新扫描该目录并注册工具（`loadCustomTools`，**改文件即生效，无需重新编译**）；harness 在 `tools.allow` 里直接写工具名即可引用，模型像内置工具一样调用。
+
+示例（见 `tools/word_count.yaml`）：
 
 ```yaml
 name: word_count # /^[a-z][a-z0-9_]{2,31}$/，勿与内置工具重名
@@ -198,9 +300,21 @@ maxOutputBytes: 4000 # 可选，默认 4000
 - 参数通过环境变量 `LW_TOOL_ARGS`（`JSON.stringify(args)`）传入；工具内需自行读取。
 - exit 0：stdout 作为结果（超过 `maxOutputBytes` 会截断并提示）；非 0：结果 `ok=false`，包含 stderr 与 exit code。
 - 同名重复或非法定义会带文件名报错。
-- harness 默认只接受内置 7 个工具名；自定义工具名由 Pipeline 加载 `tools/` 后作为 `extraToolNames` 传入 `HarnessLibrary` / `compileHarness(spec, { extraToolNames })`，因此 harness 里引用一个未定义的工具名仍会被拒绝。
+- harness 默认只接受内置工具名；自定义工具名由 Pipeline 加载 `tools/` 后作为 `extraToolNames` 传入 `HarnessLibrary` / `compileHarness`，因此 harness 里引用未定义的工具名仍会被拒绝。
 - runtime 默认 `taskTools = [...ALL_TOOL_NAMES, ...customNames]`；若 `task.yaml` 显式写了 `tools:` 则以它为准（需包含自定义工具名才可用）。
 - `likewater tools list` 可列出当前可用自定义工具。
+
+### harness 列表与调优
+
+`harnesses/` 下是手写模板（`estimate-tight@1`、`execute-loose@1`、`execute-medium@1`、`report-medium@1`、`execute-opencode@1`、`execute-pi@1`、`execute-freehand@1` 等）与 `index.json`。`likewater harness list` 列出库中条目，`likewater harness show <id[@version]>` 查看编译结果（slots + allowed tools）。`likewater harness tune <harnessId>` 基于当前评分与校准数据由模型提出调优建议并保存为新版本（不覆盖旧版本；`savedVersion` 为空表示无需改动）。
+
+### eval 与 contextModes
+
+`likewater eval run --matrix <matrix.yaml> --out <dir>` 按矩阵批量运行：`taskset`、`models`、`harnesses`、`repeats` 以及可选的 `contextModes: [off, on]`（缺省 `["off"]`）。结果写入 `out/report.json` 与 `out/report.md`，控制台打印汇总，按 Context Mode 分列。
+
+```sh
+LW_FAKE_MODEL=1 likewater eval run --matrix matrix.yaml --out results/fake-v0
+```
 
 ## 架构与包结构
 
@@ -208,54 +322,57 @@ maxOutputBytes: 4000 # 可选，默认 4000
 
 ```text
 packages/
-  core/      # 数据契约 zod、TraceWriter/readTrace、ToolRegistry、Verifier、Runtime 执行循环、确定性报告回退
-  models/    # ModelAdapter、FakeAdapter、AiSdkAdapter(ai + openai-compatible)、Cassette、models.yaml 加载
-  harness/   # HarnessSpec schema 复用、HarnessCompiler(zod+lint)、HarnessLibrary(版本递增/index.json)
-  meta/      # Estimator、Router v0、Reporter(模型+确定性回退)、scoring/calibration、Pipeline 装配
+  core/      # 数据契约 zod、TraceWriter/readTrace、ToolRegistry、Verifier、Runtime 执行循环、context_tool、确定性报告回退
+  models/    # ModelAdapter、FakeAdapter、AiSdkAdapter(ai + openai-compatible)、Cassette、models.yaml 加载/可用性
+  harness/   # HarnessSpec schema、HarnessCompiler(zod+lint)、HarnessLibrary(版本递增/index.json)
+  meta/      # Estimator、Router v0、Reporter(模型+确定性回退)、scoring/calibration、Pipeline 装配、harness tune
   eval/      # taskset 加载、矩阵执行器、report.md/json 渲染
-  cli/       # likewater 命令入口
-harnesses/            # 7 个手写模板 estimate-tight@1 / execute-loose@1 / execute-medium@1 / report-medium@1 / execute-opencode@1 / execute-pi@1 / execute-freehand@1 + index.json
+  cli/       # likewater 命令入口、init、REPL、会话存储、后台任务、fork、btw
+harnesses/            # 手写 harness 模板 + index.json
 models/models.yaml    # providers 凭据组 + 模型静态配置（仅 env 变量名，无 key）
 scoring/scoring.yaml  # Router 阈值、routing.preferredProviders 与 meta 路由模型
 tasksets/core-v0/     # 12 个任务：code-fix 5 / data-extract 4 / refactor 3
-data/public-benchmarks/models.yaml  # 静态先验分（P1 手填示例值）
-data/ traces/ runs/ results/         # 运行产物（gitignore；保留 data/public-benchmarks）
-tests/fixtures/cassettes/sample.json
+data/public-benchmarks/models.yaml  # 静态先验分
+tools/                # 自定义工具定义（如 word_count.yaml）
+data/ traces/ runs/ results/         # 运行产物（gitignore）
 ```
 
 关键落点：
 
-- 契约：`packages/core/src/schema.ts`，trace 读写：`packages/core/src/trace.ts`
-- 工具与路径越界拒绝：`packages/core/src/tools.ts`；三种 verifier：`packages/core/src/verifier.ts`
+- 契约：`packages/core/src/schema.ts`；trace 读写：`packages/core/src/trace.ts`
+- 工具与路径越界拒绝：`packages/core/src/tools.ts`；verifier：`packages/core/src/verifier.ts`
 - Runtime（预算、升级、不可逆 human、trace/落盘）：`packages/core/src/runtime.ts`
+- 上下文压缩：`packages/core/src/context/`
 - 模型适配：`packages/models/src/{ai-sdk.ts,fake.ts,cassette.ts,config.ts,factory.ts}`
 - Harness 编译/库：`packages/harness/src/{compiler.ts,library.ts}`；模板在 `harnesses/`
 - Estimator/Router/Reporter：`packages/meta/src/{estimator.ts,router.ts,reporter.ts}`
 - 评分与校准：`packages/meta/src/scoring.ts`；静态分：`packages/meta/src/benchmarks.ts`
 - 矩阵评测：`packages/eval/src/{taskset.ts,runner.ts}`
-- CLI：`packages/cli/src/index.ts`
+- CLI：`packages/cli/src/index.ts`；会话存储：`packages/cli/src/sessions.ts`；后台：`packages/cli/src/background.ts`；REPL：`packages/cli/src/repl.ts`；fork/btw：`packages/cli/src/{fork.ts,btw.ts}`
 
 ### 数据与产物
 
-- trace：`traces/<YYYY-MM-DD>/<traceId>.jsonl`（13 种事件 JSONL）
-- 运行工作区：`runs/<traceId>/` 下只有 `workspace/`（及非任务文件）；隐藏测试不在模型执行阶段出现，只在模型结束后的 verifier 执行时从 `tasksets/<set>/<task>/verifiers/` 源目录读出，临时写入 `fs.mkdtemp` 创建的随机目录（workspace 副本 + verifiers 副本）运行，结束后立即删除
+- trace：`traces/<YYYY-MM-DD>/<traceId>.jsonl`（JSONL 事件，含 5 种 context 事件）
+- 运行工作区：`runs/<traceId>/workspace/`；隐藏测试只在模型结束后由 verifier 从 taskset 源目录读入临时目录执行并清理
+- 会话：`<LW_HOME or ~/.likewater>/sessions/<id>/`（`session.json`、`trace.jsonl`、`summary.md`、`report.json`、`workspace/`、后台 `status.json`/`result.json`/`run.log`、`btw.jsonl`）
 - 复盘/估计对照：`data/reports.jsonl`、`data/estimates.jsonl`
 - 评分/校准缓存：`data/scores/models.json`、`data/calibration.json`（均可从 reports.jsonl 重算）
-- 评测报告：`results/<name>/report.md`、`report.json`
+- 评测报告：`results/<name>/report.md`、`results/<name>/report.json`
 
-## 测试与检查
+## 开发与测试
 
 代码风格/静态检查使用 **Biome**（`biome.json`；`pnpm lint` = `biome check .`）。
 
 ```sh
-pnpm build
+pnpm build                       # 构建全部包
 pnpm -r test                     # 全部单测 + FakeModel 集成 + cassette 回放 + e2e
-pnpm exec tsc --noEmit -p tsconfig.json
-pnpm lint
+pnpm exec biome check .          # lint + format 检查
+pnpm typecheck                   # 全部包 + 根 tsconfig 类型检查
+pnpm verify                      # build + test + typecheck + biome check 一条龙
 ```
 
-当前共 96 个 vitest 测试（core 22、harness 16、models 18、meta 29、eval 4、cli 7），覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/preferred provider tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter 本地 mock 服务与 cassette 回放、taskset 12 题参考解、eval 矩阵小集、CLI e2e 与 `models list`。
+当前共 267 个 vitest 测试，覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、自定义工具加载、context_tool 压缩/检索/驱逐、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter 本地 mock 服务与 cassette 回放、taskset 参考解、eval 矩阵、CLI init/REPL/会话/后台/fork/btw 与 `models list`。
 
 ## 已知限制
 
-见 [`docs/p1-report.md`](docs/p1-report.md) 的“已知限制”一节；要点：P1 未真调付费 API（真实模型路径用类型检查 + 本地 mock OpenAI-compatible 服务 + cassette 回放覆盖）；`run_command` 只在工作区 cwd 运行并清理环境变量，会尽力拒绝 `../`、`..\` 和指向工作区外的绝对路径（记 `tool.rejected`），但 **shell 不是安全沙箱**，绕过方式仍存在，真正隔离靠「工作区内没有秘密（key/隐藏测试等不放进模型可达路径）」以及后续容器/namespace 隔离；未做 P2/P3；FakeModel 矩阵数据不是真实模型效果。
+见 [`docs/p1-report.md`](docs/p1-report.md) 的“已知限制”一节；要点：`run_command` 只在工作区 cwd 运行并清理环境变量，会尽力拒绝 `../`、`..\` 和指向工作区外的绝对路径（记 `tool.rejected`），但 **shell 不是安全沙箱**，绕过方式仍存在，真正隔离靠「工作区内没有秘密（key/隐藏测试等不放进模型可达路径）」以及后续容器/namespace 隔离；P1 未做 P2/P3；FakeModel 矩阵数据不是真实模型效果。
