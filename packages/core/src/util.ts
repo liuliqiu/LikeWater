@@ -48,17 +48,68 @@ export function readJsonl<T = unknown>(filePath: string): T[] {
   return out;
 }
 
-export function findRepoRoot(startDir = process.cwd()): string {
-  const envRoot = process.env.LW_ROOT;
-  if (envRoot && envRoot.trim().length > 0) return path.resolve(envRoot);
-  let dir = path.resolve(startDir);
-  for (let i = 0; i < 20; i++) {
+export interface ResolveRootOptions {
+  /** Explicit root flag value (highest priority). */
+  root?: string;
+  /** Starting directory for root discovery (default: process.cwd()). */
+  cwd?: string;
+  /** Environment used for LW_ROOT lookup (default: process.env). */
+  env?: NodeJS.ProcessEnv;
+}
+
+const PROJECT_DIR_NAME = ".likewater";
+
+function isDirectory(p: string): boolean {
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Normalize a directory into the LikeWater root that holds config/resources.
+ * If the directory is an initialized project (contains `.likewater/`) and does
+ * not itself hold a LikeWater root (models/models.yaml), the `.likewater`
+ * subdirectory is the effective root.
+ */
+export function normalizeRootDir(dir: string): string {
+  const resolved = path.resolve(dir);
+  const projectDir = path.join(resolved, PROJECT_DIR_NAME);
+  if (isDirectory(projectDir) && !fs.existsSync(path.join(resolved, "models", "models.yaml"))) {
+    return projectDir;
+  }
+  return resolved;
+}
+
+/**
+ * Resolve the LikeWater root in priority order:
+ * explicit --root > LW_ROOT > nearest ancestor with `.likewater/` or
+ * `models/models.yaml` (legacy: `pnpm-workspace.yaml`) > cwd.
+ */
+export function resolveRootDir(options: ResolveRootOptions = {}): string {
+  const env = options.env ?? process.env;
+  const cwd = path.resolve(options.cwd ?? process.cwd());
+  const explicit = options.root?.trim();
+  if (explicit) return normalizeRootDir(path.resolve(cwd, explicit));
+  const envRoot = env.LW_ROOT?.trim();
+  if (envRoot) return normalizeRootDir(path.resolve(cwd, envRoot));
+
+  let dir = cwd;
+  for (let i = 0; i < 40; i++) {
+    const projectDir = path.join(dir, PROJECT_DIR_NAME);
+    if (isDirectory(projectDir)) return projectDir;
+    if (fs.existsSync(path.join(dir, "models", "models.yaml"))) return dir;
     if (fs.existsSync(path.join(dir, "pnpm-workspace.yaml"))) return dir;
     const parent = path.dirname(dir);
     if (parent === dir) break;
     dir = parent;
   }
-  return path.resolve(startDir);
+  return cwd;
+}
+
+export function findRepoRoot(startDir = process.cwd()): string {
+  return resolveRootDir({ cwd: startDir });
 }
 
 /** Coerce a possibly missing/null token count into a finite non-negative number. */

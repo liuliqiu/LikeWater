@@ -4,10 +4,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   dumpYaml,
-  findRepoRoot,
   loadCustomTools,
   readTrace,
   repoPaths,
+  resolveRootDir,
   summarizeTrace,
   traceCost,
 } from "@likewater/core";
@@ -22,6 +22,7 @@ import {
   recomputeScores,
 } from "@likewater/meta";
 import { getModelAvailability, loadModelsConfig } from "@likewater/models";
+import { formatInitSummary, initProject } from "./init.js";
 
 interface ParsedArgs {
   positional: string[];
@@ -163,9 +164,17 @@ function flagBool(parsed: ParsedArgs, name: string): boolean {
 }
 
 function resolveRoot(parsed: ParsedArgs): string {
-  const rootFlag = flagString(parsed, "root");
-  if (rootFlag) return path.resolve(rootFlag);
-  return findRepoRoot();
+  return resolveRootDir({
+    root: flagString(parsed, "root"),
+    cwd: process.cwd(),
+    env: process.env,
+  });
+}
+
+function cmdInit(parsed: ParsedArgs): void {
+  const dirArg = parsed.positional[1] ?? flagString(parsed, "root") ?? process.cwd();
+  const result = initProject({ dir: dirArg, force: flagBool(parsed, "force") });
+  console.log(formatInitSummary(result, parsed.positional[1]));
 }
 
 function maybeLoadEnv(rootDir: string): void {
@@ -532,6 +541,7 @@ function printHelp(): void {
   console.log(`likewater — LikeWater P1 CLI
 
 Usage:
+  likewater init     [dir] [--force]
   likewater estimate --task <task.yaml> [--json]
   likewater run      --task <task.yaml> [--model m] [--harness h] [--dry-run]
                      [--no-report] [--no-score] [--allow-irreversible]
@@ -550,9 +560,17 @@ Usage:
   likewater replay --trace <jsonl>
 
 Global options:
-  --root <dir>   Override repository root (default: discover pnpm-workspace.yaml or LW_ROOT)
+  --root <dir>   Override repository root (priority: --root > LW_ROOT > nearest ancestor
+                 containing .likewater/ or models/models.yaml > cwd)
   --help         Show this help
   -v, --version  Show version
+
+Project setup:
+  likewater init [dir] [--force]
+    Creates <dir>/.likewater/ with context.yaml, config.yaml, minimal models/scoring
+    config, harnesses and a runnable tasks/hello/task.yaml. Refuses to overwrite an
+    existing .likewater/ unless --force is passed.
+    Then run: LW_FAKE_MODEL=1 likewater run --task .likewater/tasks/hello/task.yaml
 
 Offline demo mode:
   LW_FAKE_MODEL=1 likewater run --task tasksets/core-v0/cf-sum-range/task.yaml
@@ -577,6 +595,9 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   maybePrintFirstRunHint(parsed);
   const [cmd, sub] = parsed.positional;
   switch (cmd) {
+    case "init":
+      cmdInit(parsed);
+      return 0;
     case "estimate":
       await cmdEstimate(parsed);
       return 0;
