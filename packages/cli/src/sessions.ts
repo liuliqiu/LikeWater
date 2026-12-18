@@ -1,8 +1,20 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { ExecutionReport, RunResult, SessionState, TaskEstimate } from "@likewater/core";
-import { ensureDir, SessionStateSchema, writeJsonFileAtomic, writeTextFile } from "@likewater/core";
+import type {
+  ExecutionReport,
+  ReportSummaryExtra,
+  RunResult,
+  SessionState,
+  TaskEstimate,
+} from "@likewater/core";
+import {
+  ensureDir,
+  formatReportSummary,
+  SessionStateSchema,
+  writeJsonFileAtomic,
+  writeTextFile,
+} from "@likewater/core";
 
 const EXCLUDED_DIRS = new Set(["node_modules", "dist"]);
 
@@ -60,64 +72,76 @@ export function copyWorkspaceSnapshot(src: string, dest: string): void {
   });
 }
 
+function formatSessionHeader(input: {
+  id: string;
+  metadata: SessionMetadata;
+  session: SessionState;
+}): string[] {
+  const { id, metadata, session } = input;
+  return [
+    `# Session Summary: ${id}`,
+    "",
+    `- task: ${metadata.taskId}`,
+    `- status: ${metadata.status}`,
+    `- outcome: ${metadata.outcome ?? session.outcome ?? "unknown"}`,
+    `- model: ${metadata.modelId}`,
+    `- harness: ${metadata.harnessId}`,
+    `- turns: ${metadata.turns}`,
+    `- costUsd: ${metadata.costUsd}`,
+    `- trace: ${metadata.traceFile}`,
+    `- workspace: ${metadata.workspaceDir}`,
+    `- session: ${metadata.sessionFile}`,
+    "",
+  ];
+}
+
 function formatSummary(input: {
   id: string;
   metadata: SessionMetadata;
   session: SessionState;
   report?: ExecutionReport;
+  extra?: ReportSummaryExtra;
 }): string {
   const { id, metadata, session, report } = input;
-  const lines: string[] = [];
-  lines.push(`# Session Summary: ${id}`);
-  lines.push("");
-  lines.push(`- task: ${metadata.taskId}`);
-  lines.push(`- status: ${metadata.status}`);
-  lines.push(`- outcome: ${metadata.outcome ?? session.outcome ?? "unknown"}`);
-  lines.push(`- model: ${metadata.modelId}`);
-  lines.push(`- harness: ${metadata.harnessId}`);
+  if (report) {
+    const header = formatSessionHeader({ id, metadata, session }).join("\n");
+    const body = formatReportSummary(report, {
+      traceId: metadata.traceId,
+      traceFile: metadata.traceFile,
+      ...input.extra,
+    });
+    return `${header}\n${body}`;
+  }
+  const lines: string[] = formatSessionHeader({ id, metadata, session });
+  const estimate = session.estimate;
+  lines.push("## Estimate vs Actual");
+  if (estimate) {
+    lines.push(`- difficulty: ${estimate.difficulty}`);
+    lines.push(`- expectedTurns: ${estimate.expectedTurns}`);
+    lines.push(`- expectedCostUsd: ${estimate.expectedCostUsd}`);
+  } else {
+    lines.push("- (no estimate available)");
+  }
   lines.push(`- turns: ${metadata.turns}`);
   lines.push(`- costUsd: ${metadata.costUsd}`);
-  lines.push(`- trace: ${metadata.traceFile}`);
-  lines.push(`- workspace: ${metadata.workspaceDir}`);
-  lines.push(`- session: ${metadata.sessionFile}`);
   lines.push("");
-  if (report) {
-    lines.push("## Estimate vs Actual");
-    lines.push(`- difficulty: ${report.estimate.difficulty} → ${report.observedDifficulty}`);
-    lines.push(`- turns: ${report.estimate.expectedTurns} → ${report.actual.turns}`);
-    lines.push(`- cost: $${report.estimate.expectedCostUsd} → $${report.actual.costUsd}`);
-    lines.push(`- latency: ${report.estimate.expectedLatencyMs}ms → ${report.actual.latencyMs}ms`);
-    lines.push(`- confidence: ${report.estimate.confidence}`);
-    lines.push("");
-    lines.push("## Calibration");
-    lines.push(`- ${JSON.stringify(report.calibration)}`);
-    lines.push("");
-    lines.push("## Attribution");
-    const attribution = report.attribution.length > 0 ? report.attribution.join(", ") : "-";
-    lines.push(`- ${attribution}`);
-    lines.push("");
-    lines.push("## Recommendations");
-    for (const rec of report.recommendations) {
-      lines.push(`- ${rec}`);
-    }
-  } else {
-    const estimate = session.estimate;
-    lines.push("## Estimate vs Actual");
-    if (estimate) {
-      lines.push(`- difficulty: ${estimate.difficulty}`);
-      lines.push(`- expectedTurns: ${estimate.expectedTurns}`);
-      lines.push(`- expectedCostUsd: ${estimate.expectedCostUsd}`);
-    } else {
-      lines.push("- (no estimate available)");
-    }
-    lines.push(`- turns: ${metadata.turns}`);
-    lines.push(`- costUsd: ${metadata.costUsd}`);
-    lines.push("");
-    lines.push("## Attribution");
-    lines.push("- (no report produced)");
-  }
+  lines.push("## Attribution");
+  lines.push("- (no report produced)");
   lines.push("");
   return lines.join("\n");
+}
+
+function tokensFromEvents(events: RunResult["events"]): ReportSummaryExtra["tokens"] {
+  let input = 0;
+  let output = 0;
+  let saw = false;
+  for (const event of events) {
+    if (event.type !== "model.called") continue;
+    saw = true;
+    input += event.tokens.input;
+    output += event.tokens.output;
+  }
+  return saw ? { input, output, total: input + output } : undefined;
 }
 
 export interface PersistSessionOptions {
@@ -254,6 +278,11 @@ export function persistSession(options: PersistSessionOptions): SessionMetadata 
     metadata,
     session: persistedSession,
     report: result.report,
+    extra: {
+      traceId: result.traceId,
+      traceFile: path.resolve(traceFile),
+      tokens: tokensFromEvents(result.events),
+    },
   });
   writeTextFile(metadata.summaryFile, summary);
   writeJsonFileAtomic(metadataPath, metadata);

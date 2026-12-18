@@ -4,6 +4,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   dumpYaml,
+  ExecutionReportSchema,
+  formatReportSummary,
   loadCustomTools,
   readTrace,
   repoPaths,
@@ -45,7 +47,13 @@ import { runBtw } from "./btw.js";
 import { createForkSession } from "./fork.js";
 import { formatInitSummary, initProject } from "./init.js";
 import { runRepl } from "./repl.js";
-import { findSession, listSessionMetadata, persistSession, sessionsDir } from "./sessions.js";
+import {
+  findSession,
+  listSessionMetadata,
+  persistSession,
+  type SessionMetadata,
+  sessionsDir,
+} from "./sessions.js";
 import { createTextTaskDir, persistTextTaskDir } from "./text-task.js";
 
 interface ParsedArgs {
@@ -1152,8 +1160,49 @@ function cmdSessionsList(parsed: ParsedArgs): void {
   for (const row of rows) console.log(formatRow(row));
 }
 
-function cmdSessionsShow(parsed: ParsedArgs): void {
-  const id = parsed.positional[2];
+function renderSessionSummary(session: SessionMetadata): string | undefined {
+  // Prefer a stored report.json so the readable summary can be regenerated on the fly
+  // from structured data; fall back to the persisted summary.md.
+  if (session.reportFile && fs.existsSync(session.reportFile)) {
+    try {
+      const report = ExecutionReportSchema.parse(
+        JSON.parse(fs.readFileSync(session.reportFile, "utf8")),
+      );
+      let tokens: { input: number; output: number; total?: number } | undefined;
+      const tracePath = path.join(path.dirname(session.summaryFile), "trace.jsonl");
+      if (fs.existsSync(tracePath)) {
+        try {
+          let input = 0;
+          let output = 0;
+          let saw = false;
+          for (const event of readTrace(tracePath)) {
+            if (event.type !== "model.called") continue;
+            saw = true;
+            input += event.tokens.input;
+            output += event.tokens.output;
+          }
+          if (saw) tokens = { input, output, total: input + output };
+        } catch {
+          tokens = undefined;
+        }
+      }
+      return formatReportSummary(report, {
+        traceId: session.traceId,
+        traceFile: session.traceFile,
+        tokens,
+      });
+    } catch {
+      // Fall through to the stored summary file.
+    }
+  }
+  if (fs.existsSync(session.summaryFile)) {
+    return fs.readFileSync(session.summaryFile, "utf8").trimEnd();
+  }
+  return undefined;
+}
+
+function cmdSessionsShow(parsed: ParsedArgs, idArg?: string): void {
+  const id = idArg ?? parsed.positional[2];
   if (!id) throw new Error("sessions show requires <id>");
   const session = findSession(id, process.env);
   if (!session) throw new Error(`Session not found: ${id}`);
@@ -1174,8 +1223,9 @@ function cmdSessionsShow(parsed: ParsedArgs): void {
   if (session.reportFile) console.log(`reportFile: ${session.reportFile}`);
   console.log(`summaryFile: ${session.summaryFile}`);
   console.log("");
-  if (fs.existsSync(session.summaryFile)) {
-    console.log(fs.readFileSync(session.summaryFile, "utf8").trimEnd());
+  const summary = renderSessionSummary(session);
+  if (summary) {
+    console.log(summary);
   } else {
     console.log("(summary.md not found)");
   }
@@ -1312,6 +1362,7 @@ Usage:
   likewater replay --trace <jsonl>
   likewater sessions list
   likewater sessions show <id>
+  likewater show <id>                    Alias for sessions show <id>
   likewater sessions resume <id> [--max-turns n]
   likewater fork <sessionId> [--at <turn>] [--model <id>] [--harness <id>]
                      [--text "<new task description>"] [--json]
@@ -1439,6 +1490,9 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       return 0;
     case "btw":
       await cmdBtw(parsed);
+      return 0;
+    case "show":
+      cmdSessionsShow(parsed, sub);
       return 0;
     case "sessions":
       if (sub === "list") {

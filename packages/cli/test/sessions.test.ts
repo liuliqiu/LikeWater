@@ -93,14 +93,30 @@ describe("likewater sessions persistence and CLI", () => {
     expect(list.stdout).toContain("cf-sum-range");
     expect(list.stdout).toContain("success");
 
+    const summary = fs.readFileSync(path.join(dir, "summary.md"), "utf8");
+    expect(summary).toContain("预估 vs 实际");
+    expect(summary).toContain("outcome: success");
+    expect(summary).toContain("## Attribution");
+    expect(summary).toContain("## Recommendations");
+    expect(summary).toContain(`traceId: ${payload.traceId}`);
+    expect(summary).toContain("| turns |");
+
     const show = runCli(["sessions", "show", sessionId]);
     expect(show.status, show.stderr).toBe(0);
     expect(show.stdout).toContain(`id: ${sessionId}`);
     expect(show.stdout).toContain("outcome: success");
-    expect(show.stdout).toContain("Estimate vs Actual");
+    expect(show.stdout).toContain("预估 vs 实际");
     expect(show.stdout).toContain("Attribution");
+    expect(show.stdout).toContain("Recommendations");
+    expect(show.stdout).toContain(`traceId: ${payload.traceId}`);
     expect(show.stdout).toContain("workspace:");
     expect(show.stdout).toContain("trace:");
+
+    const showAlias = runCli(["show", sessionId]);
+    expect(showAlias.status, showAlias.stderr).toBe(0);
+    expect(showAlias.stdout).toContain(`id: ${sessionId}`);
+    expect(showAlias.stdout).toContain("预估 vs 实际");
+    expect(showAlias.stdout).toContain("Attribution");
 
     const resume = runCli(["sessions", "resume", sessionId], { LW_FAKE_MODEL: "1" });
     expect(resume.status).not.toBe(0);
