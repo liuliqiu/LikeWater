@@ -118,6 +118,8 @@ export interface RunTaskOptions {
   contextMode?: "off" | "on";
   /** Optional context_tool configuration (already merged; task.context still applies). */
   contextConfig?: Partial<ContextConfig>;
+  /** Optional synchronous observer invoked after each trace event is persisted. */
+  onEvent?: (event: TraceEvent) => void;
 }
 
 export interface ResumeTaskOptions {
@@ -133,6 +135,8 @@ export interface ResumeTaskOptions {
   date?: string;
   // Thresholds for the deviation-triggered thorough review (defaults to scoring defaults).
   thoroughTrigger?: ThoroughTriggerConfig;
+  /** Optional synchronous observer invoked after each trace event is persisted. */
+  onEvent?: (event: TraceEvent) => void;
 }
 
 export interface RunResult {
@@ -271,7 +275,12 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
   const { task, taskDir, rootDir } = options;
   const traceId = options.traceId ?? generateTraceId();
   const startedAt = Date.now();
-  const trace = new TraceWriter({ traceId, rootDir, date: options.date });
+  const trace = new TraceWriter({
+    traceId,
+    rootDir,
+    date: options.date,
+    onEvent: options.onEvent,
+  });
   const runDir = path.join(rootDir, "runs", traceId);
   const workspaceDir = path.join(runDir, "workspace");
 
@@ -518,6 +527,7 @@ export async function resumeTask(
     rootDir,
     date: options.date,
     resume: true,
+    onEvent: options.onEvent,
   });
   const baseCostUsd = traceCost(trace.events);
   const runDir = path.join(rootDir, "runs", session.traceId);

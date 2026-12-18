@@ -13,16 +13,20 @@ export interface TraceWriterOptions {
   date?: string;
   /** When true, append to an existing trace file and continue its seq. */
   resume?: boolean;
+  /** Optional synchronous observer invoked after each event is persisted. */
+  onEvent?: (event: TraceEvent) => void;
 }
 
 export class TraceWriter {
   readonly traceId: string;
   readonly filePath: string;
   readonly events: TraceEvent[] = [];
+  private readonly onEvent?: (event: TraceEvent) => void;
   private seq = 0;
 
   constructor(options: TraceWriterOptions) {
     this.traceId = options.traceId;
+    this.onEvent = options.onEvent;
     if (options.filePath) {
       this.filePath = path.resolve(options.filePath);
     } else {
@@ -51,6 +55,7 @@ export class TraceWriter {
     this.seq += 1;
     this.events.push(parsed);
     fs.appendFileSync(this.filePath, `${JSON.stringify(parsed)}\n`, "utf8");
+    this.onEvent?.(parsed);
     return parsed;
   }
 

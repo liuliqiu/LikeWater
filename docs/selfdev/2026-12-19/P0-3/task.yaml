@@ -1,0 +1,36 @@
+id: selfdev-p0-3-status-display
+kind: feature
+difficulty: 4
+input: |
+  在 LikeWater 仓库实现 P0-3「运行状态 / 执行状况显示」（最多 50 轮；读必要文件后尽快动手）。
+
+  现状：packages/cli/src/index.ts 的 run 只在结束时打印结果；packages/core/src/runtime.ts 的 runTask 没有事件回调。
+  要求：
+  1. runtime/pipeline：给 RunTaskOptions 增加可选 `onEvent?: (event: TraceEvent) => void`（在 trace.emit 的地方同步调用或简单封装，不要吞错误；pipeline PipelineRunOptions 继承后透传）。不改 trace 内容。
+  2. CLI 运行中状态（非 --json 且 stderr 是 TTY 或设置 LW_STATUS=1 时启用也行，简单起见：默认输出到 stderr）：
+     - 每轮/每个关键事件打印一行紧凑状态，例如：`[turn 3] model strong-a · tokens 1,234 (+345) · cost $0.012 · 0:12`；工具调用：`  → edit_file ok (12ms)` / `  ✗ tool rejected: ...`；context 事件可显示 `context.checked ratio=0.42 p=...`（可选）。
+     - 状态里包含：轮次、当前工具调用、累计 token（input/output）、累计成本、耗时；若 task.budget 有 maxUsd/maxTurns 显示剩余预算/轮数（如 `budget 剩余 $0.48 / 8 轮`）；contextMode 开启时显示最近一次 context ratio（来自 context.checked 事件的 ratio）。
+  3. 结束摘要（CLI run 结束时，非 --json）：
+     - 在现有输出基础上补齐：预估 vs 实际（estimate.difficulty vs observedDifficulty / expectedTurns vs turns / expectedCostUsd vs costUsd / expectedLatencyMs vs latencyMs 的对比，哪怕简短一行）；outcome；attribution / recommendations（取 report 里的，没有就略过）；trace 路径；session 路径（如已有）；token 总和（model.called 累加）。
+  4. `--json` 选项（run 命令）：stdout 只输出一个 JSON 对象：{ traceId, outcome, turns, tokens:{input,output}, costUsd, latencyMs, estimate, report?（ExecutionReport 或 null）, traceFile, sessionFile? }（字段名可微调但需稳定并有测试断言）；此时不要打印人类可读文本到 stdout（状态行可以仍走 stderr 或不打，--json 时建议不打状态行）。
+  5. 测试（packages/cli/test/ 或 meta/test）：LW_FAKE_MODEL=1 下 `run --task ... --json` 输出可 JSON.parse 且含 traceId/outcome/turns/costUsd/estimate；非 --json 下 stderr 有状态行（如 `[turn`）且结束摘要含预估/实际字样；onEvent 回调在 pipeline/runTask 层面被调用（可选单测）。
+  6. pnpm build && pnpm -r test 全绿（现在 233 个测试）+ biome check 干净。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.5
+  maxLatencyMs: 1800000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

@@ -391,6 +391,7 @@ export class Pipeline {
             signal: options.signal,
             date: options.date,
             thoroughTrigger: this.scoring.meta.thoroughTrigger,
+            onEvent: options.onEvent,
           },
           deps,
         )
@@ -411,6 +412,7 @@ export class Pipeline {
             thoroughTrigger: this.scoring.meta.thoroughTrigger,
             contextMode: options.contextMode,
             contextConfig: loadContextConfig(this.rootDir),
+            onEvent: options.onEvent,
           },
           deps,
         );

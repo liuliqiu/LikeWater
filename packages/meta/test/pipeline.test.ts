@@ -5,6 +5,7 @@ import {
   buildDeterministicReport,
   type ReportContext,
   readTrace,
+  type TraceEvent,
   TraceWriter,
 } from "@likewater/core";
 import { HarnessLibrary } from "@likewater/harness";
@@ -76,6 +77,23 @@ describe("FakeModel pipeline integration", () => {
     expect(strong.measured.successRate).toBe(1);
     expect(strong.source).toBe("blended");
     expect(fs.existsSync(path.join(root, "data", "calibration.json"))).toBe(true);
+  });
+
+  it("invokes onEvent for every trace event in order", async () => {
+    const pipeline = new Pipeline({ rootDir: root, fake: true, rng: () => 1 });
+    const seen: TraceEvent[] = [];
+    const result = await pipeline.run({
+      taskPath: TASK_PATH(),
+      onEvent: (event) => {
+        seen.push(event);
+      },
+    });
+    expect(result.outcome).toBe("success");
+    expect(seen.length).toBe(result.events.length);
+    expect(seen.map((e) => e.type)).toEqual(result.events.map((e) => e.type));
+    expect(seen[0]?.type).toBe("run.started");
+    expect(seen[seen.length - 1]?.type).toBe("run.finished");
+    expect(seen.some((e) => e.type === "model.called")).toBe(true);
   });
 
   it("runs the opencode, pi and freehand harnesses end-to-end under FakeModel", async () => {
