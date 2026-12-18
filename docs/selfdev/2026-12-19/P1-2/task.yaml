@@ -1,0 +1,35 @@
+id: selfdev-p1-2-fork
+kind: feature
+difficulty: 4
+input: |
+  在 LikeWater 仓库实现 P1-2「fork 会话」（最多 50 轮；读必要文件后尽快动手）。
+
+  现状：P0-4 有 ~/.likewater/sessions/<id>/（session.json 为 SessionState：traceId/taskId/taskDir/workspaceDir/modelId/harnessId/turns/maxTurns/messages/counters/estimate/decision/status/outcome/traceFile，另有 workspace/ 快照、metadata.json）；runtime 有 resumeTask(options)（从 session 续跑，不重估/不重路由，轮数接着数）；CLI 有 sessions resume。
+  要求：
+  1. CLI 新命令：`likewater fork <sessionId> [--at <turn>] [--model <id>] [--harness <id>] [--text <新任务描述>]`：
+     - 读取 LW_HOME/sessions/<sessionId>/ 的 session.json 与其 workspace 快照；
+     - `--at <turn>` 指定截断点（默认 = 该 session 当前已完成的轮数，即从头都不动直接复制）：把 messages 截断到第 <turn> 轮结束处（按 assistant 消息依次计数：保留到第 turn 个 assistant 消息连同其后的 tool 结果消息；turn 越界则 clamp 并提示；保留的 messages 传给新 session）；
+     - 新 session：生成新 id（例如 `fork-<原id 短>-<时间/短随机>`）与**新 traceId**（新 trace 文件），在 LW_HOME/sessions/<newid>/ 写入 session.json（traceId 新、taskId/taskDir 沿用、workspaceDir 指向新目录下的 workspace、turns=截断后的轮数、messages 截断后、counters 按截断后消息重算或置 0、estimate/decision 沿用，modelId/harnessId 若 --model/--harness 给了则替换为新值并相应更新 decision/estimate 里可改字段，status: running）、metadata.json；把原 session 的 workspace 快照复制为新 session 的 workspace（排除 node_modules/dist 已不在快照里）；若给了 --text 则把任务 input 换成新文本（taskDir 的 task.yaml 不要改原项目；可把新任务内容写进新 session 的 session.json/task 的临时副本，你选可行方案）；
+     - 然后立即用现有 resume/续跑流程运行这个新 session（前台跑完打印与 run 相同的结束摘要；支持 --json 可选）；
+     - 不修改原 session 的任何文件（只读）。
+  2. 测试（packages/cli/test/fork.test.ts，LW_HOME=temp，LW_FAKE_MODEL=1）：构造/跑一个 session（可以先跑一个失败或成功的 session？fork 不要求原 session 状态，只读就行）；`fork <id> --at 1` → 新 session 目录存在、session.json.traceId ≠ 旧、turns==1 且 messages 被截断（比原短）、workspace 复制成功；fork 后跑完 outcome success（FakeModel）；原 session 文件未被改动；--at 超过总轮数被 clamp；--model 覆盖生效（新 session modelId 变了）。
+  3. pnpm build && pnpm -r test 全绿（现在 245 个测试）+ biome check 干净。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.5
+  maxLatencyMs: 1800000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

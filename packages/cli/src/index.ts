@@ -8,6 +8,7 @@ import {
   readTrace,
   repoPaths,
   resolveRootDir,
+  SessionStateSchema,
   summarizeTrace,
   type TaskSpec,
   type TraceEvent,
@@ -40,6 +41,7 @@ import {
   stopBackgroundSession,
   writeBackgroundStatus,
 } from "./background.js";
+import { createForkSession } from "./fork.js";
 import { formatInitSummary, initProject } from "./init.js";
 import { findSession, listSessionMetadata, persistSession, sessionsDir } from "./sessions.js";
 import { createTextTaskDir, persistTextTaskDir } from "./text-task.js";
@@ -147,6 +149,7 @@ const VALUE_FLAGS = new Set([
   "trace",
   "root",
   "context-mode",
+  "at",
 ]);
 
 const _BOOLEAN_ONLY_FLAGS = new Set([
@@ -428,7 +431,11 @@ function reconstructRunArgv(parsed: ParsedArgs): string[] {
   return argv;
 }
 
-async function cmdRun(parsed: ParsedArgs, rawArgv?: string[]): Promise<void> {
+async function cmdRun(
+  parsed: ParsedArgs,
+  rawArgv?: string[],
+  sessionIdOverride?: string,
+): Promise<void> {
   const bgJob = isBackgroundJob(process.env);
   if (flagBool(parsed, "bg") && !bgJob) {
     const childArgv = stripBackgroundFlag(rawArgv ?? reconstructRunArgv(parsed));
@@ -580,7 +587,11 @@ async function cmdRun(parsed: ParsedArgs, rawArgv?: string[]): Promise<void> {
   if (!result) throw new Error("run failed without producing a result");
   const persistedSession = persistSession({
     result,
-    ...(bgSessionId ? { sessionId: bgSessionId } : {}),
+    ...(bgSessionId
+      ? { sessionId: bgSessionId }
+      : sessionIdOverride
+        ? { sessionId: sessionIdOverride }
+        : {}),
   });
   const decisionEvent = result.events.find((e) => e.type === "dispatch.decided");
   const tokens = sumModelTokens(result.events);
@@ -1162,6 +1173,64 @@ function cmdSessionsShow(parsed: ParsedArgs): void {
   }
 }
 
+async function cmdFork(parsed: ParsedArgs): Promise<void> {
+  const id = parsed.positional[1];
+  if (!id) throw new Error("fork requires <sessionId>");
+  const session = findSession(id, process.env);
+  if (!session) throw new Error(`Session not found: ${id}`);
+  if (!fs.existsSync(session.sessionFile)) {
+    throw new Error(`Session file not found: ${session.sessionFile}`);
+  }
+  const source = SessionStateSchema.parse(JSON.parse(fs.readFileSync(session.sessionFile, "utf8")));
+  const atFlag = flagString(parsed, "at");
+  let atTurn: number | undefined;
+  if (atFlag !== undefined) {
+    const parsedAt = Number(atFlag);
+    if (!Number.isInteger(parsedAt) || parsedAt < 0) {
+      throw new Error(`Invalid --at: ${atFlag} (expected non-negative integer)`);
+    }
+    atTurn = parsedAt;
+  }
+  const modelRaw = flagString(parsed, "model");
+  const modelFlag = parseModelFlag(modelRaw);
+  const harnessIdFlag = flagString(parsed, "harness");
+  const rootDir = resolveRoot(parsed);
+  const fork = createForkSession({
+    source,
+    sourceId: session.id,
+    rootDir,
+    env: process.env,
+    atTurn,
+    modelId: modelFlag.modelId,
+    harnessId: harnessIdFlag,
+    text: flagString(parsed, "text"),
+  });
+  if (fork.clamped) {
+    console.error(
+      `--at ${fork.clamped.requested} out of range; clamped to ${fork.clamped.effective} (available turns: ${fork.clamped.available})`,
+    );
+  }
+  const flags: Record<string, string | boolean> = { resume: fork.sessionFile };
+  for (const name of [
+    "json",
+    "dry-run",
+    "no-report",
+    "no-score",
+    "reporter",
+    "context-mode",
+    "allow-irreversible",
+  ]) {
+    const value = parsed.flags[name];
+    if (value !== undefined) flags[name] = value;
+  }
+  if (modelRaw !== undefined) flags.model = modelRaw;
+  await cmdRun({ positional: ["run"], flags }, undefined, fork.id);
+  if (!flagBool(parsed, "json")) {
+    console.log(`forkedFrom: ${session.id}`);
+    console.log(`forkedAtTurn: ${fork.session.turns}`);
+  }
+}
+
 async function cmdSessionsResume(parsed: ParsedArgs): Promise<void> {
   const id = parsed.positional[2];
   if (!id) throw new Error("sessions resume requires <id>");
@@ -1210,6 +1279,8 @@ Usage:
   likewater sessions list
   likewater sessions show <id>
   likewater sessions resume <id> [--max-turns n]
+  likewater fork <sessionId> [--at <turn>] [--model <id>] [--harness <id>]
+                     [--text "<new task description>"] [--json]
   likewater run ... --bg                 Run in the background (prints session id)
   likewater ps                           List background/recent sessions
   likewater status <id>                  Show background session status/result
@@ -1321,6 +1392,9 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       throw new Error("eval requires subcommand run");
     case "replay":
       cmdReplay(parsed);
+      return 0;
+    case "fork":
+      await cmdFork(parsed);
       return 0;
     case "sessions":
       if (sub === "list") {
