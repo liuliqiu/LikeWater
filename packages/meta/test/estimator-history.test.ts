@@ -131,7 +131,95 @@ describe("Estimator fast mode history", () => {
     expect(estimate).toEqual(ruleEstimate(loaded.task));
   });
 
-  it("falls back to ruleEstimate on malformed lines without throwing", async () => {
+  it("mixes legacy nested, new flat, and corrupt lines and calibrates from same-kind new records", async () => {
+    const loaded = loadTaskFile(TASK_PATH());
+    const task = { ...loaded.task, kind: "feature" };
+    const legacy = (difficulty: number, turns: number, cost: number) =>
+      JSON.stringify({
+        taskId: "legacy",
+        taskClass: "feature",
+        estimate: {
+          difficulty,
+          expectedTurns: turns,
+          expectedCostUsd: cost,
+          expectedLatencyMs: 99999,
+        },
+        observedDifficulty: difficulty,
+        calibration: { difficultyError: 0, costRatio: 1, latencyRatio: 1 },
+      });
+    const file = writeEstimates([
+      legacy(5, 30, 1),
+      legacy(4, 25, 0.8),
+      record({
+        kind: "feature",
+        actualDifficulty: 2,
+        actualTurns: 4,
+        actualCostUsd: 0.02,
+        actualLatencyMs: 1000,
+      }),
+      record({
+        kind: "feature",
+        actualDifficulty: 4,
+        actualTurns: 6,
+        actualCostUsd: 0.04,
+        actualLatencyMs: 3000,
+      }),
+      record({
+        kind: "feature",
+        actualDifficulty: 4,
+        actualTurns: 8,
+        actualCostUsd: 0.06,
+        actualLatencyMs: 5000,
+      }),
+      "{broken json",
+    ]);
+    const estimator = new Estimator({
+      adapter: new FakeAdapter({ id: "cheap-b", script: [] }),
+      harness: harness(),
+      mode: "fast",
+      estimatesFile: file,
+    });
+    const estimate = await estimator.estimate({ task, taskDir: loaded.taskDir });
+    const rule = ruleEstimate(task);
+    expect(estimate.source).toBe("rules");
+    expect(estimate.difficulty).toBe(3); // round(mean(2,4,4)) = 3
+    expect(estimate.expectedTurns).toBe(6); // median(4,6,8)
+    expect(estimate.expectedCostUsd).toBeCloseTo(0.04, 10); // median(0.02,0.04,0.06)
+    expect(estimate.expectedLatencyMs).toBe(3000); // median(1000,3000,5000)
+    expect(estimate.expectedCostUsd).not.toBe(rule.expectedCostUsd);
+    expect(estimate.expectedLatencyMs).not.toBe(rule.expectedLatencyMs);
+    expect(estimate.confidence).toBeCloseTo(0.65, 10); // min(0.8, 0.5 + 0.05*3)
+    expect(estimate.reasons).toContain("history:feature:n=3");
+    expect(estimate.reasons.some((r) => r.startsWith("median("))).toBe(true);
+    expect(estimate.ranges).toBeDefined();
+    expect(estimate.ranges?.turns).toEqual([5, 7]);
+    expect(estimate.ranges?.costUsd?.[0]).toBeCloseTo(0.03, 10);
+    expect(estimate.ranges?.costUsd?.[1]).toBeCloseTo(0.05, 10);
+    expect(estimate.ranges?.latencyMs).toEqual([2000, 4000]);
+  });
+
+  it("falls back to ruleEstimate when only legacy records without actual metrics and bad lines exist", async () => {
+    const loaded = loadTaskFile(TASK_PATH());
+    const file = writeEstimates([
+      JSON.stringify({
+        taskId: "legacy",
+        taskClass: loaded.task.kind,
+        estimate: { difficulty: 1, expectedTurns: 1, expectedCostUsd: 9, expectedLatencyMs: 99999 },
+      }),
+      "{broken json",
+      JSON.stringify({ kind: loaded.task.kind }),
+    ]);
+    const estimator = new Estimator({
+      adapter: new FakeAdapter({ id: "cheap-b", script: [] }),
+      harness: harness(),
+      mode: "fast",
+      estimatesFile: file,
+    });
+    const estimate = await estimator.estimate({ task: loaded.task, taskDir: loaded.taskDir });
+    expect(estimate).toEqual(ruleEstimate(loaded.task));
+  });
+
+  it("skips malformed/invalid lines instead of failing the whole file", async () => {
     const loaded = loadTaskFile(TASK_PATH());
     const file = writeEstimates([
       record({ actualDifficulty: 4 }),
@@ -145,7 +233,11 @@ describe("Estimator fast mode history", () => {
       estimatesFile: file,
     });
     const estimate = await estimator.estimate({ task: loaded.task, taskDir: loaded.taskDir });
-    expect(estimate).toEqual(ruleEstimate(loaded.task));
+    expect(estimate.source).toBe("rules");
+    expect(estimate.difficulty).toBe(4);
+    expect(estimate.reasons).toContain("history:code-fix:n=1");
+    expect(estimate.ranges).toBeUndefined();
+    expect(estimate.expectedCostUsd).toBe(0.01);
   });
 });
 
