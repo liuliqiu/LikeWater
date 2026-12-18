@@ -1,0 +1,38 @@
+id: selfdev-p1-1-background
+kind: feature
+difficulty: 4
+input: |
+  在 LikeWater 仓库实现 P1-1「background 运行」（最多 50 轮；读必要文件后尽快动手）。
+
+  现状：`likewater run` 前台运行；P0-4 有 ~/.likewater/sessions（LW_HOME 可覆盖）与 session 存储、sessions 子命令；--json 输出 JSON 摘要。
+  要求：
+  1. `likewater run ... --bg`（可与 --task/--text/--model/--harness 等一起用）：
+     - 立即派生一个独立的 detached 子进程在后台执行同一个 run（例如 spawn process.execPath [cliScript, ...原参数去掉 --bg]），父进程打印一行 `started background session <id>` 并退出 0；
+     - 后台进程把状态写进 session 目录（LW_HOME/sessions/<id>/）：`status.json`（id、pid、status: "running"|"completed"|"failed"|"stopped"、startedAt、updatedAt、taskId、modelId、harnessId、turns、costUsd、outcome、traceId 等，能更新就更新）、把 stdout/stderr 落到 `run.log`；完成时写 `result.json`（同 --json 摘要字段）；退出后 status.json 更新为 completed/failed。
+     - 为避免后台 job 与父进程抢同一 session 目录：由父进程生成 sessionId（例如 `bg-<时间>-<短随机>`），通过环境变量（如 LW_SESSION_ID）传给子进程，子进程（CLI）把 session 写到该 id 目录。
+  2. CLI 新增：
+     - `likewater ps`：列出后台/最近 session（读 LW_HOME/sessions/*/status.json|metadata.json）：id、status、pid、elapsed、task、cost/outcome；没后台任务时给提示。
+     - `likewater status <id>`：打印该 session 的 status.json / result.json 摘要。
+     - `likewater attach <id>`：持续跟随后台 session，直到完成（轮询 status.json 或 tail run.log 打印进度；完成后打印结果并退出；若已结束直接打印结果）。
+     - `likewater stop <id>`：若 status 为 running 且 pid 存活 → 发 SIGTERM（必要时 wait），更新/提示已停止；不存在/已结束给清楚提示。
+  3. 测试（packages/cli/test/background.test.ts，LW_HOME=temp，LW_FAKE_MODEL=1）：`run --task ... --bg` 返回 0 且打印 session id；轮询等待（如最多 10s）直到对应 status.json 变成 completed 且 result.json 存在；`ps` 输出含该 id；`status <id>` 输出 outcome；`attach <id>` 能打印结果并退出（已结束时也可）；`stop` 对已完成 session 给出提示（非 0 或友好信息，测试可断言一种）。
+  4. pnpm build && pnpm -r test 全绿（现在 240 个测试）+ biome check 干净。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.5
+  maxLatencyMs: 1800000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace
