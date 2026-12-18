@@ -106,6 +106,53 @@ describe("zod schemas", () => {
       reasons: ["ok"],
     });
     expect(decision.delegate).toBe(false);
+    expect(decision.candidates).toBeUndefined();
+    const withCandidates = DispatchDecisionSchema.parse({
+      ...decision,
+      candidates: [
+        {
+          modelId: "strong-a",
+          harnessId: "execute-medium@1",
+          pSuccess: 0.9,
+          costEst: 0.0012,
+          latencyEst: 6000,
+          composite: 0.0612,
+          costEstUsd: 0.0012,
+          latencyEstMs: 6000,
+          utility: 0.8376,
+          passedQualityGate: true,
+        },
+        {
+          modelId: "cheap-b",
+          harnessId: "execute-medium@1",
+          pSuccess: 0.7,
+          costEst: 0.0012,
+          latencyEst: 6000,
+          composite: 0.0612,
+          passedQualityGate: false,
+          eliminatedReason: "below-quality-gate: below qualityFloor 0.8",
+        },
+      ],
+    });
+    expect(withCandidates.candidates).toHaveLength(2);
+    // Legacy v0 candidate objects (without utility details) still parse.
+    expect(withCandidates.candidates?.[1]?.utility).toBeUndefined();
+    expect(withCandidates.candidates?.[1]?.eliminatedReason).toContain("below-quality-gate");
+    // Trace dispatch.decided carries candidate utility details through the decision.
+    const dispatchEvent = TraceEventSchema.parse({
+      traceId: "tr-utility",
+      seq: 2,
+      at: new Date().toISOString(),
+      type: "dispatch.decided",
+      decision: withCandidates,
+    });
+    expect(dispatchEvent.type).toBe("dispatch.decided");
+    if (dispatchEvent.type === "dispatch.decided") {
+      expect(dispatchEvent.decision.candidates).toHaveLength(2);
+      expect(dispatchEvent.decision.candidates?.[0]?.utility).toBe(0.8376);
+      expect(dispatchEvent.decision.candidates?.[0]?.costEstUsd).toBe(0.0012);
+      expect(dispatchEvent.decision.candidates?.[0]?.latencyEstMs).toBe(6000);
+    }
     const harness = HarnessSpecSchema.parse({
       id: "h",
       version: 1,

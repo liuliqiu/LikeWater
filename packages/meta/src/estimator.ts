@@ -52,6 +52,8 @@ export function ruleEstimate(
       contextTokensPerTurn: 2000,
       outputTokensPerTurn: 500,
       toolLatencyMs: 2000,
+      utilityCostWeight: 2,
+      utilityLatencyWeight: 0.005,
     };
     const perTurn =
       (router.contextTokensPerTurn / 1_000_000) * options.modelConfig.costPerMTok.in +
