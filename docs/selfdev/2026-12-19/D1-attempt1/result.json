@@ -1,0 +1,13 @@
+{
+  "task": "D1 docs attempt 1 (failed: 50 turns exhausted, no file changed)",
+  "traceId": "run-20261218182607-e527b9",
+  "outcome": "failed",
+  "turns": 50,
+  "tokens": {
+    "input": 2586492,
+    "output": 25715
+  },
+  "costUsd": 0.761061,
+  "latencyMs": 451782,
+  "accepted": false
+}
