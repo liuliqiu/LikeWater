@@ -24,6 +24,22 @@ import {
   recomputeScores,
 } from "@likewater/meta";
 import { getModelAvailability, loadModelsConfig } from "@likewater/models";
+import {
+  type BackgroundResultPayload,
+  elapsedMsFor,
+  formatElapsed,
+  isBackgroundJob,
+  isProcessAlive,
+  listBackgroundSessions,
+  readBackgroundResult,
+  readBackgroundStatus,
+  readLogFrom,
+  SESSION_ID_ENV,
+  sessionDirFor,
+  startBackgroundRun,
+  stopBackgroundSession,
+  writeBackgroundStatus,
+} from "./background.js";
 import { formatInitSummary, initProject } from "./init.js";
 import { findSession, listSessionMetadata, persistSession, sessionsDir } from "./sessions.js";
 import { createTextTaskDir, persistTextTaskDir } from "./text-task.js";
@@ -132,6 +148,41 @@ const VALUE_FLAGS = new Set([
   "root",
   "context-mode",
 ]);
+
+const _BOOLEAN_ONLY_FLAGS = new Set([
+  "bg",
+  "json",
+  "dry-run",
+  "no-report",
+  "no-score",
+  "allow-irreversible",
+  "help",
+  "version",
+  "force",
+]);
+
+/** Remove `--bg` (and its `--bg=true` form) so the child runs the same command in the foreground. */
+function stripBackgroundFlag(argv: string[]): string[] {
+  const out: string[] = [];
+  for (const arg of argv) {
+    if (arg === "--bg" || arg === "--bg=true" || arg === "--bg=1") continue;
+    out.push(arg);
+  }
+  return out;
+}
+
+/**
+ * Resolve the CLI script path to spawn for detached background jobs.
+ * Prefers the compiled dist entry next to this module, falling back to argv[1].
+ */
+function resolveCliScript(): string {
+  const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+  const distEntry = path.join(moduleDir, "index.js");
+  if (fs.existsSync(distEntry)) return distEntry;
+  const srcEntry = path.join(moduleDir, "index.ts");
+  if (fs.existsSync(srcEntry)) return srcEntry;
+  return process.argv[1] ?? process.argv[0] ?? "likewater";
+}
 
 function parseArgs(argv: string[]): ParsedArgs {
   const positional: string[] = [];
@@ -364,7 +415,33 @@ function createStatusTracker(options: {
   return { onEvent };
 }
 
-async function cmdRun(parsed: ParsedArgs): Promise<void> {
+function reconstructRunArgv(parsed: ParsedArgs): string[] {
+  const argv: string[] = [...parsed.positional];
+  for (const [name, value] of Object.entries(parsed.flags)) {
+    if (name === "bg") continue;
+    if (value === true) {
+      argv.push(`--${name}`);
+    } else if (typeof value === "string") {
+      argv.push(`--${name}=${value}`);
+    }
+  }
+  return argv;
+}
+
+async function cmdRun(parsed: ParsedArgs, rawArgv?: string[]): Promise<void> {
+  const bgJob = isBackgroundJob(process.env);
+  if (flagBool(parsed, "bg") && !bgJob) {
+    const childArgv = stripBackgroundFlag(rawArgv ?? reconstructRunArgv(parsed));
+    const started = startBackgroundRun({
+      argv: childArgv,
+      cliScript: resolveCliScript(),
+      env: process.env,
+      cwd: process.cwd(),
+    });
+    console.log(`started background session ${started.sessionId}`);
+    return;
+  }
+  const bgSessionId = bgJob ? process.env[SESSION_ID_ENV]?.trim() || undefined : undefined;
   const resumePath = flagString(parsed, "resume");
   const taskPath = flagString(parsed, "task");
   const textFlag = flagString(parsed, "text");
@@ -425,6 +502,48 @@ async function cmdRun(parsed: ParsedArgs): Promise<void> {
         write: (line) => console.error(line),
       })
     : undefined;
+  const harnessIdFlag = flagString(parsed, "harness");
+  if (bgSessionId) {
+    writeBackgroundStatus(
+      bgSessionId,
+      {
+        status: "running",
+        pid: process.pid,
+        taskId: statusTask?.id,
+        modelId: modelFlag.modelId,
+        harnessId: harnessIdFlag,
+      },
+      process.env,
+    );
+  }
+  const runOnEvent = (event: TraceEvent): void => {
+    statusTracker?.onEvent(event);
+    if (!bgSessionId) return;
+    if (event.type === "dispatch.decided") {
+      writeBackgroundStatus(
+        bgSessionId,
+        {
+          modelId: event.decision.modelId,
+          harnessId: event.decision.harnessId,
+          traceId: event.traceId,
+        },
+        process.env,
+      );
+    } else if (event.type === "turn.started") {
+      writeBackgroundStatus(bgSessionId, { turns: event.turn }, process.env);
+    } else if (event.type === "run.finished") {
+      writeBackgroundStatus(
+        bgSessionId,
+        {
+          turns: event.turns ?? undefined,
+          costUsd: event.costUsd,
+          outcome: event.outcome,
+          traceId: event.traceId,
+        },
+        process.env,
+      );
+    }
+  };
   let result: Awaited<ReturnType<Pipeline["run"]>> | undefined;
   try {
     result = await pipeline.run({
@@ -434,15 +553,24 @@ async function cmdRun(parsed: ParsedArgs): Promise<void> {
       resumePath: resumePath ? path.resolve(resumePath) : undefined,
       maxTurns,
       modelId: modelFlag.modelId,
-      harnessId: flagString(parsed, "harness"),
+      harnessId: harnessIdFlag,
       dryRun: flagBool(parsed, "dry-run"),
       noReport: flagBool(parsed, "no-report"),
       allowIrreversible: flagBool(parsed, "allow-irreversible"),
       reporterMode: reporterFlag as "auto" | "deterministic" | undefined,
       contextMode: contextModeFlag as "on" | "off" | undefined,
       recompute: !flagBool(parsed, "no-score"),
-      onEvent: statusTracker?.onEvent,
+      onEvent: bgSessionId ? runOnEvent : statusTracker?.onEvent,
     });
+  } catch (error) {
+    if (bgSessionId) {
+      writeBackgroundStatus(
+        bgSessionId,
+        { status: "failed", endedAt: new Date().toISOString(), error: (error as Error).message },
+        process.env,
+      );
+    }
+    throw error;
   } finally {
     if (textTask) {
       if (result) persistTextTaskDir(textTask.taskDir, result.runDir);
@@ -450,26 +578,52 @@ async function cmdRun(parsed: ParsedArgs): Promise<void> {
     }
   }
   if (!result) throw new Error("run failed without producing a result");
-  const persistedSession = persistSession({ result });
+  const persistedSession = persistSession({
+    result,
+    ...(bgSessionId ? { sessionId: bgSessionId } : {}),
+  });
   const decisionEvent = result.events.find((e) => e.type === "dispatch.decided");
   const tokens = sumModelTokens(result.events);
   const sessionFile = path.join(result.runDir, "session.json");
   const sessionPath = fs.existsSync(sessionFile) ? sessionFile : undefined;
+  const payload = {
+    traceId: result.traceId,
+    outcome: result.outcome,
+    turns: result.turns,
+    tokens,
+    costUsd: result.costUsd,
+    latencyMs: result.latencyMs,
+    estimate: result.estimate,
+    report: result.report ?? null,
+    traceFile: result.tracePath,
+    ...(sessionPath ? { sessionFile: sessionPath } : {}),
+    sessionId: persistedSession.id,
+    sessionDir: path.dirname(persistedSession.sessionFile),
+  };
+  if (bgSessionId) {
+    const dir = sessionDirFor(bgSessionId, process.env);
+    fs.writeFileSync(
+      path.join(dir, "result.json"),
+      `${JSON.stringify(payload satisfies BackgroundResultPayload, null, 2)}\n`,
+      "utf8",
+    );
+    writeBackgroundStatus(
+      bgSessionId,
+      {
+        status: "completed",
+        endedAt: new Date().toISOString(),
+        modelId: persistedSession.modelId,
+        harnessId: persistedSession.harnessId,
+        turns: result.turns,
+        costUsd: result.costUsd,
+        outcome: result.outcome,
+        traceId: result.traceId,
+        pid: process.pid,
+      },
+      process.env,
+    );
+  }
   if (jsonOutput) {
-    const payload = {
-      traceId: result.traceId,
-      outcome: result.outcome,
-      turns: result.turns,
-      tokens,
-      costUsd: result.costUsd,
-      latencyMs: result.latencyMs,
-      estimate: result.estimate,
-      report: result.report ?? null,
-      traceFile: result.tracePath,
-      ...(sessionPath ? { sessionFile: sessionPath } : {}),
-      sessionId: persistedSession.id,
-      sessionDir: path.dirname(persistedSession.sessionFile),
-    };
     console.log(JSON.stringify(payload, null, 2));
     return;
   }
@@ -477,6 +631,9 @@ async function cmdRun(parsed: ParsedArgs): Promise<void> {
   console.log(`trace: ${result.tracePath}`);
   console.log(`workspace: ${result.workspaceDir}`);
   console.log(`outcome: ${result.outcome}`);
+  if (bgSessionId) {
+    console.log(`backgroundSession: ${bgSessionId}`);
+  }
   if (decisionEvent && decisionEvent.type === "dispatch.decided") {
     console.log(
       `dispatch: ${decisionEvent.decision.modelId} × ${decisionEvent.decision.harnessId}`,
@@ -515,6 +672,205 @@ async function cmdRun(parsed: ParsedArgs): Promise<void> {
   if (result.outcome === "human") {
     console.log("blocked: irreversible task requires --allow-irreversible");
   }
+}
+
+function printResultSummary(result: BackgroundResultPayload): void {
+  console.log(`sessionId: ${result.sessionId}`);
+  console.log(`traceId: ${result.traceId}`);
+  console.log(`outcome: ${result.outcome}`);
+  console.log(`turns: ${result.turns}`);
+  console.log(`costUsd: ${result.costUsd}`);
+  console.log(`latencyMs: ${result.latencyMs}`);
+  console.log(
+    `tokens: input=${result.tokens.input} output=${result.tokens.output} total=${result.tokens.input + result.tokens.output}`,
+  );
+  console.log(`trace: ${result.traceFile}`);
+  console.log(`sessionDir: ${result.sessionDir}`);
+  if (result.sessionFile) console.log(`session: ${result.sessionFile}`);
+}
+
+function cpuElapsedText(entry: {
+  status: string;
+  startedAt?: string;
+  endedAt?: string;
+  updatedAt?: string;
+}): string {
+  return formatElapsed(elapsedMsFor(entry));
+}
+
+function cmdPs(): void {
+  const entries = listBackgroundSessions(process.env);
+  if (entries.length === 0) {
+    console.log(
+      `No background sessions found (looked in ${sessionsDir(process.env)}). Run \`likewater run --task <task.yaml> --bg\` to start one.`,
+    );
+    return;
+  }
+  const headers = ["id", "status", "pid", "elapsed", "task", "turns", "costUsd", "outcome"];
+  const rows = entries.map((entry) => {
+    const alive = entry.status === "running" && isProcessAlive(entry.pid);
+    const statusText = entry.status === "running" && !alive ? "running?" : entry.status;
+    return [
+      entry.id,
+      statusText,
+      entry.pid !== undefined ? String(entry.pid) : "-",
+      cpuElapsedText(entry),
+      entry.taskId,
+      String(entry.turns),
+      `$${(entry.costUsd ?? 0).toFixed(4)}`,
+      entry.outcome ?? "-",
+    ];
+  });
+  const widths = headers.map((header, index) =>
+    Math.max(header.length, ...rows.map((row) => row[index]?.length ?? 0)),
+  );
+  const formatRow = (row: string[]) =>
+    row
+      .map((cell, index) => cell.padEnd(widths[index] ?? 0))
+      .join("  ")
+      .trimEnd();
+  console.log(formatRow(headers));
+  for (const row of rows) console.log(formatRow(row));
+}
+
+function cmdStatus(parsed: ParsedArgs): number {
+  const id = parsed.positional[1];
+  if (!id) throw new Error("status requires <id>");
+  const dir = sessionDirFor(id, process.env);
+  if (!fs.existsSync(dir)) {
+    console.log(`Session not found: ${id}`);
+    return 1;
+  }
+  const status = readBackgroundStatus(id, process.env);
+  const result = readBackgroundResult(id, process.env);
+  if (!status && !result) {
+    const session = findSession(id, process.env);
+    if (!session) {
+      console.log(`Session not found: ${id}`);
+      return 1;
+    }
+    console.log(`id: ${session.id}`);
+    console.log(`status: ${session.status}`);
+    console.log(`outcome: ${session.outcome ?? "-"}`);
+    console.log(`taskId: ${session.taskId}`);
+    console.log(`turns: ${session.turns}`);
+    console.log(`costUsd: ${session.costUsd}`);
+    return 0;
+  }
+  const effectiveStatus = status?.status ?? (result?.outcome ? "completed" : "unknown");
+  console.log(`id: ${id}`);
+  console.log(`status: ${effectiveStatus}`);
+  if (status?.pid !== undefined) {
+    console.log(`pid: ${status.pid}${isProcessAlive(status.pid) ? "" : " (not running)"}`);
+  }
+  if (status?.startedAt) console.log(`startedAt: ${status.startedAt}`);
+  if (status?.updatedAt) console.log(`updatedAt: ${status.updatedAt}`);
+  if (status?.endedAt) console.log(`endedAt: ${status.endedAt}`);
+  console.log(`elapsed: ${cpuElapsedText({ ...status, status: effectiveStatus })}`);
+  const taskId = status?.taskId ?? "-";
+  console.log(`taskId: ${taskId}`);
+  if (status?.modelId) console.log(`modelId: ${status.modelId}`);
+  if (status?.harnessId) console.log(`harnessId: ${status.harnessId}`);
+  console.log(`turns: ${result?.turns ?? status?.turns ?? 0}`);
+  console.log(`costUsd: ${result?.costUsd ?? status?.costUsd ?? 0}`);
+  console.log(`outcome: ${result?.outcome ?? status?.outcome ?? "-"}`);
+  if (status?.traceId ?? result?.traceId) {
+    console.log(`traceId: ${result?.traceId ?? status?.traceId}`);
+  }
+  if (status?.error) console.log(`error: ${status.error}`);
+  if (status?.logFile) console.log(`log: ${status.logFile}`);
+  if (result) console.log(`resultFile: ${path.join(dir, "result.json")}`);
+  return 0;
+}
+
+async function cmdAttach(parsed: ParsedArgs): Promise<number> {
+  const id = parsed.positional[1];
+  if (!id) throw new Error("attach requires <id>");
+  const dir = sessionDirFor(id, process.env);
+  if (!fs.existsSync(dir)) {
+    console.log(`Session not found: ${id}`);
+    return 1;
+  }
+  const logFile = path.join(dir, "run.log");
+  let logOffset = 0;
+  const flushLog = (): void => {
+    if (!fs.existsSync(logFile)) return;
+    const { text, offset } = readLogFrom(logFile, logOffset);
+    if (text) {
+      process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
+    }
+    logOffset = offset;
+  };
+  const printOutcome = (): void => {
+    flushLog();
+    const result = readBackgroundResult(id, process.env);
+    const status = readBackgroundStatus(id, process.env);
+    console.log("");
+    if (result) {
+      console.log(`--- result (${id}) ---`);
+      printResultSummary(result);
+    } else if (status) {
+      console.log(
+        `session ${id} status: ${status.status}${status.error ? ` (${status.error})` : ""}`,
+      );
+    } else {
+      console.log(`session ${id} finished (no result.json found)`);
+    }
+  };
+  const initialStatus = readBackgroundStatus(id, process.env);
+  if (initialStatus?.status !== "running") {
+    const result = readBackgroundResult(id, process.env);
+    if (result) {
+      flushLog();
+      printResultSummary(result);
+      return result.outcome === "success" ? 0 : 0;
+    }
+    if (initialStatus) {
+      console.log(`session ${id} is not running (status: ${initialStatus.status})`);
+      return initialStatus.status === "completed" ? 0 : 1;
+    }
+    console.log(`session ${id} has no background status or result.`);
+    return 1;
+  }
+  // Follow until the status leaves "running" (or the process dies).
+  const pollMs = 100;
+  const maxWaitMs = Number(process.env.LW_ATTACH_TIMEOUT_MS ?? "") || 120_000;
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    flushLog();
+    const status = readBackgroundStatus(id, process.env);
+    if (!status) break;
+    if (status.status !== "running") break;
+    if (!isProcessAlive(status.pid)) {
+      // Give the child a brief moment to flush its final status/result.
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const settled = readBackgroundStatus(id, process.env);
+      if (settled?.status !== "running") break;
+      writeBackgroundStatus(
+        id,
+        {
+          status: "failed",
+          endedAt: new Date().toISOString(),
+          error: "process exited unexpectedly",
+        },
+        process.env,
+      );
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+  printOutcome();
+  return 0;
+}
+
+async function cmdStop(parsed: ParsedArgs): Promise<number> {
+  const id = parsed.positional[1];
+  if (!id) throw new Error("stop requires <id>");
+  const outcome = await stopBackgroundSession(id, process.env);
+  console.log(outcome.message);
+  if (outcome.stopped) return 0;
+  if (outcome.notRunning) return 0;
+  return 1;
 }
 
 function cmdScoreRecompute(parsed: ParsedArgs): void {
@@ -854,6 +1210,11 @@ Usage:
   likewater sessions list
   likewater sessions show <id>
   likewater sessions resume <id> [--max-turns n]
+  likewater run ... --bg                 Run in the background (prints session id)
+  likewater ps                           List background/recent sessions
+  likewater status <id>                  Show background session status/result
+  likewater attach <id>                  Follow a background session until done
+  likewater stop <id>                    Stop a running background session
 
 Global options:
   --root <dir>   Override repository root (priority: --root > LW_ROOT > nearest ancestor
@@ -899,8 +1260,17 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       await cmdEstimate(parsed);
       return 0;
     case "run":
-      await cmdRun(parsed);
+      await cmdRun(parsed, argv);
       return 0;
+    case "ps":
+      cmdPs();
+      return 0;
+    case "status":
+      return cmdStatus(parsed);
+    case "attach":
+      return cmdAttach(parsed);
+    case "stop":
+      return cmdStop(parsed);
     case "score":
       if (sub === "recompute") {
         cmdScoreRecompute(parsed);
