@@ -25,6 +25,7 @@ import {
 } from "@likewater/meta";
 import { getModelAvailability, loadModelsConfig } from "@likewater/models";
 import { formatInitSummary, initProject } from "./init.js";
+import { findSession, listSessionMetadata, persistSession, sessionsDir } from "./sessions.js";
 import { createTextTaskDir, persistTextTaskDir } from "./text-task.js";
 
 interface ParsedArgs {
@@ -449,6 +450,7 @@ async function cmdRun(parsed: ParsedArgs): Promise<void> {
     }
   }
   if (!result) throw new Error("run failed without producing a result");
+  const persistedSession = persistSession({ result });
   const decisionEvent = result.events.find((e) => e.type === "dispatch.decided");
   const tokens = sumModelTokens(result.events);
   const sessionFile = path.join(result.runDir, "session.json");
@@ -465,6 +467,8 @@ async function cmdRun(parsed: ParsedArgs): Promise<void> {
       report: result.report ?? null,
       traceFile: result.tracePath,
       ...(sessionPath ? { sessionFile: sessionPath } : {}),
+      sessionId: persistedSession.id,
+      sessionDir: path.dirname(persistedSession.sessionFile),
     };
     console.log(JSON.stringify(payload, null, 2));
     return;
@@ -485,6 +489,8 @@ async function cmdRun(parsed: ParsedArgs): Promise<void> {
     `tokens: input=${tokens.input} output=${tokens.output} total=${tokens.input + tokens.output}`,
   );
   if (sessionPath) console.log(`session: ${sessionPath}`);
+  console.log(`sessionId: ${persistedSession.id}`);
+  console.log(`sessionDir: ${path.dirname(persistedSession.sessionFile)}`);
   const report = result.report;
   const observedDifficulty = report?.observedDifficulty ?? result.estimate.difficulty;
   console.log(
@@ -740,6 +746,86 @@ function cmdToolsList(parsed: ParsedArgs): void {
   }
 }
 
+function cmdSessionsList(parsed: ParsedArgs): void {
+  void parsed;
+  const sessions = listSessionMetadata(process.env);
+  if (sessions.length === 0) {
+    console.log(
+      `No sessions stored yet (looked in ${sessionsDir(process.env)}). Run \`likewater run --task <task.yaml>\` first.`,
+    );
+    return;
+  }
+  const headers = ["id", "status", "outcome", "task", "updatedAt", "turns", "costUsd"];
+  const rows = sessions.map((s) => [
+    s.id,
+    s.status,
+    s.outcome ?? "-",
+    s.taskId,
+    s.updatedAt,
+    String(s.turns),
+    `$${(s.costUsd ?? 0).toFixed(4)}`,
+  ]);
+  const widths = headers.map((header, index) =>
+    Math.max(header.length, ...rows.map((row) => row[index]?.length ?? 0)),
+  );
+  const formatRow = (row: string[]) =>
+    row
+      .map((cell, index) => cell.padEnd(widths[index] ?? 0))
+      .join("  ")
+      .trimEnd();
+  console.log(formatRow(headers));
+  for (const row of rows) console.log(formatRow(row));
+}
+
+function cmdSessionsShow(parsed: ParsedArgs): void {
+  const id = parsed.positional[2];
+  if (!id) throw new Error("sessions show requires <id>");
+  const session = findSession(id, process.env);
+  if (!session) throw new Error(`Session not found: ${id}`);
+  console.log(`id: ${session.id}`);
+  console.log(`traceId: ${session.traceId}`);
+  console.log(`taskId: ${session.taskId}`);
+  console.log(`status: ${session.status}`);
+  console.log(`outcome: ${session.outcome ?? "-"}`);
+  console.log(`modelId: ${session.modelId}`);
+  console.log(`harnessId: ${session.harnessId}`);
+  console.log(`turns: ${session.turns}`);
+  console.log(`costUsd: ${session.costUsd}`);
+  console.log(`createdAt: ${session.createdAt}`);
+  console.log(`updatedAt: ${session.updatedAt}`);
+  console.log(`trace: ${session.traceFile}`);
+  console.log(`workspace: ${session.workspaceDir}`);
+  console.log(`sessionFile: ${session.sessionFile}`);
+  if (session.reportFile) console.log(`reportFile: ${session.reportFile}`);
+  console.log(`summaryFile: ${session.summaryFile}`);
+  console.log("");
+  if (fs.existsSync(session.summaryFile)) {
+    console.log(fs.readFileSync(session.summaryFile, "utf8").trimEnd());
+  } else {
+    console.log("(summary.md not found)");
+  }
+}
+
+async function cmdSessionsResume(parsed: ParsedArgs): Promise<void> {
+  const id = parsed.positional[2];
+  if (!id) throw new Error("sessions resume requires <id>");
+  const session = findSession(id, process.env);
+  if (!session) throw new Error(`Session not found: ${id}`);
+  if (session.status === "finished" && session.outcome === "success") {
+    throw new Error(
+      `Session ${session.id} is already finished (outcome: success); refusing to resume.`,
+    );
+  }
+  const sessionFile = session.sessionFile;
+  if (!fs.existsSync(sessionFile)) {
+    throw new Error(`Session file not found: ${sessionFile}`);
+  }
+  const flags: Record<string, string | boolean> = { ...parsed.flags, resume: sessionFile };
+  delete flags.task;
+  delete flags.text;
+  await cmdRun({ positional: ["run"], flags });
+}
+
 function printHelp(): void {
   console.log(`likewater — LikeWater P1 CLI
 
@@ -765,6 +851,9 @@ Usage:
   likewater tools list
   likewater eval run --matrix <yaml> --out <dir>
   likewater replay --trace <jsonl>
+  likewater sessions list
+  likewater sessions show <id>
+  likewater sessions resume <id> [--max-turns n]
 
 Global options:
   --root <dir>   Override repository root (priority: --root > LW_ROOT > nearest ancestor
@@ -863,6 +952,20 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     case "replay":
       cmdReplay(parsed);
       return 0;
+    case "sessions":
+      if (sub === "list") {
+        cmdSessionsList(parsed);
+        return 0;
+      }
+      if (sub === "show") {
+        cmdSessionsShow(parsed);
+        return 0;
+      }
+      if (sub === "resume") {
+        await cmdSessionsResume(parsed);
+        return 0;
+      }
+      throw new Error("sessions requires subcommand list|show|resume");
     default:
       throw new Error(`Unknown command: ${cmd}`);
   }

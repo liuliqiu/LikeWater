@@ -1,0 +1,42 @@
+id: selfdev-p0-4-session-store
+kind: feature
+difficulty: 4
+input: |
+  在 LikeWater 仓库实现 P0-4「session 持久化」（最多 50 轮；读必要文件后尽快动手）。
+
+  现状：每次 run 在 <root>/runs/<traceId>/ 下有 workspace/、session.json（SessionState），trace 在 traces/<date>/<traceId>.jsonl；没有 ~/.likewater/sessions 存储与 sessions 子命令；已有 `run --resume <session.json> [--max-turns n]`（runtime.resumeTask）。
+  要求：
+  1. session 存储：家目录 `<LW_HOME or ~/.likewater>/sessions/<sessionId>/`（sessionId 用 traceId 或短 id 均可；用 LW_HOME 环境变量可覆盖根目录便于测试）。每次 run（CLI run 结束后；也可以开始前先建元数据）把以下内容存进去：
+     - `session.json`（可直接喂给 --resume 的 SessionState；workspaceDir 指向该 session 目录下的 workspace 或实际路径）
+     - `trace.jsonl`（复制）
+     - `messages.json` 或复用 session.json 里的 messages（写明即可）
+     - `summary.md` / `report.json`（有 report 时写入：outcome、estimate vs actual、attribution、recommendations；没有 report 时写基础摘要）
+     - `workspace/` 快照（复制 run 的 workspace；**必须排除 node_modules 与 dist** 以免巨大/超时）
+     - `metadata.json`（id、taskId、createdAt、updatedAt、status、outcome、modelId、harnessId、turns、costUsd、traceId、sessionFile 路径等）
+     - 新建时也要支持把"进行中/失败"的状态写好，供 resume 用。
+  2. CLI（packages/cli/src/index.ts）新增 sessions 子命令：
+     - `likewater sessions list`：读 LW_HOME/sessions/*/metadata.json 列成表（id、状态/outcome、task、时间、turns、cost）；无 session 时给提示。
+     - `likewater sessions show <id>`：打印 metadata + summary（含 trace 路径、workspace 路径、预估 vs 实际等）。
+     - `likewater sessions resume <id> [--max-turns n]`：调用现有 resume 流程（等价 `run --resume <该 session 的 session.json>`；已成功完成的拒绝续跑，失败/中止可续）。
+  3. 现有 `likewater run` 正常结束后自动落一份 session 存储（不破坏现有输出；--json 输出里可加 sessionId 字段，可选）。
+  4. 测试（packages/cli/test/sessions.test.ts 或类似；用 LW_HOME=temp 隔离，LW_FAKE_MODEL=1）：跑一个 FakeModel 任务 → sessions/<id>/ 有 metadata.json/session.json/trace.jsonl/workspace/ 等；`sessions list` 输出包含该 id；`sessions show <id>` 含 outcome 与 summary 信息；对成功 session 调 `sessions resume` 被拒（非 0 退出 + 提示）；如能构造失败 session 验证 resume 能继续更好（可选）。
+  5. pnpm build && pnpm -r test 全绿（现在 237 个测试）+ biome check 干净。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.5
+  maxLatencyMs: 1800000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace
