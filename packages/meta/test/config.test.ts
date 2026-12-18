@@ -17,6 +17,18 @@ const LEGACY_CONFIG = {
 };
 
 describe("meta fast/thorough config", () => {
+  it("fills utility weight defaults for legacy config without them", () => {
+    const config = ScoringConfigSchema.parse(LEGACY_CONFIG);
+    expect(config.router.utilityCostWeight).toBe(2);
+    expect(config.router.utilityLatencyWeight).toBe(0.005);
+    const custom = ScoringConfigSchema.parse({
+      ...LEGACY_CONFIG,
+      router: { ...LEGACY_CONFIG.router, utilityCostWeight: 3, utilityLatencyWeight: 0.01 },
+    });
+    expect(custom.router.utilityCostWeight).toBe(3);
+    expect(custom.router.utilityLatencyWeight).toBe(0.01);
+  });
+
   it("fills defaults for legacy config without new meta fields", () => {
     const config = ScoringConfigSchema.parse(LEGACY_CONFIG);
     expect(config.meta.estimator).toEqual({

@@ -1,0 +1,38 @@
+id: selfdev-p2-2-router-utility
+kind: feature
+difficulty: 3
+input: |
+  在 LikeWater 仓库实现 P2-2「Router utility 规则」（最多 50 轮；读必要文件后尽快动手）。
+
+  现状：packages/meta/src/router.ts 的 Router v0 已按字典序选型（硬约束过滤 → 质量门槛 qualityFloor/qualityTolerance → composite = cost_est + timeWeight×latency_est 最小），DispatchDecision（core schema）有 utility/reasons 等字段，trace dispatch.decided 记录 decision。
+  要求：
+  1. 在 Router 里显式计算每个候选 (model×harness) 的 utility 与明细，并在 DispatchDecision 增加**可选**字段 `candidates?: Array<{ modelId: string; harnessId: string; pSuccess: number; costEstUsd: number; latencyEstMs: number; utility: number; passedQualityGate: boolean; eliminatedReason?: string }>`（schema 加可选字段，旧对象仍合法）：
+     - utility 公式（配置化）：utility = pSuccess − utilityCostWeight × costEstUsd − utilityLatencyWeight × (latencyEstMs/1000)（scoring.yaml 的 router 段加 utilityCostWeight、utilityLatencyWeight 默认值，例如 2 和 0.005，写进 zod RouterConfigSchema 给默认值；权重可按你判断调，文档/注释说明）；
+     - 每个候选都进 candidates（含被淘汰的及 eliminatedReason：如 "budget-exceeded"、"irreversible-requires-strong"、"below-quality-gate"、"dominated-quality-tolerance"、"not-preferred-provider" 等），通过者 passedQualityGate=true；
+     - 最终选择仍遵守现有字典序质量门槛规则（先保证完成率，再比成本+时间）；utility 用于在通过质量门槛的候选中做平手/记录排序依据（如把 utility 放进 reasons）。
+  2. trace 的 `dispatch.decided` 自然带上 candidates（因为 decision 里就有）；不用新增事件类型。
+  3. scoring.yaml / scoring 配置保持向后兼容（不写新权重时用默认值）。
+  4. 测试（packages/meta/test/router*.test.ts 新增或扩展）：
+     - 多候选场景下 DispatchDecision.candidates 包含所有候选、passedQualityGate/eliminatedReason 正确、utility 数值符合公式（可手算断言）；
+     - 被预算/质量门槛淘汰的候选有对应 eliminatedReason；选出的最优仍在质量门槛内；
+     - 旧 DispatchDecision 无 candidates 仍可 schema.parse。
+  5. pnpm build && pnpm -r test 全绿（现在 258 个测试）+ biome check 干净。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.5
+  maxLatencyMs: 1800000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

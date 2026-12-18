@@ -7,7 +7,11 @@ import {
   type TaskSpec,
 } from "@likewater/core";
 import type { ModelConfig } from "@likewater/models";
-import type { RouterConfig } from "./config.js";
+import {
+  DEFAULT_UTILITY_COST_WEIGHT,
+  DEFAULT_UTILITY_LATENCY_WEIGHT,
+  type RouterConfig,
+} from "./config.js";
 
 export class RouterError extends Error {
   constructor(message: string) {
@@ -102,12 +106,19 @@ function estimateLatency(model: ModelConfig, estimate: TaskEstimate, router: Rou
 }
 
 /**
- * Router v0: lexicographic selection.
+ * Router v0 + P2-2 utility rules: lexicographic selection.
  * 1) hard constraints, 2) quality gate (floor + tolerance), 3) composite cost+time.
+ * Every candidate also gets an explicit rule utility for ranking/recording:
+ *   utility = pSuccess - utilityCostWeight * costEstUsd
+ *                      - utilityLatencyWeight * (latencyEstMs / 1000)
+ * Utility never rescues a candidate outside the quality gate; it is recorded on
+ * each candidate and used as a tie-break among quality-gate-passing candidates.
  */
 export function routeTask(input: RouterInput, routerConfig: RouterConfig): DispatchDecision {
   const { task, estimate, models, harnesses, modelScores } = input;
   const reasons: string[] = [];
+  const utilityCostWeight = routerConfig.utilityCostWeight ?? DEFAULT_UTILITY_COST_WEIGHT;
+  const utilityLatencyWeight = routerConfig.utilityLatencyWeight ?? DEFAULT_UTILITY_LATENCY_WEIGHT;
 
   let candidateModels = [...models].sort((a, b) => a.id.localeCompare(b.id));
   let candidateHarnesses = [...harnesses].sort(
@@ -149,7 +160,17 @@ export function routeTask(input: RouterInput, routerConfig: RouterConfig): Dispa
     throw new RouterError("No models available");
   }
 
-  const evaluations: Array<CandidateEvaluation & { model: ModelConfig; harness: HarnessSpec }> = [];
+  type Evaluation = CandidateEvaluation & {
+    costEst: number;
+    latencyEst: number;
+    composite: number;
+    costEstUsd: number;
+    latencyEstMs: number;
+    utility: number;
+    model: ModelConfig;
+    harness: HarnessSpec;
+  };
+  const evaluations: Evaluation[] = [];
 
   for (const model of candidateModels) {
     const classScores = modelScores[model.id] ?? {};
@@ -166,6 +187,10 @@ export function routeTask(input: RouterInput, routerConfig: RouterConfig): Dispa
       const costEst = round(estimateCost(model, estimate, routerConfig), 6);
       const latencyEst = round(estimateLatency(model, estimate, routerConfig), 2);
       const composite = round(costEst + routerConfig.timeWeight * (latencyEst / 1000), 6);
+      const utility = round(
+        pSuccess - utilityCostWeight * costEst - utilityLatencyWeight * (latencyEst / 1000),
+        6,
+      );
       let eliminatedReason: string | undefined;
 
       if (harness.target?.models && harness.target.models.length > 0) {
@@ -194,10 +219,11 @@ export function routeTask(input: RouterInput, routerConfig: RouterConfig): Dispa
         task.sideEffect === "irreversible" &&
         (!strong || harness.level === "loose")
       ) {
-        eliminatedReason = "irreversible task requires a strong model and medium/tight harness";
+        eliminatedReason =
+          "irreversible-requires-strong: irreversible task requires a strong model and medium/tight harness";
       }
       if (!eliminatedReason && task.budget?.maxUsd !== undefined && costEst > task.budget.maxUsd) {
-        eliminatedReason = `estimated cost $${costEst} exceeds budget $${task.budget.maxUsd}`;
+        eliminatedReason = `budget-exceeded: estimated cost $${costEst} exceeds budget $${task.budget.maxUsd}`;
       }
 
       evaluations.push({
@@ -207,6 +233,9 @@ export function routeTask(input: RouterInput, routerConfig: RouterConfig): Dispa
         costEst,
         latencyEst,
         composite,
+        costEstUsd: costEst,
+        latencyEstMs: latencyEst,
+        utility,
         passedQualityGate: false,
         eliminatedReason,
         model,
@@ -252,10 +281,10 @@ export function routeTask(input: RouterInput, routerConfig: RouterConfig): Dispa
       evaluation.passedQualityGate = true;
     } else if (!evaluation.eliminatedReason) {
       if (evaluation.pSuccess < floor) {
-        evaluation.eliminatedReason = `below qualityFloor ${floor} (P_success=${evaluation.pSuccess})`;
+        evaluation.eliminatedReason = `below-quality-gate: below qualityFloor ${floor} (P_success=${evaluation.pSuccess})`;
       } else {
         const maxP = Math.max(...hard.map((e) => e.pSuccess));
-        evaluation.eliminatedReason = `below qualityTolerance window (P_success=${evaluation.pSuccess} < ${round(maxP - tolerance, 4)})`;
+        evaluation.eliminatedReason = `dominated-quality-tolerance: below qualityTolerance window (P_success=${evaluation.pSuccess} < ${round(maxP - tolerance, 4)})`;
       }
     }
   }
@@ -267,6 +296,7 @@ export function routeTask(input: RouterInput, routerConfig: RouterConfig): Dispa
     (a, b) =>
       a.composite - b.composite ||
       providerPreference(a.model.provider) - providerPreference(b.model.provider) ||
+      b.utility - a.utility ||
       b.pSuccess - a.pSuccess ||
       a.modelId.localeCompare(b.modelId) ||
       a.harnessId.localeCompare(b.harnessId),
@@ -296,8 +326,24 @@ export function routeTask(input: RouterInput, routerConfig: RouterConfig): Dispa
   if (fallback) {
     reasons.push(`fallback model set to ${fallback.modelId}: ${fallback.reason}`);
   }
+  const utilityTieBreak =
+    qualityPool.slice(1).some((candidate) => candidate.composite === selected.composite) &&
+    qualityPool
+      .slice(1)
+      .some(
+        (candidate) =>
+          candidate.composite === selected.composite &&
+          providerPreference(candidate.model.provider) ===
+            providerPreference(selected.model.provider) &&
+          candidate.utility !== selected.utility,
+      );
+  if (utilityTieBreak) {
+    reasons.push(
+      `utility tie-break among equal-composite candidates: ${selected.modelId}×${selected.harnessId} utility=${selected.utility}`,
+    );
+  }
   reasons.push(
-    `selected ${selected.modelId} × ${selected.harnessId}: P_success=${selected.pSuccess}, cost_est=$${selected.costEst}, latency_est=${selected.latencyEst}ms, composite=${selected.composite}`,
+    `selected ${selected.modelId} × ${selected.harnessId}: P_success=${selected.pSuccess}, cost_est=$${selected.costEst}, latency_est=${selected.latencyEst}ms, composite=${selected.composite}, utility=${selected.utility} (weights cost=${utilityCostWeight}, latency=${utilityLatencyWeight})`,
   );
 
   const publicCandidates: CandidateEvaluation[] = evaluations.map((e) => ({
@@ -307,6 +353,9 @@ export function routeTask(input: RouterInput, routerConfig: RouterConfig): Dispa
     costEst: e.costEst,
     latencyEst: e.latencyEst,
     composite: e.composite,
+    costEstUsd: e.costEstUsd,
+    latencyEstMs: e.latencyEstMs,
+    utility: e.utility,
     passedQualityGate: e.passedQualityGate,
     eliminatedReason: e.eliminatedReason,
   }));
@@ -315,7 +364,7 @@ export function routeTask(input: RouterInput, routerConfig: RouterConfig): Dispa
     modelId: selected.modelId,
     harnessId: selected.harnessId,
     delegate: false,
-    utility: selected.composite,
+    utility: selected.utility,
     reasons,
     fallback,
     candidates: publicCandidates,

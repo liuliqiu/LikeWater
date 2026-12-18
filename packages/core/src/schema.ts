@@ -114,6 +114,12 @@ export const CandidateEvaluationSchema = z.object({
   costEst: z.number(),
   latencyEst: z.number(),
   composite: z.number(),
+  /** P2-2 utility detail: estimated cost in USD (optional for legacy v0 traces). */
+  costEstUsd: z.number().optional(),
+  /** P2-2 utility detail: estimated latency in ms (optional for legacy v0 traces). */
+  latencyEstMs: z.number().optional(),
+  /** P2-2 rule-based utility: pSuccess - costWeight*costEstUsd - latencyWeight*(latencyEstMs/1000). */
+  utility: z.number().optional(),
   passedQualityGate: z.boolean(),
   eliminatedReason: z.string().optional(),
 });

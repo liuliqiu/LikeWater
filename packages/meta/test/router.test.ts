@@ -123,7 +123,10 @@ describe("Router v0 lexicographic selection", () => {
     expect(strongEval?.passedQualityGate).toBe(true);
     expect(cheapEval?.passedQualityGate).toBe(true);
     expect(cheapEval?.composite).toBeLessThan(strongEval!.composite);
-    expect(decision.utility).toBe(cheapEval?.composite);
+    // utility = pSuccess - 2*costEstUsd - 0.005*(latencyEstMs/1000)
+    expect(cheapEval?.utility).toBeCloseTo(0.87 - 2 * 0.0012 - 0.005 * 6, 6);
+    expect(strongEval?.utility).toBeCloseTo(0.9 - 2 * 0.032 - 0.005 * 42, 6);
+    expect(decision.utility).toBe(cheapEval?.utility);
     expect(decision.reasons.join(" ")).toContain("selected cheap");
     expect(decision.reasons.join(" ")).toContain("fallback model set to strong");
   });
@@ -283,5 +286,124 @@ describe("Router v0 lexicographic selection", () => {
     // loose fit at difficulty 3 is 0.9 → P=.81; medium P=.9 → medium wins
     expect(decision.harnessId).toBe("execute-medium@1");
     expect(decision.candidates).toHaveLength(2);
+  });
+});
+
+describe("Router P2-2 utility rules", () => {
+  it("records every model×harness candidate with utility details and gate status", () => {
+    const decision = routeTask(
+      {
+        task: TASK,
+        estimate: ESTIMATE,
+        models: [STRONG, CHEAP],
+        harnesses: [MEDIUM, LOOSE],
+        modelScores: scores(0.9, 0.87),
+      },
+      ROUTER,
+    );
+    // 2 models × 2 harnesses = 4 candidates, all recorded
+    expect(decision.candidates).toHaveLength(4);
+    for (const candidate of decision.candidates ?? []) {
+      expect(candidate.costEstUsd).toBe(candidate.costEst);
+      expect(candidate.latencyEstMs).toBe(candidate.latencyEst);
+      expect(candidate.utility).toBeCloseTo(
+        candidate.pSuccess - 2 * candidate.costEstUsd! - 0.005 * (candidate.latencyEstMs! / 1000),
+        6,
+      );
+    }
+    // Selected candidate must pass the quality gate.
+    const selected = decision.candidates?.find(
+      (c) => c.modelId === decision.modelId && c.harnessId === decision.harnessId,
+    );
+    expect(selected?.passedQualityGate).toBe(true);
+    expect(selected?.eliminatedReason).toBeUndefined();
+    // Loose harness on cheap: P=.87*.9=.783 < floor .8 -> below-quality-gate.
+    const cheapLoose = decision.candidates?.find(
+      (c) => c.modelId === "cheap" && c.harnessId === "execute-loose@1",
+    );
+    expect(cheapLoose?.passedQualityGate).toBe(false);
+    expect(cheapLoose?.eliminatedReason).toContain("below-quality-gate");
+    // Reasons record the selected utility.
+    expect(decision.reasons.join(" ")).toContain(`utility=${selected?.utility}`);
+  });
+
+  it("uses configured utility weights and defaults when omitted", () => {
+    const withWeights = routeTask(
+      {
+        task: TASK,
+        estimate: ESTIMATE,
+        models: [CHEAP],
+        harnesses: [MEDIUM],
+        modelScores: { cheap: { "code-fix": 0.87 } },
+      },
+      { ...ROUTER, utilityCostWeight: 10, utilityLatencyWeight: 0.1 },
+    );
+    const candidate = withWeights.candidates?.[0];
+    expect(candidate?.utility).toBeCloseTo(0.87 - 10 * 0.0012 - 0.1 * 6, 6);
+    expect(withWeights.utility).toBe(candidate?.utility);
+
+    const withDefaults = routeTask(
+      {
+        task: TASK,
+        estimate: ESTIMATE,
+        models: [CHEAP],
+        harnesses: [MEDIUM],
+        modelScores: { cheap: { "code-fix": 0.87 } },
+      },
+      ROUTER,
+    );
+    expect(withDefaults.candidates?.[0]?.utility).toBeCloseTo(0.87 - 2 * 0.0012 - 0.005 * 6, 6);
+  });
+
+  it("marks eliminated budget and quality-tolerance candidates with reasons", () => {
+    const budgetDecision = routeTask(
+      {
+        task: { ...TASK, budget: { maxUsd: 0.01 } },
+        estimate: ESTIMATE,
+        models: [STRONG, CHEAP],
+        harnesses: [MEDIUM],
+        modelScores: scores(0.9, 0.87),
+      },
+      ROUTER,
+    );
+    const strongBudget = budgetDecision.candidates?.find((c) => c.modelId === "strong");
+    expect(strongBudget?.passedQualityGate).toBe(false);
+    expect(strongBudget?.eliminatedReason).toContain("budget-exceeded");
+
+    const toleranceDecision = routeTask(
+      {
+        task: TASK,
+        estimate: ESTIMATE,
+        models: [STRONG, CHEAP],
+        harnesses: [MEDIUM],
+        modelScores: scores(0.9, 0.84),
+      },
+      ROUTER,
+    );
+    const cheapTolerance = toleranceDecision.candidates?.find((c) => c.modelId === "cheap");
+    expect(cheapTolerance?.passedQualityGate).toBe(false);
+    expect(cheapTolerance?.eliminatedReason).toContain("dominated-quality-tolerance");
+    const selected = toleranceDecision.candidates?.find(
+      (c) => c.modelId === toleranceDecision.modelId && c.harnessId === toleranceDecision.harnessId,
+    );
+    expect(selected?.passedQualityGate).toBe(true);
+    expect(selected?.pSuccess).toBeGreaterThanOrEqual(ROUTER.qualityFloor);
+  });
+
+  it("labels irreversible eliminations with a machine-readable reason", () => {
+    const decision = routeTask(
+      {
+        task: { ...TASK, sideEffect: "irreversible" },
+        estimate: ESTIMATE,
+        models: [STRONG, CHEAP],
+        harnesses: [MEDIUM, LOOSE],
+        modelScores: scores(0.9, 0.95),
+      },
+      ROUTER,
+    );
+    const cheapLoose = decision.candidates?.find(
+      (c) => c.modelId === "cheap" && c.harnessId === "execute-loose@1",
+    );
+    expect(cheapLoose?.eliminatedReason).toContain("irreversible-requires-strong");
   });
 });

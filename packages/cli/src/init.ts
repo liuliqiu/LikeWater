@@ -41,6 +41,8 @@ router:
   qualityFloor: 0.8
   qualityTolerance: 0.05
   timeWeight: 0.01
+  utilityCostWeight: 2
+  utilityLatencyWeight: 0.005
   contextTokensPerTurn: 2000
   outputTokensPerTurn: 500
   toolLatencyMs: 2000
