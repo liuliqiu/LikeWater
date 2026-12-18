@@ -1,0 +1,32 @@
+id: selfdev-p0-5-run-text
+kind: feature
+difficulty: 2
+input: |
+  在 LikeWater 仓库实现 P0-5「likewater run 直接跑 --text」（最多 50 轮；读必要文件后尽快动手）。
+
+  要求：
+  1. CLI `likewater run` 支持 `--text "<任务描述>"` 与可选 `--kind <kind>`（默认 "task"）：
+     - `--task` 与 `--text` 互斥：都给或都不给 → 报错退出非 0（错误信息清楚）。
+     - `--text` 时在内存/临时目录生成一个 TaskSpec：id 如 `text-<时间戳或短随机>`，kind 取 --kind，input 为文本，sideEffect: "reversible"（或 "none"，你选合理默认并说明），tools 不限定（默认全部），verifiers 为空数组 `[]`；其 workspace fixture 用一个空的临时目录（不需要用户准备文件；如 opts 有 --workspace 再支持更好，可选）。
+     - 其余流程与 --task 完全一致（estimate → route → run → report → trace），输出与存档照常（session.json/trace 与 --task 一致；假模型 LW_FAKE_MODEL=1 下应能跑通）。
+  2. 新增测试（packages/cli/test 或 meta/test）：`--text "say hi"` + LW_FAKE_MODEL=1 端到端 outcome success（不依赖 --task）；`--text` 与 `--task` 同时给报错；都不给报错；--kind 生效（trace/task 里 kind 为指定值）。
+  3. pnpm build && pnpm -r test 全绿（现在 228 个测试）+ biome check 干净。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.5
+  maxLatencyMs: 1800000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace
