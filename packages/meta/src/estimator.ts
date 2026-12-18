@@ -81,37 +81,130 @@ interface HistoryRecord {
   actualLatencyMs: number;
 }
 
+/** Maximum number of most-recent same-kind records used for calibration. */
+const HISTORY_WINDOW = 20;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function firstFinite(...values: unknown[]): number | undefined {
+  for (const value of values) {
+    const n = finiteNumber(value);
+    if (n !== undefined) return n;
+  }
+  return undefined;
+}
+
+/**
+ * Parse one estimates.jsonl line. Supports both the current flat record
+ * ({kind, actualDifficulty, actualTurns, ...}) and the legacy nested record
+ * ({taskClass, estimate: {...}, actual: {...}, observedDifficulty}). Lines
+ * without any actual metrics or with invalid fields return undefined so they
+ * are skipped rather than failing the whole file.
+ */
+function parseHistoryLine(trimmed: string): HistoryRecord | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return undefined;
+  }
+  if (!isPlainObject(parsed)) return undefined;
+  const rec = parsed;
+  const estimate = isPlainObject(rec.estimate) ? rec.estimate : {};
+  const actual = isPlainObject(rec.actual) ? rec.actual : {};
+  const kindCandidate = rec.kind ?? rec.taskClass ?? estimate.kind;
+  if (typeof kindCandidate !== "string" || kindCandidate.length === 0) return undefined;
+  const kind = kindCandidate;
+
+  const hasActualFromFlat =
+    finiteNumber(rec.actualDifficulty) !== undefined ||
+    finiteNumber(rec.actualTurns) !== undefined ||
+    finiteNumber(rec.actualCostUsd) !== undefined ||
+    finiteNumber(rec.actualLatencyMs) !== undefined;
+  const hasActualFromNested =
+    finiteNumber(rec.observedDifficulty) !== undefined ||
+    finiteNumber(actual.difficulty) !== undefined ||
+    finiteNumber(actual.observedDifficulty) !== undefined ||
+    finiteNumber(actual.turns) !== undefined ||
+    finiteNumber(actual.costUsd) !== undefined ||
+    finiteNumber(actual.latencyMs) !== undefined;
+  if (!hasActualFromFlat && !hasActualFromNested) return undefined;
+
+  const actualDifficulty = firstFinite(
+    rec.actualDifficulty,
+    rec.observedDifficulty,
+    actual.difficulty,
+    actual.observedDifficulty,
+  );
+  const actualTurns = firstFinite(rec.actualTurns, actual.turns);
+  const actualCostUsd = firstFinite(rec.actualCostUsd, actual.costUsd);
+  const actualLatencyMs = firstFinite(rec.actualLatencyMs, actual.latencyMs);
+  if (
+    actualDifficulty === undefined ||
+    actualTurns === undefined ||
+    actualCostUsd === undefined ||
+    actualLatencyMs === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    kind,
+    actualDifficulty,
+    actualTurns,
+    actualCostUsd,
+    actualLatencyMs,
+  };
+}
+
 function readHistory(estimatesFile: string): HistoryRecord[] {
   const raw = fs.readFileSync(estimatesFile, "utf8");
   const records: HistoryRecord[] = [];
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
-    const parsed: unknown = JSON.parse(trimmed);
-    if (typeof parsed !== "object" || parsed === null) {
-      throw new Error("invalid history record");
-    }
-    const rec = parsed as Record<string, unknown>;
-    if (typeof rec.kind !== "string") throw new Error("invalid history kind");
-    for (const field of [
-      "actualDifficulty",
-      "actualTurns",
-      "actualCostUsd",
-      "actualLatencyMs",
-    ] as const) {
-      if (typeof rec[field] !== "number" || !Number.isFinite(rec[field] as number)) {
-        throw new Error(`invalid history field: ${field}`);
-      }
-    }
-    records.push({
-      kind: rec.kind,
-      actualDifficulty: rec.actualDifficulty as number,
-      actualTurns: rec.actualTurns as number,
-      actualCostUsd: rec.actualCostUsd as number,
-      actualLatencyMs: rec.actualLatencyMs as number,
-    });
+    const record = parseHistoryLine(trimmed);
+    if (record) records.push(record);
   }
   return records;
+}
+
+function clampDifficulty(value: number): 1 | 2 | 3 | 4 | 5 {
+  const rounded = Math.round(value);
+  if (rounded <= 1) return 1;
+  if (rounded >= 5) return 5;
+  return rounded as 2 | 3 | 4;
+}
+
+function meanOf(records: HistoryRecord[], pick: (r: HistoryRecord) => number): number {
+  return records.reduce((sum, r) => sum + pick(r), 0) / records.length;
+}
+
+function medianOf(records: HistoryRecord[], pick: (r: HistoryRecord) => number): number {
+  const sorted = records.map(pick).sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) return sorted[mid] as number;
+  return ((sorted[mid - 1] as number) + (sorted[mid] as number)) / 2;
+}
+
+/** Linear-interpolated quantile (0..1) over a non-empty numeric sample. */
+function quantile(sorted: number[], q: number): number {
+  if (sorted.length === 1) return sorted[0] as number;
+  const pos = q * (sorted.length - 1);
+  const lower = Math.floor(pos);
+  const upper = Math.ceil(pos);
+  const frac = pos - lower;
+  return (sorted[lower] as number) * (1 - frac) + (sorted[upper] as number) * frac;
+}
+
+function percentileRange(values: number[]): [number, number] {
+  const sorted = [...values].sort((a, b) => a - b);
+  return [quantile(sorted, 0.25), quantile(sorted, 0.75)];
 }
 
 export interface EstimatorOptions {
@@ -165,29 +258,54 @@ export class Estimator {
     });
     if (!this.options.estimatesFile) return base;
     try {
-      const records = readHistory(this.options.estimatesFile).filter(
-        (r) => r.kind === ctx.task.kind,
-      );
-      if (records.length === 0) return base;
+      const all = readHistory(this.options.estimatesFile).filter((r) => r.kind === ctx.task.kind);
+      if (all.length === 0) return base;
+      const records = all.slice(-HISTORY_WINDOW);
       const n = records.length;
-      const mean = (pick: (r: HistoryRecord) => number) =>
-        records.reduce((sum, r) => sum + pick(r), 0) / n;
-      const difficulty = Math.min(5, Math.max(1, Math.round(mean((r) => r.actualDifficulty)))) as
-        | 1
-        | 2
-        | 3
-        | 4
-        | 5;
       const kind = ctx.task.kind;
+      const difficulty = clampDifficulty(meanOf(records, (r) => r.actualDifficulty));
+      const medianTurns = medianOf(records, (r) => r.actualTurns);
+      const medianCost = medianOf(records, (r) => r.actualCostUsd);
+      const medianLatency = medianOf(records, (r) => r.actualLatencyMs);
+      const expectedTurns = Math.max(1, Math.round(medianTurns));
+      const expectedCostUsd = medianCost;
+      const expectedLatencyMs = Math.max(0, Math.round(medianLatency));
+      const confidence = Math.min(0.8, 0.5 + 0.05 * n);
+      const reasons = [
+        ...base.reasons,
+        `history:${kind}:n=${n}`,
+        `median(turns=${expectedTurns},costUsd=${expectedCostUsd},latencyMs=${expectedLatencyMs})`,
+        `difficulty=clamp(round(mean=${meanOf(records, (r) => r.actualDifficulty).toFixed(2)}))`,
+      ];
+      let ranges: TaskEstimate["ranges"];
+      if (n >= 3) {
+        const turnsRange = percentileRange(records.map((r) => r.actualTurns));
+        const costRange = percentileRange(records.map((r) => r.actualCostUsd));
+        const latencyRange = percentileRange(records.map((r) => r.actualLatencyMs));
+        const turnsPair: [number, number] = [
+          Math.max(1, Math.round(turnsRange[0])),
+          Math.max(1, Math.round(turnsRange[1])),
+        ];
+        const costPair: [number, number] = [costRange[0], costRange[1]];
+        const latencyPair: [number, number] = [
+          Math.max(0, Math.round(latencyRange[0])),
+          Math.max(0, Math.round(latencyRange[1])),
+        ];
+        ranges = { turns: turnsPair, costUsd: costPair, latencyMs: latencyPair };
+        reasons.push(
+          `range-p25-p75(turns=${turnsPair.join("..")},costUsd=${costPair.join("..")},latencyMs=${latencyPair.join("..")})`,
+        );
+      }
       return {
         ...base,
         difficulty,
-        expectedTurns: Math.max(1, Math.round(mean((r) => r.actualTurns))),
-        expectedCostUsd: mean((r) => r.actualCostUsd),
-        expectedLatencyMs: Math.round(mean((r) => r.actualLatencyMs)),
-        confidence: 0.6,
+        expectedTurns,
+        expectedCostUsd,
+        expectedLatencyMs,
+        confidence,
         source: "rules",
-        reasons: [...base.reasons, `history:${kind}:n=${n}`],
+        reasons,
+        ...(ranges ? { ranges } : {}),
       };
     } catch {
       return base;

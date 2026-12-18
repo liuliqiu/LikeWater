@@ -85,6 +85,16 @@ describe("zod schemas", () => {
     expect(TaskEstimateSchema.parse(SAMPLE_ESTIMATE).difficulty).toBe(3);
     expect(() => TaskEstimateSchema.parse({ ...SAMPLE_ESTIMATE, difficulty: 6 })).toThrow();
     expect(() => TaskEstimateSchema.parse({ ...SAMPLE_ESTIMATE, confidence: 1.5 })).toThrow();
+    const withRanges = TaskEstimateSchema.parse({
+      ...SAMPLE_ESTIMATE,
+      ranges: { costUsd: [0.01, 0.05], turns: [2, 8], latencyMs: [500, 4000] },
+    });
+    expect(withRanges.ranges).toEqual({
+      costUsd: [0.01, 0.05],
+      turns: [2, 8],
+      latencyMs: [500, 4000],
+    });
+    expect(TaskEstimateSchema.parse(SAMPLE_ESTIMATE).ranges).toBeUndefined();
   });
 
   it("parses DispatchDecision and HarnessSpec", () => {

@@ -82,6 +82,16 @@ export const DifficultySchema = z.union([
 export const RiskSchema = z.enum(["low", "medium", "high"]);
 export const VerifiabilitySchema = z.enum(["objective", "weak", "none"]);
 
+const NonNegativeRangeSchema = z.tuple([z.number().nonnegative(), z.number().nonnegative()]);
+
+/** Optional p25-p75 credible intervals for history-calibrated estimates. */
+export const TaskEstimateRangesSchema = z.object({
+  costUsd: NonNegativeRangeSchema.optional(),
+  turns: NonNegativeRangeSchema.optional(),
+  latencyMs: NonNegativeRangeSchema.optional(),
+});
+export type TaskEstimateRanges = z.infer<typeof TaskEstimateRangesSchema>;
+
 export const TaskEstimateSchema = z.object({
   difficulty: DifficultySchema,
   risk: RiskSchema,
@@ -93,6 +103,7 @@ export const TaskEstimateSchema = z.object({
   confidence: z.number().min(0).max(1),
   reasons: z.array(z.string()),
   source: z.enum(["model", "fallback", "rules"]).optional(),
+  ranges: TaskEstimateRangesSchema.optional(),
 });
 export type TaskEstimate = z.infer<typeof TaskEstimateSchema>;
 

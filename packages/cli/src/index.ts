@@ -279,6 +279,12 @@ function printEstimate(estimate: Awaited<ReturnType<Pipeline["estimateTask"]>>):
   console.log(`expectedLatencyMs: ${estimate.expectedLatencyMs}`);
   console.log(`confidence: ${estimate.confidence}`);
   console.log(`source: ${estimate.source ?? "model"}`);
+  if (estimate.ranges) {
+    const fmt = (range: [number, number] | undefined) => (range ? `${range[0]}..${range[1]}` : "-");
+    console.log(
+      `ranges (p25-p75): costUsd=${fmt(estimate.ranges.costUsd)} turns=${fmt(estimate.ranges.turns)} latencyMs=${fmt(estimate.ranges.latencyMs)}`,
+    );
+  }
   console.log(`reasons: ${estimate.reasons.join("; ")}`);
 }
 
