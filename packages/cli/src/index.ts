@@ -41,6 +41,7 @@ import {
   stopBackgroundSession,
   writeBackgroundStatus,
 } from "./background.js";
+import { runBtw } from "./btw.js";
 import { createForkSession } from "./fork.js";
 import { formatInitSummary, initProject } from "./init.js";
 import { findSession, listSessionMetadata, persistSession, sessionsDir } from "./sessions.js";
@@ -1231,6 +1232,29 @@ async function cmdFork(parsed: ParsedArgs): Promise<void> {
   }
 }
 
+async function cmdBtw(parsed: ParsedArgs): Promise<void> {
+  const id = parsed.positional[1];
+  if (!id) throw new Error('btw requires <sessionId> and "<question>"');
+  const question = parsed.positional.slice(2).join(" ").trim();
+  if (!question)
+    throw new Error('btw requires a non-empty question: likewater btw <sessionId> "<question>"');
+  const rootDir = resolveRoot(parsed);
+  maybeLoadEnv(rootDir);
+  const modelFlag = parseModelFlag(flagString(parsed, "model"));
+  const record = await runBtw({
+    sessionId: id,
+    question,
+    rootDir,
+    env: process.env,
+    modelId: modelFlag.modelId,
+  });
+  if (flagBool(parsed, "json")) {
+    console.log(JSON.stringify(record, null, 2));
+  } else {
+    console.log(record.answer);
+  }
+}
+
 async function cmdSessionsResume(parsed: ParsedArgs): Promise<void> {
   const id = parsed.positional[2];
   if (!id) throw new Error("sessions resume requires <id>");
@@ -1281,6 +1305,8 @@ Usage:
   likewater sessions resume <id> [--max-turns n]
   likewater fork <sessionId> [--at <turn>] [--model <id>] [--harness <id>]
                      [--text "<new task description>"] [--json]
+  likewater btw <sessionId> "<question>" [--model <id>] [--json]
+                     Side question on a session (appends to btw.jsonl, never touches trace)
   likewater run ... --bg                 Run in the background (prints session id)
   likewater ps                           List background/recent sessions
   likewater status <id>                  Show background session status/result
@@ -1395,6 +1421,9 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       return 0;
     case "fork":
       await cmdFork(parsed);
+      return 0;
+    case "btw":
+      await cmdBtw(parsed);
       return 0;
     case "sessions":
       if (sub === "list") {

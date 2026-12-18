@@ -1,0 +1,39 @@
+id: selfdev-p1-3-btw
+kind: feature
+difficulty: 3
+input: |
+  在 LikeWater 仓库实现 P1-3「btw 旁路追问」（最多 50 轮；读必要文件后尽快动手）。
+
+  定义：btw = 旁路追问——不打断主任务的一次性提问；独立模型调用；**不污染主 trace**（不改主 trace 文件、不改 session.json 的 messages/turns）；结果存 session 附记。
+  要求：
+  1. CLI：`likewater btw <sessionId> "<问题>" [--model <id>] [--json]`
+     - 读 LW_HOME/sessions/<sessionId>/（session.json / metadata.json / 可选 summary）拿到上下文：主任务 input（taskDir 的 task.yaml 里的 input 或 session 内记录）+ 主对话摘要（可截断 messages 里最后若干条文本，别超上下文）。
+     - 构造一次独立模型调用（不走 runTask / 不写主 trace）：system 简短说明「这是对主任务会话的旁路提问，请基于给定上下文简洁回答」；user content = 上下文摘要 + 问题。使用指定 --model 或 session 的 modelId（找不到配置就用现有 models 加载逻辑）；按现有 provider/fake 适配（LW_FAKE_MODEL=1 时用 FakeAdapter 返回固定/回显文本）；拿到答案、tokens、costUsd、latencyMs。
+     - 结果追加写入 session 目录下 `btw.jsonl`（每行 {id, at(ISO), question, answer, modelId, tokens:{input,output}, costUsd, latencyMs}）；**不要修改**该 session 的 trace.jsonl、session.json、metadata.json（或只在 btw.jsonl 里记录）。
+     - stdout 打印答案（--json 时打印整条记录 JSON）。
+     - session 不存在 → 报错退出非 0，清楚提示。
+  2. 测试（packages/cli/test/btw.test.ts，LW_HOME=temp，LW_FAKE_MODEL=1）：
+     - 先跑一个 FakeModel 任务生成 session；记录 trace.jsonl 与 session.json 内容 hash；
+     - `btw <id> "问题"` 退出 0、stdout 有答案；btw.jsonl 追加了一条含 question/answer/modelId/tokens/costUsd/latencyMs 的记录；
+     - 再运行一次 → btw.jsonl 两条；原 trace.jsonl 与 session.json 内容完全不变（hash 相同）；
+     - 不存在的 session → 非 0。
+  3. pnpm build && pnpm -r test 全绿（现在 249 个测试）+ biome check 干净。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.5
+  maxLatencyMs: 1800000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace
