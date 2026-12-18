@@ -44,6 +44,7 @@ import {
 import { runBtw } from "./btw.js";
 import { createForkSession } from "./fork.js";
 import { formatInitSummary, initProject } from "./init.js";
+import { runRepl } from "./repl.js";
 import { findSession, listSessionMetadata, persistSession, sessionsDir } from "./sessions.js";
 import { createTextTaskDir, persistTextTaskDir } from "./text-task.js";
 
@@ -1279,6 +1280,9 @@ function printHelp(): void {
   console.log(`likewater — LikeWater P1 CLI
 
 Usage:
+  likewater [repl]                       Interactive REPL (no arguments enters REPL);
+                                         reads lines from stdin, supports /help /status
+                                         /btw /bg /sessions /quit, plain text runs a task
   likewater init     [dir] [--force]
   likewater estimate --task <task.yaml> [--json]
   likewater run      --task <task.yaml> [--model m] [--harness h] [--dry-run]
@@ -1343,13 +1347,18 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     console.log(CLI_VERSION);
     return 0;
   }
-  if (flagBool(parsed, "help") || parsed.positional.length === 0) {
+  if (flagBool(parsed, "help")) {
     printHelp();
     return 0;
+  }
+  if (parsed.positional.length === 0) {
+    return runRepl({ rootDir: resolveRoot(parsed) });
   }
   maybePrintFirstRunHint(parsed);
   const [cmd, sub] = parsed.positional;
   switch (cmd) {
+    case "repl":
+      return runRepl({ rootDir: resolveRoot(parsed) });
     case "init":
       cmdInit(parsed);
       return 0;

@@ -1,0 +1,43 @@
+id: selfdev-p1-4-repl
+kind: feature
+difficulty: 4
+input: |
+  在 LikeWater 仓库实现 P1-4「常驻 REPL / 类 TUI」（最多 50 轮；读必要文件后尽快动手）。
+
+  现状：CLI 已有 run（含 --text/--bg/--json）、sessions list/show/resume、btw、ps/status/attach/stop；P0-3 有状态显示与 --json 摘要。
+  要求：
+  1. `likewater`（无参数）或 `likewater repl` 进入交互式 REPL（从 stdin 逐行读，不要求真实 TTY——管道输入也可工作，便于测试）。提示符 `likewater> `。
+     - 普通文本输入（不以 / 开头）→ 作为任务描述执行（等价 run --text <文本>，LW_FAKE_MODEL=1 时用假模型），打印结束摘要并记住「当前 session id」；
+     - `/help` → 列出可用命令（/help /status /btw <问题> /bg <文本> /sessions /quit 等）；
+     - `/status` → 打印当前（最近一次）session 的状态摘要（id、outcome、turns、tokens、costUsd，来自 session 存储/摘要；没有则提示）；
+     - `/btw <问题>` → 调 btw 逻辑对当前 session 提问并打印答案；
+     - `/bg <文本>` → 用 background 方式启动一次 run（等价 run --text ... --bg），打印后台 session id；
+     - `/sessions` → 列出 sessions（复用 sessions list 逻辑；可选）；
+     - `/quit` 或 `/exit` 或 EOF → 正常退出 0；
+     - 每条命令后显示一行状态行（类 TUI 状态）：如 `[status | session <id> | outcome success | turns 2 | cost $0.001 | context 0%]`（无 session 时显示 `no active session`）。context 占用取该 session trace 里最后一个 context.checked 的 ratio（没有则 0%）；非 contextMode 运行显示 0% 即可。
+  2. 非交互（有 --help 等）行为保持：`likewater --help` 仍打印用法（并提到无参数进入 REPL）。
+  3. 测试（packages/cli/test/repl.test.ts，LW_HOME=temp，LW_FAKE_MODEL=1；用 spawn CLI + stdin 管道）：
+     - 输入 `/help\n/quit\n` → 输出含 `/btw`、`/status`、`/bg`，退出码 0；
+     - 输入 `把 hello 写进 hello.txt\n/status\n/btw 这个任务要干什么\n/quit\n`（FakeModel）→ 输出含 outcome success、状态行、btw 答案；生成 session 目录；
+     - `/bg hi\n/quit\n` → 输出含 background session id（或 started...）；
+     - 空 stdin/EOF 正常退出 0。
+  4. pnpm build && pnpm -r test 全绿（现在 251 个测试）+ biome check 干净。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.5
+  maxLatencyMs: 1800000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace
