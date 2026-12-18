@@ -23,6 +23,7 @@ import {
 } from "@likewater/meta";
 import { getModelAvailability, loadModelsConfig } from "@likewater/models";
 import { formatInitSummary, initProject } from "./init.js";
+import { createTextTaskDir, persistTextTaskDir } from "./text-task.js";
 
 interface ParsedArgs {
   positional: string[];
@@ -112,6 +113,8 @@ function maybePrintFirstRunHint(parsed: ParsedArgs): void {
 
 const VALUE_FLAGS = new Set([
   "task",
+  "text",
+  "workspace",
   "resume",
   "max-turns",
   "model",
@@ -239,8 +242,19 @@ async function cmdEstimate(parsed: ParsedArgs): Promise<void> {
 async function cmdRun(parsed: ParsedArgs): Promise<void> {
   const resumePath = flagString(parsed, "resume");
   const taskPath = flagString(parsed, "task");
-  if (!resumePath && !taskPath) {
-    throw new Error("run requires --task <task.yaml> or --resume <session.json>");
+  const textFlag = flagString(parsed, "text");
+  if (taskPath !== undefined && textFlag !== undefined) {
+    throw new Error(
+      "run accepts either --task <task.yaml> or --text <description>, not both (--task and --text are mutually exclusive)",
+    );
+  }
+  if (resumePath !== undefined && textFlag !== undefined) {
+    throw new Error("run accepts either --resume <session.json> or --text <description>, not both");
+  }
+  if (resumePath === undefined && taskPath === undefined && textFlag === undefined) {
+    throw new Error(
+      "run requires --task <task.yaml>, --text <description>, or --resume <session.json>",
+    );
   }
   const maxTurnsFlag = flagString(parsed, "max-turns");
   let maxTurns: number | undefined;
@@ -261,19 +275,38 @@ async function cmdRun(parsed: ParsedArgs): Promise<void> {
   if (contextModeFlag && contextModeFlag !== "on" && contextModeFlag !== "off") {
     throw new Error(`Invalid --context-mode: ${contextModeFlag} (expected on|off)`);
   }
-  const result = await pipeline.run({
-    taskPath: taskPath ? path.resolve(taskPath) : undefined,
-    resumePath: resumePath ? path.resolve(resumePath) : undefined,
-    maxTurns,
-    modelId: modelFlag.modelId,
-    harnessId: flagString(parsed, "harness"),
-    dryRun: flagBool(parsed, "dry-run"),
-    noReport: flagBool(parsed, "no-report"),
-    allowIrreversible: flagBool(parsed, "allow-irreversible"),
-    reporterMode: reporterFlag as "auto" | "deterministic" | undefined,
-    contextMode: contextModeFlag as "on" | "off" | undefined,
-    recompute: !flagBool(parsed, "no-score"),
-  });
+  let textTask: ReturnType<typeof createTextTaskDir> | undefined;
+  if (textFlag !== undefined) {
+    textTask = createTextTaskDir({
+      text: textFlag,
+      kind: flagString(parsed, "kind"),
+      workspaceDir: flagString(parsed, "workspace"),
+    });
+  }
+  let result: Awaited<ReturnType<Pipeline["run"]>> | undefined;
+  try {
+    result = await pipeline.run({
+      taskPath: taskPath ? path.resolve(taskPath) : undefined,
+      task: textTask?.task,
+      taskDir: textTask?.taskDir,
+      resumePath: resumePath ? path.resolve(resumePath) : undefined,
+      maxTurns,
+      modelId: modelFlag.modelId,
+      harnessId: flagString(parsed, "harness"),
+      dryRun: flagBool(parsed, "dry-run"),
+      noReport: flagBool(parsed, "no-report"),
+      allowIrreversible: flagBool(parsed, "allow-irreversible"),
+      reporterMode: reporterFlag as "auto" | "deterministic" | undefined,
+      contextMode: contextModeFlag as "on" | "off" | undefined,
+      recompute: !flagBool(parsed, "no-score"),
+    });
+  } finally {
+    if (textTask) {
+      if (result) persistTextTaskDir(textTask.taskDir, result.runDir);
+      fs.rmSync(textTask.taskDir, { recursive: true, force: true });
+    }
+  }
+  if (!result) throw new Error("run failed without producing a result");
   const decisionEvent = result.events.find((e) => e.type === "dispatch.decided");
   console.log(`traceId: ${result.traceId}`);
   console.log(`trace: ${result.tracePath}`);
@@ -548,6 +581,10 @@ Usage:
                      [--reporter auto|deterministic] [--context-mode on|off]
   likewater run      --resume <session.json> [--max-turns n] [--no-report]
                      [--no-score] [--reporter auto|deterministic]
+  likewater run      --text "<task description>" [--kind k] [--workspace dir]
+                     [--model m] [--harness h] [--dry-run] [--no-report]
+                     [--no-score] [--reporter auto|deterministic]
+                     [--context-mode on|off]
   likewater score recompute [--from data/reports.jsonl]
   likewater score show [--task-class k]
   likewater calibration show [--kind k]
@@ -574,6 +611,7 @@ Project setup:
 
 Offline demo mode:
   LW_FAKE_MODEL=1 likewater run --task tasksets/core-v0/cf-sum-range/task.yaml
+  LW_FAKE_MODEL=1 likewater run --text "say hi" [--kind task]
   likewater run --model fake:strong-a --task tasksets/core-v0/cf-sum-range/task.yaml`);
 }
 

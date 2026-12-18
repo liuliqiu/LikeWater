@@ -209,5 +209,7 @@ export async function runVerifiers(
       });
     }
   }
-  return { pass: checks.length > 0 && checks.every((check) => check.pass), checks };
+  // No verifiers means nothing failed: tasks without objective checks (e.g. --text runs)
+  // succeed when the model finishes. Verifiers that exist must all pass.
+  return { pass: checks.every((check) => check.pass), checks };
 }
