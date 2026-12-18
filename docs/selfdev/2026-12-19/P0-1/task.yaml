@@ -1,0 +1,42 @@
+id: selfdev-p0-1-installable
+kind: feature
+difficulty: 2
+input: |
+  在 LikeWater 仓库实现 P0-1「可安装分发」（最多 50 轮；读必要文件后尽快动手）。
+
+  目标：让 `@likewater/cli` 可以发布/全局安装：`npm i -g @likewater/cli` / `npx @likewater/cli` 后直接有 `likewater` 命令；首次运行有自检提示。
+  要求：
+  1. packages/cli/package.json：
+     - `private` 改为 false（或删掉）；
+     - 加 `files: ["dist", "README.md"]`（若需要）；
+     - 保留 `bin: { "likewater": "./dist/index.js" }`；确认源码 packages/cli/src/index.ts 第一行有 `#!/usr/bin/env node`（没有就加，tsc 会保留 shebang）；`prepack` 脚本可选（例如 `"prepack": "pnpm run build"`）。
+     - 加 `description`、`license`（如 MIT 看你判断，仓库已有 LICENSE）、`engines: { "node": ">=22" }` 之类字段。
+  2. 首次运行自检（packages/cli/src/index.ts）：在真正执行命令前（但不要影响 `--help`、`--version` 的输出与现有测试）：
+     - 若 Node 主版本 < 22（或按你写的 engines）→ 打印错误提示到 stderr 并 exit 1；
+     - 若既没有 `.env`（含 rootDir 和 cwd）也没有相关环境变量且未设 LW_FAKE_MODEL 且不是 help/models list 之类不需 key 的命令 → 向 stderr 打印一条「首次使用提示：缺少 .env / 模型凭据，可参考 .env.example 或运行 likewater models list」之类（不 exit，仅提示，且只在缺少凭据时）；
+     - `likewater --version` / `-v` 输出版本号（读 package.json version 或写死一致）；`likewater --help`/无参仍输出用法。
+     提示写到 stderr，避免破坏 stdout 的机器可读输出；做一个环境变量 `LW_NO_FIRST_RUN_CHECK=1` 可关闭提示（便于测试）。
+  3. 新增测试 packages/cli/test/install.test.ts（或扩展 e2e）：
+     - 读 packages/cli/package.json 断言：name "@likewater/cli"、private 不是 true、files 含 "dist"、bin.likewater 指向 ./dist/index.js、engines.node 存在；
+     - 断言 `packages/cli/src/index.ts`（或 dist 构建后）含 shebang `#!/usr/bin/env node`（可直接读源文件文本）；
+     - 通过现有 CLI 测试方式（看 packages/cli/test/e2e.test.ts 怎么 spawn CLI）验证 `--help`/`--version` 正常；在无 env 的临时 root 跑一条命令时 stderr 有首次提示（若用 LW_FAKE_MODEL=1 或 LW_NO_FIRST_RUN_CHECK=1 则没提示或按你逻辑）。
+  4. pnpm build && pnpm -r test 全绿（现在 209 个测试）+ biome check 干净。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.5
+  maxLatencyMs: 1800000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

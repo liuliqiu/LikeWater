@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   dumpYaml,
   findRepoRoot,
@@ -25,6 +26,87 @@ import { getModelAvailability, loadModelsConfig } from "@likewater/models";
 interface ParsedArgs {
   positional: string[];
   flags: Record<string, string | boolean>;
+}
+
+const MIN_NODE_MAJOR = 22;
+
+function readCliVersion(): string {
+  try {
+    const pkgPath = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "..",
+      "package.json",
+    );
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { version?: string };
+    if (pkg.version) return pkg.version;
+  } catch {
+    // Fall through to the baked-in version.
+  }
+  return "0.1.0";
+}
+
+const CLI_VERSION = readCliVersion();
+
+function nodeVersionError(): string | undefined {
+  const major = Number(process.versions.node.split(".")[0]);
+  if (Number.isFinite(major) && major < MIN_NODE_MAJOR) {
+    return `Error: LikeWater CLI requires Node.js >= ${MIN_NODE_MAJOR} (detected ${process.versions.node}). Please upgrade Node.js and reinstall @likewater/cli.`;
+  }
+  return undefined;
+}
+
+function envFlagEnabled(name: string): boolean {
+  return ["1", "true", "yes"].includes((process.env[name] ?? "").trim().toLowerCase());
+}
+
+function commandNeedsCredentials(cmd: string | undefined, sub: string | undefined): boolean {
+  switch (cmd) {
+    case "run":
+    case "estimate":
+    case "eval":
+      return true;
+    case "harness":
+      return sub === "tune";
+    default:
+      return false;
+  }
+}
+
+function hasEnvCredentials(env: NodeJS.ProcessEnv): boolean {
+  return Object.entries(env).some(
+    ([key, value]) =>
+      typeof value === "string" && value.trim().length > 0 && /(_API_KEY|_BASE_URL)$/.test(key),
+  );
+}
+
+function hasFirstRunConfig(parsed: ParsedArgs): boolean {
+  const roots = new Set<string>([process.cwd()]);
+  try {
+    roots.add(resolveRoot(parsed));
+  } catch {
+    // Root discovery is best-effort here; commands report their own errors.
+  }
+  for (const dir of roots) {
+    if (fs.existsSync(path.join(dir, ".env"))) return true;
+  }
+  return hasEnvCredentials(process.env);
+}
+
+function maybePrintFirstRunHint(parsed: ParsedArgs): void {
+  if (envFlagEnabled("LW_NO_FIRST_RUN_CHECK")) return;
+  const [cmd, sub] = parsed.positional;
+  if (!commandNeedsCredentials(cmd, sub)) return;
+  if (envFlagEnabled("LW_FAKE_MODEL")) return;
+  if (hasFirstRunConfig(parsed)) return;
+  console.error(
+    [
+      "首次使用提示：未检测到 .env 或模型凭据，真实模型命令可能无法运行。",
+      "  1) 复制 .env.example 为 .env（或在仓库根目录/当前目录放置 .env）并填入对应 provider 的 base URL 与 API key；",
+      "  2) 运行 `likewater models list` 查看每个模型需要哪些环境变量；",
+      "  3) 只想离线演示可设置 LW_FAKE_MODEL=1（例如 `LW_FAKE_MODEL=1 likewater run --task <task.yaml>`）。",
+      "  （设置 LW_NO_FIRST_RUN_CHECK=1 可关闭此提示。）",
+    ].join("\n"),
+  );
 }
 
 const VALUE_FLAGS = new Set([
@@ -470,6 +552,7 @@ Usage:
 Global options:
   --root <dir>   Override repository root (default: discover pnpm-workspace.yaml or LW_ROOT)
   --help         Show this help
+  -v, --version  Show version
 
 Offline demo mode:
   LW_FAKE_MODEL=1 likewater run --task tasksets/core-v0/cf-sum-range/task.yaml
@@ -477,11 +560,21 @@ Offline demo mode:
 }
 
 export async function main(argv = process.argv.slice(2)): Promise<number> {
+  const versionError = nodeVersionError();
+  if (versionError) {
+    console.error(versionError);
+    return 1;
+  }
   const parsed = parseArgs(argv);
+  if (flagBool(parsed, "version") || parsed.positional[0] === "-v") {
+    console.log(CLI_VERSION);
+    return 0;
+  }
   if (flagBool(parsed, "help") || parsed.positional.length === 0) {
     printHelp();
     return 0;
   }
+  maybePrintFirstRunHint(parsed);
   const [cmd, sub] = parsed.positional;
   switch (cmd) {
     case "estimate":

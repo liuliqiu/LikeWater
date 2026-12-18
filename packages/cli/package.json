@@ -1,8 +1,16 @@
 {
   "name": "@likewater/cli",
   "version": "0.1.0",
-  "private": true,
+  "description": "LikeWater CLI: model-aware agent estimates, dispatches, runs, verifies, reports, and calibrates tasks.",
+  "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
@@ -17,6 +25,7 @@
   "scripts": {
     "build": "tsc -p .",
     "typecheck": "tsc -p . --noEmit",
+    "prepack": "pnpm run build",
     "test": "vitest run --config ../../vitest.config.ts --passWithNoTests"
   },
   "dependencies": {
