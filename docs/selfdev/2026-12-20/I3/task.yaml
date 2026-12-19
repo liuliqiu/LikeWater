@@ -1,0 +1,36 @@
+id: selfdev-i3-user-config-dir
+kind: feature
+difficulty: 4
+input: |
+  在 LikeWater 仓库实现 GitHub issue #3：支持每用户配置/凭据目录（XDG / APPDATA），不再只能靠每个项目放 .env。最多 50 轮；**读必要文件后尽快动手**；grep 必须限定 path（如 packages/cli/src、packages/cli/test、packages/models/src、packages/meta/src），不要全仓 grep、不要读 docs/selfdev 下的大 trace 文件，避免上下文爆炸。
+
+  现状入口：`packages/cli/src/index.ts` 的 `maybeLoadEnv(rootDir)` 只加载根目录 `.env`；`cmdModelsList` 用 `getModelAvailability(model, process.env)`；`packages/models/src/config.ts` 的 getModelAvailability / providers；`packages/meta/src/pipeline.ts` 用 `this.env` 做模型可用性分区。先读这些文件再动手。
+
+  要求：
+  1. 个人配置目录：Linux/macOS `$XDG_CONFIG_HOME/likewater/`（XDG_CONFIG_HOME 未设置时 `~/.config/likewater/`）；Windows `%APPDATA%\likewater\`（按 process.platform === "win32"）。目录内：`config.yaml`（非敏感配置模板/说明）和 `credentials.env`（密钥，模式 0600）。
+  2. 新增 `likewater config init` 子命令：创建个人配置目录（0700），生成 `config.yaml` 与 `credentials.env` 模板（已存在不覆盖或安全保留），设置 credentials.env 0600 并检查/报告权限；打印生成路径与下一步提示。可重复运行不破坏已有内容。
+  3. 加载与优先级（文档写清冲突哪边赢，按 issue 建议）：`--config <file>` > 项目 `<root>/.likewater/.env` > 仓库/根 `.env` > 个人配置目录 `credentials.env` > 进程环境变量。需要支持全局 `--config <file>` 参数（显式 env 文件路径）并让上述所有读取凭据/模型可用性的路径都使用合并后、按优先级解析的 env。注意：已有测试通过 env 传假 key（LW_FAKE_MODEL=1 或测试 CASETTE? 等）不要破坏；可以内部构建有效 env 传给 Pipeline、model availability 和 models list。
+  4. `likewater models list` 增加凭据来源（如新增 `source` 列，显示每个模型缺失/就绪时凭据来自哪里：flag/--config、project .likewater/.env、root .env、personal config、process env）；保留现有列与缺失 env 显示。
+  5. 首次运行提示（`maybeShowFirstRunHint` / no .env 提示）也提及个人配置目录与 `likewater config init`。
+  6. 测试（packages/cli/test/，用临时 root + 临时 XDG_CONFIG_HOME/APPDATA 隔离，不碰真实 ~/.config 与仓库 .env）：config init 生成文件和 0600；优先级冲突（如 personal 与 process env / project .env 不同值，验证最终采用高优先级）；models list 显示来源；help 含 config init；--config 生效。注意测试隔离：不要让真实进程环境变量泄漏干扰。
+  7. README 更新配置章节（个人目录、优先级、config init、models list 来源）。
+  8. 最后运行 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿（当前 272 tests）。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.2
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

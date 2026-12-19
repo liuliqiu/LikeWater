@@ -19,6 +19,7 @@ export default defineConfig({
     environment: "node",
     testTimeout: 30000,
     hookTimeout: 30000,
+    setupFiles: [fileURLToPath(new URL("./tests/setup-env.ts", import.meta.url))],
     include: ["test/**/*.test.ts", "packages/*/test/**/*.test.ts"],
   },
 });

@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanupTempRoot, createTempRoot, REPO_ROOT } from "../../../tests/helpers/temp-root.js";
@@ -17,6 +18,8 @@ function ensureBuilt(): void {
 
 function cleanEnv(env: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = { ...process.env };
+  out.XDG_CONFIG_HOME = path.join(os.tmpdir(), "lw-test-xdg-empty");
+  out.APPDATA = path.join(os.tmpdir(), "lw-test-appdata-empty");
   delete out.LW_CASSETTE;
   delete out.LW_CASSETTE_FILE;
   delete out.LW_FAKE_MODEL;

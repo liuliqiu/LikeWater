@@ -35,6 +35,8 @@ function runCli(
   options: { cwd?: string; env?: Record<string, string | undefined> } = {},
 ) {
   const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
+  cleanEnv.XDG_CONFIG_HOME = path.join(os.tmpdir(), "lw-test-xdg-empty");
+  cleanEnv.APPDATA = path.join(os.tmpdir(), "lw-test-appdata-empty");
   for (const key of CLEAN_ENV_KEYS) delete cleanEnv[key];
   for (const [key, value] of Object.entries(options.env ?? {})) {
     if (value === undefined) delete cleanEnv[key];
