@@ -1,0 +1,40 @@
+id: selfdev-i6-i13-cost-stats
+kind: feature
+difficulty: 4
+input: |
+  在 LikeWater 仓库实现 GitHub issue #6 和 #13（成本估算回退 + stats 统计命令）。最多 100 轮；**前 4-6 轮读必要文件后尽快动手写代码**；不要全仓 grep、不要读 docs/selfdev 大文件；grep 限定 path；最后统一验证。预算上限 $1.5。
+
+  相关文件：`packages/meta/src/estimator.ts`（ruleEstimate / fastEstimate / estimates.jsonl 校准）、`packages/meta/test/estimator*.test.ts`、`packages/meta/src/pipeline.ts`（estimate 调用、calibration）、`packages/core/src/schema.ts`（TaskEstimate/ExecutionReport/calibration 字段）、`packages/cli/src/index.ts`（cmdEstimate / 命令注册 / cmdShow 等，参考已有子命令风格）、`packages/cli/test/estimator*.test.ts`（如有）与 `packages/cli/test/` 现有 spawn 测试模式。
+
+  要求：
+  **Issue #6**
+  1. `ruleEstimate()` 在 options.modelConfig 未传时目前 expectedCostUsd / expectedLatencyMs 为 0；改成使用 kind 基线（例如根据 kind/默认模型的合理非零成本与延迟基线，或至少明确标记 unknown 并在 reasons 说明，不得默默 $0）。当 modelConfig 存在时行为保持。
+  2. `calibration` 的 costRatio 在预期成本为 0/缺失时不要产生 0 或 Infinity/NaN（跳过或置合理值），report/summary 中不出现误导的 $0/0 ratio；补测试（无 modelConfig 的 ruleEstimate 断言 expectedCostUsd > 0 且 expectedLatencyMs > 0；有 modelConfig 时与原值一致；calibration costRatio 安全）。
+  **Issue #13**
+  3. 新增 CLI 顶层命令 `likewater stats [--since <7d|24h|ISO date>] [--by model|kind|day] [--json]`：
+     - 本地读取 traces（`<root>/traces/*/*.jsonl`，或 `--root` 下）以及必要时 `data/reports.jsonl` / sessions 元数据；**绝不发任何模型调用**；支持无数据友好提示（如 "No runs found"）。
+     - 统计：总 runs、成功/失败/中止数及成功率、tokens 输入/输出总计、costUsd 总计、latencyMs 平均与 p95；按 `--by` 分组（默认 model；model 取 dispatch/model.called 的 modelId；kind 取 estimate/task kind 或 run.started kind；day 按 trace 时间 YYYY-MM-DD；没有 --by 就只给汇总+按 model 也可，但三种值都要支持）。
+     - `--since` 支持相对时长（如 7d/24h/30d）和 ISO 日期；无法解析给清晰错误。
+     - 人类可读表格输出（列对齐），`--json` 输出纯 JSON（stdout 无额外文本）；在 --help 命令列表和 README 加上说明。
+  4. 测试 `packages/cli/test/stats.test.ts`（临时 root，写临时 trace jsonl 文件或复用 FakeModel 运行生成；不需要真实模型）：总计数值正确、--by model/kind/day 分组正确、--since 过滤正确、--json 可 parse、无数据显示友好提示；estimator 相关测试按 #6 更新。现有 322 tests 全绿。
+  5. README 更新 stats 用法与估算回退说明。
+  6. 最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.5
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

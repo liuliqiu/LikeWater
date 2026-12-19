@@ -196,8 +196,10 @@ export type ActualMetrics = z.infer<typeof ActualMetricsSchema>;
 
 export const ReportCalibrationSchema = z.object({
   difficultyError: z.number(),
-  costRatio: z.number().nonnegative(),
-  latencyRatio: z.number().nonnegative(),
+  /** Omitted when the expected cost was 0/missing (ratio would be meaningless). */
+  costRatio: z.number().nonnegative().optional(),
+  /** Omitted when the expected latency was 0/missing (ratio would be meaningless). */
+  latencyRatio: z.number().nonnegative().optional(),
 });
 
 export const ExecutionReportSchema = z.object({

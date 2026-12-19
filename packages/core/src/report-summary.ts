@@ -25,6 +25,11 @@ function fmtNumber(value: number): string {
   return String(Number(value.toFixed(4)));
 }
 
+function fmtRatio(value: number | undefined): string {
+  if (value === undefined) return "n/a";
+  return fmtNumber(value);
+}
+
 function fmtUsd(value: number): string {
   return `$${Number(value.toFixed(6))}`;
 }
@@ -99,7 +104,7 @@ export function formatReportSummary(
   lines.push("");
   lines.push(`- confidence: ${fmtNumber(est.confidence)}`);
   lines.push(
-    `- calibration: difficultyError=${fmtNumber(report.calibration.difficultyError)}, costRatio=${fmtNumber(report.calibration.costRatio)}, latencyRatio=${fmtNumber(report.calibration.latencyRatio)}`,
+    `- calibration: difficultyError=${fmtNumber(report.calibration.difficultyError)}, costRatio=${fmtRatio(report.calibration.costRatio)}, latencyRatio=${fmtRatio(report.calibration.latencyRatio)}`,
   );
   lines.push("");
 

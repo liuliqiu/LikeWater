@@ -181,11 +181,17 @@ export function recomputeScores(
   }
   const kinds: Record<string, CalibrationKindStats> = {};
   for (const [kind, list] of [...byKind.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    const costRatios = list
+      .map((r) => r.calibration.costRatio)
+      .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+    const latencyRatios = list
+      .map((r) => r.calibration.latencyRatio)
+      .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
     kinds[kind] = {
       samples: list.length,
       meanDifficultyError: round(mean(list.map((r) => r.calibration.difficultyError)), 4),
-      meanCostRatio: round(mean(list.map((r) => r.calibration.costRatio)), 4),
-      meanLatencyRatio: round(mean(list.map((r) => r.calibration.latencyRatio)), 4),
+      meanCostRatio: round(mean(costRatios), 4),
+      meanLatencyRatio: round(mean(latencyRatios), 4),
       updatedAt: generatedAt,
     };
   }
