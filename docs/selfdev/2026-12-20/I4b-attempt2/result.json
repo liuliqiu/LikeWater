@@ -1,0 +1,21 @@
+{
+  "task": "I4b-attempt2",
+  "traceId": "run-20261219165753-24989e",
+  "outcome": "failed",
+  "turns": 19,
+  "tokens": {
+    "input": 675048,
+    "output": 39585
+  },
+  "costUsd": 0.235809,
+  "latencyMs": 652921,
+  "preEstimate": {
+    "source": "rules",
+    "difficulty": 4,
+    "expectedTurns": 29,
+    "expectedCostUsd": 0.517814,
+    "expectedLatencyMs": 653244
+  },
+  "accepted": false,
+  "note": "failed: model HTTP calls timed out (60s connect timeout) after 19 exploratory turns, no file changes"
+}

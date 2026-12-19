@@ -1,0 +1,39 @@
+id: selfdev-i4b-tui
+kind: feature
+difficulty: 5
+input: |
+  在 LikeWater 仓库实现 GitHub issue #4：完整的交互式 TUI（类似 OpenCode / Pi，不只是裸 readline REPL）。最多 100 轮；**严格节省探索：最多读 4-5 个关键文件/片段后，第 3 轮左右就开始写代码**；不要全仓 grep、不要读 docs/selfdev 大文件、不要读整个 runtime.ts/index.ts（用 grep/sed 看相关片段）；不要反复跑全套测试，最后统一验证。上次尝试因为读了太多大文件导致上下文过大、模型超时失败（0 改动），这次务必先动手实现再去验证。
+
+  关键文件：`packages/cli/src/repl.ts`（现有 REPL，271 行，先读它）、`packages/cli/src/index.ts` 的 run --text/onEvent/status/JSON 相关片段（用 grep 定位，不要整文件读）、`packages/cli/src/sessions.ts`（会话）、`packages/cli/src/fork.ts`、`packages/cli/src/btw.ts`、`packages/core/src/schema.ts` 的 TraceEvent 定义（只看事件类型与 tool/assistant 字段）。先读这些再动手。
+
+  实现验收（可测试的完整闭环；按 issue 8 条尽量全做，至少保证 1-6 和 8）：
+  1. 对话视图：用户消息 → 助手答案（`run --text` 完成后先打印助手最终答案，再打印一行状态/摘要；TUI 里每个 turn 显示助手文本）→ 工具调用及状态。
+  2. 工具/编辑时间线与 diff：edit_file/write_file 显示简短 unified diff（从 args/事件生成，限制长度）；run_command 显示命令与输出摘要/成功失败。
+  3. 审批流：默认编辑/命令需确认（输入 y/N，非交互管道可用环境变量如 LW_TUI_AUTO_APPROVE=1 或参数），`--auto` / `--allow-irreversible` 自动放行；拒绝时工具返回 rejected 并继续。若底层 runtime 尚无审批回调，可先用可测试的审批回调/TUI 层确认实现（在 trace/消息里体现）。不破坏现有 --json 与普通 run。
+  4. 状态栏：紧凑常显 model、turns、tokens、cost、context %、session id（TTY 刷新/非TTY 按行打印）。
+  5. 会话：`-c` 继续上次 session；`-s <id>` 继续指定 session；REPL 命令 `/fork [turn] [--model x] [--text ...]`、`/btw <问题>`、`/bg <文本>`、`/sessions`、`/status`、`/quit`；`/` 开头未知命令给提示。
+  6. 命令面板：`/` 触发命令列表与说明；`/help` 输出命令与快捷键说明（Esc/Ctrl-C 取消等）。
+  7. 主题/resize 安全：颜色主题（默认、`--no-color` 或 /theme 切换）；宽窄截断不崩溃；非 TTY 管道输入仍可工作（供测试）。
+  8. 非交互 `run --text` 保持：先打印 answer（如有）再一行状态；`--json` stdout 仍纯 JSON（可加 answer 字段，现有断言不能破坏）。`likewater` 无参数或 `likewater repl` / `likewater tui` 进入 TUI；`--help` 提到。
+  - README 更新 TUI 用法、快捷键、--auto、/命令。
+  - 新增测试 `packages/cli/test/tui.test.ts`（FakeModel=1，临时 LW_HOME，spawn CLI + stdin 管道；不依赖真实 TTY）：输入普通文本后输出包含助手答案/工具时间线/状态栏；/help 含命令面板；-c/-s、/fork、/btw 工作；审批接受/拒绝（非TTY模拟）可测；resize/截断纯函数单测。现有 299 tests 全绿。
+  - 最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿。
+  完成后列出改动文件与未实现项（如有）。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 2.5
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

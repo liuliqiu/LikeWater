@@ -1,0 +1,21 @@
+{
+  "task": "I7-attempt1",
+  "traceId": "run-20261219162120-4ca20a",
+  "outcome": "aborted",
+  "turns": 61,
+  "tokens": {
+    "input": 5006844,
+    "output": 100229
+  },
+  "costUsd": 1.530296,
+  "latencyMs": 721048,
+  "preEstimate": {
+    "source": "rules",
+    "difficulty": 4,
+    "expectedTurns": 29,
+    "expectedCostUsd": 0.517814,
+    "expectedLatencyMs": 642765
+  },
+  "accepted": false,
+  "note": "aborted at $1.50 budget while debugging one failing reliability test; partial work continued in I7b"
+}

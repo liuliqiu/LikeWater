@@ -1,0 +1,36 @@
+id: selfdev-i7-model-reliability
+kind: feature
+difficulty: 4
+input: |
+  在 LikeWater 仓库实现 GitHub issue #7：真实模型 HTTP 调用的可靠性（重试/退避、超时、错误翻译、熔断器、trace 记录）。最多 50 轮；**读必要文件后尽快动手**；不要全仓 grep、不要读 docs/selfdev 下大文件，grep 限定 path；不要反复跑全套测试。
+
+  现状：`packages/models/src/ai-sdk.ts` 的 `AiSdkAdapter.call/generateObject` 调 `generateText/generateObject` 时 `maxRetries: 0`，无超时/重试/熔断/错误翻译；`packages/models/src/config.ts` 有 ModelConfig；`packages/models/src/factory.ts`、`packages/models/src/index.ts`；运行时在 `packages/core/src/runtime.ts` 调 `adapter.call(request, signal)` 并 emit `model.called`；trace 事件 schema 在 `packages/core/src/schema.ts` / `trace.ts`；router 在 `packages/meta/src/router.ts`。
+
+  要求：
+  1. **重试 + 退避**：对可重试错误（HTTP 429、5xx、网络/连接重置/超时等）在 `AiSdkAdapter` 的 call 与 generateObject 外层做指数退避 + jitter，最大尝试次数可配置（例如 ModelConfig 可选 `retryMaxAttempts` 默认 3，或环境变量，默认合理），不可重试错误（400/401/403/404 等）立即失败；尊重传入的 AbortSignal（取消/超时不要继续等），等待用可 abort 的 sleep。
+  2. **超时**：单次模型调用总超时 + connect（可配置，如 ModelConfig 可选 `timeoutMs` 默认 60000，环境变量可覆盖）；超时抛出可读错误并终止请求（AbortController）。
+  3. **错误翻译**：把 HTTP 状态/网络错误转成可读信息：401 invalid API key、403 forbidden、404 model not found、429 rate limited（若 Retry-After 有值则注明）、5xx server error、timeout 等；保留原始状态码（错误对象属性或消息）。
+  4. **熔断器（可选但尽量做）**：同一 provider 连续 K 次失败（如默认 3）后短暂熔断（cooldown 如 30s），期间调用快速失败并给出清晰提示；并在路由/警告中标记跳过该 provider（如改动 router 需测试；若时间紧可只在 adapter/factory 层熔断并写原因，报告说明）。熔断状态按 provider/配置维度跨 adapter 复用（factory 单例 map）并可在测试中 reset。
+  5. **trace/可观测**：重试尝试可记录——给 ModelAdapter/runtime 适当加可选回调或 metadata，使 runtime 在重试/budget 时 emit 新事件 `model.retry`（type + modelId + attempt + delayMs + reason 等，schema.ts 加事件）或在 model.called 加 attempts/retries 字段（若加事件需同步 trace 类型/测试）；确保现有 trace 测试仍过。
+  6. **测试**（packages/models/test/，用 vi.mock/mock fetch 或可注入的 generate 函数，不发真实网络请求）：429 后成功重试次数正确、退避被调用（mock timers 或注入 sleep）、5xx 重试耗尽后失败、401 不重试、超时生效、错误消息翻译（401/429/404/5xx/timeout）、熔断器打开/冷却（如实现）、trace/model.called 或 model.retry 有 attempts。不要依赖真实 API key。
+  7. README/文档简短说明配置项（retryMaxAttempts、timeoutMs、熔断）与错误行为。
+  8. 最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿（当前 285 tests）。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.5
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace
