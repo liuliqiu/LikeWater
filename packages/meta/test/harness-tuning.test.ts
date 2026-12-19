@@ -79,7 +79,7 @@ describe("harness tuning", () => {
     }).spec;
     const oldFile = path.join(root, "harnesses", `tune-target@${original.version}.yaml`);
     const oldContent = fs.readFileSync(oldFile, "utf8");
-    const expectedMaxTurns = Math.min(50, original.maxTurns + 10);
+    const expectedMaxTurns = Math.min(100, original.maxTurns + 10);
 
     writeReports(root, [
       report({ harnessId: "tune-target", outcome: "failed", attribution: ["turns-exhausted"] }),
@@ -98,6 +98,29 @@ describe("harness tuning", () => {
     expect(saved.spec.maxTurns).toBe(expectedMaxTurns);
     expect(fs.existsSync(oldFile)).toBe(true);
     expect(fs.readFileSync(oldFile, "utf8")).toBe(oldContent);
+  });
+
+  it("can raise maxTurns up to the 100 cap", async () => {
+    const library = new HarnessLibrary({ dir: path.join(root, "harnesses") });
+    library.save({
+      id: "tune-cap",
+      level: "medium",
+      systemTemplate:
+        "You are a careful agent.\nGoal: {{input}}\nWorkspace: {{workspace}}\nTools: {{tools}}\nAcceptance: {{acceptance}}",
+      tools: { allow: [] },
+      maxTurns: 95,
+      createdBy: "hand",
+    });
+
+    writeReports(root, [
+      report({ harnessId: "tune-cap", outcome: "failed", attribution: ["turns-exhausted"] }),
+      report({ harnessId: "tune-cap", outcome: "failed", attribution: ["turns-exhausted"] }),
+    ]);
+
+    const proposal = await proposeHarnessTuning({ rootDir: root, harnessId: "tune-cap" });
+    expect(proposal.changed).toBe(true);
+    expect(proposal.proposed?.maxTurns).toBe(100);
+    expect(library.load("tune-cap@2").spec.maxTurns).toBe(100);
   });
 
   it("appends a tool-failure hint after repeated tool-failure reports", async () => {

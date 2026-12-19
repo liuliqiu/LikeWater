@@ -69,9 +69,9 @@ describe("HarnessCompiler", () => {
     ).toContain("evil_tool");
   });
 
-  it("rejects maxTurns > 50", () => {
-    expect(() => compileHarness(baseSpec({ maxTurns: 51 }))).toThrow(HarnessCompileError);
-    expect(() => compileHarness(baseSpec({ maxTurns: 50 }))).not.toThrow();
+  it("rejects maxTurns > 100", () => {
+    expect(() => compileHarness(baseSpec({ maxTurns: 101 }))).toThrow(HarnessCompileError);
+    expect(() => compileHarness(baseSpec({ maxTurns: 100 }))).not.toThrow();
   });
 
   it("requires steps for tight harness", () => {
@@ -121,7 +121,7 @@ describe("HarnessCompiler", () => {
 describe("harness templates in repo", () => {
   const library = new HarnessLibrary({ dir: path.join(REPO_ROOT, "harnesses") });
 
-  it("loads the 7 hand-written templates", () => {
+  it("loads the 8 hand-written templates", () => {
     const specs = library.listSpecs();
     const refs = specs.map((s) => `${s.id}@${s.version}`);
     expect(refs).toEqual([
@@ -130,6 +130,7 @@ describe("harness templates in repo", () => {
       "execute-loose@1",
       "execute-medium@1",
       "execute-opencode@1",
+      "execute-opencode@2",
       "execute-pi@1",
       "report-medium@1",
     ]);
@@ -169,6 +170,21 @@ describe("harness templates in repo", () => {
     expect(spec.systemTemplate).toMatch(/date/i);
     expect(spec.systemTemplate).toMatch(/commit/i);
     expect(spec.systemTemplate).toMatch(/concise/i);
+  });
+
+  it("compiles execute-opencode@2 as the 100-turn long-task harness", () => {
+    const compiled = library.load("execute-opencode@2");
+    const v1 = library.load("execute-opencode@1").spec;
+    const spec = compiled.spec;
+    expect(spec.id).toBe("execute-opencode");
+    expect(spec.version).toBe(2);
+    expect(spec.level).toBe("medium");
+    expect(spec.maxTurns).toBe(100);
+    expect(spec.tools).toEqual(v1.tools);
+    expect(spec.systemTemplate).toBe(v1.systemTemplate);
+    expect(spec.escalationPolicy).toEqual(v1.escalationPolicy);
+    expect(spec.createdBy).toBe("hand");
+    expect(spec.notes).toMatch(/100/);
   });
 
   it("compiles execute-pi as a minimal three-sentence prompt", () => {
@@ -222,12 +238,13 @@ describe("harness templates in repo", () => {
 
   it("lists the new harnesses through the library index", () => {
     const entries = library.list();
-    expect(entries).toHaveLength(7);
+    expect(entries).toHaveLength(8);
     expect(entries.map((e) => e.id)).toEqual([
       "estimate-tight",
       "execute-freehand",
       "execute-loose",
       "execute-medium",
+      "execute-opencode",
       "execute-opencode",
       "execute-pi",
       "report-medium",

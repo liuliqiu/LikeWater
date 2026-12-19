@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-16T00:00:00.000Z",
+  "updatedAt": "2026-12-19T00:00:00.000Z",
   "harnesses": [
     {
       "id": "estimate-tight",
@@ -41,6 +41,14 @@
       "createdBy": "hand",
       "file": "execute-opencode@1.yaml",
       "notes": "OpenCode-style terminal coding agent; environment context, tool conventions, full 7-tool set."
+    },
+    {
+      "id": "execute-opencode",
+      "version": 2,
+      "level": "medium",
+      "createdBy": "hand",
+      "file": "execute-opencode@2.yaml",
+      "notes": "OpenCode-style terminal coding agent; 100-turn long-task version (same prompt and 7-tool set as v1, maxTurns 100)."
     },
     {
       "id": "execute-pi",
