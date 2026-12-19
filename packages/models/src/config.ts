@@ -41,6 +41,16 @@ export const ModelConfigSchema = z.object({
   latencyP95Ms: z.number().positive().optional(),
   tier: z.enum(["strong", "medium", "cheap"]).optional(),
   notes: z.string().optional(),
+  /** Max attempts (including the first) for retryable HTTP failures. */
+  retryMaxAttempts: z.number().int().min(1).optional(),
+  /** Total timeout per underlying model call attempt in milliseconds. */
+  timeoutMs: z.number().int().positive().optional(),
+  /** Timeout for establishing a connection (waiting for response headers). */
+  connectTimeoutMs: z.number().int().positive().optional(),
+  /** Consecutive provider failures before the circuit breaker opens. */
+  circuitBreakerFailureThreshold: z.number().int().min(1).optional(),
+  /** How long the circuit breaker stays open before half-open probing (ms). */
+  circuitBreakerCooldownMs: z.number().int().nonnegative().optional(),
 });
 export type ModelConfig = z.infer<typeof ModelConfigSchema>;
 

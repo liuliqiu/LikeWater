@@ -269,6 +269,16 @@ export const TraceEventSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     ...traceBase,
+    type: z.literal("model.retry"),
+    modelId: z.string(),
+    attempt: z.number().int().positive(),
+    delayMs: z.number().nonnegative(),
+    reason: z.string(),
+    statusCode: z.number().int().optional(),
+    stage: z.string().optional(),
+  }),
+  z.object({
+    ...traceBase,
     type: z.literal("model.called"),
     modelId: z.string(),
     tokens: z.object({
@@ -280,6 +290,10 @@ export const TraceEventSchema = z.discriminatedUnion("type", [
     latencyMs: z.number().nonnegative(),
     finishReason: z.string(),
     stage: z.string().optional(),
+    /** Total attempts made for this model call (1 = no retries). */
+    attempts: z.number().int().positive().optional(),
+    /** Number of retries before the successful call (attempts - 1). */
+    retries: z.number().int().nonnegative().optional(),
   }),
   z.object({
     ...traceBase,
@@ -395,6 +409,7 @@ export const TRACE_EVENT_TYPES: TraceEventType[] = [
   "dispatch.decided",
   "harness.loaded",
   "turn.started",
+  "model.retry",
   "model.called",
   "tool.called",
   "tool.rejected",

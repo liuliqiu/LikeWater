@@ -893,7 +893,19 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
 
     let response: ModelResponse;
     try {
-      response = await adapter.call(request, setup.signal);
+      response = await adapter.call(request, setup.signal, {
+        onRetry: (info) => {
+          trace.emit({
+            type: "model.retry",
+            modelId: currentModelId,
+            attempt: info.attempt,
+            delayMs: info.delayMs,
+            reason: info.reason,
+            statusCode: info.statusCode,
+            stage: "execute",
+          });
+        },
+      });
     } catch (error) {
       lastError = (error as Error).message;
       persistTurn();
@@ -920,6 +932,8 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
       latencyMs: response.latencyMs,
       finishReason: response.finishReason,
       stage: "execute",
+      attempts: response.attempts,
+      retries: response.attempts !== undefined ? Math.max(0, response.attempts - 1) : undefined,
     });
 
     if (task.budget?.maxUsd !== undefined && segmentCost() > task.budget.maxUsd) {

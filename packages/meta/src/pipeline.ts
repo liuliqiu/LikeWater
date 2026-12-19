@@ -23,6 +23,7 @@ import {
   createModelAdapter,
   type FakeStep,
   findModelConfig,
+  isCircuitBreakerOpen,
   isFakeModelEnv,
   loadModelsConfig,
   type ModelConfig,
@@ -184,7 +185,28 @@ export class Pipeline {
     if (partition.available.length === 0) {
       throw new Error(allModelsUnavailableMessage(partition.unavailable));
     }
-    return partition;
+    // Exclude providers whose circuit breaker is currently open. If every
+    // available model is tripped, keep them (the adapter will fast-fail with a
+    // clear message rather than the router failing with "no models").
+    const healthy: ModelConfig[] = [];
+    for (const model of partition.available) {
+      const breaker = isCircuitBreakerOpen(model);
+      if (breaker.open) {
+        const key = `${model.id}:circuit-open`;
+        if (!this.warnedUnavailable.has(key)) {
+          this.warnedUnavailable.add(key);
+          console.warn(
+            `Warning: model ${model.id} (provider ${model.provider}) skipped: circuit breaker open after repeated failures; retry in ${Math.ceil((breaker.retryAfterMs ?? 0) / 1000)}s.`,
+          );
+        }
+        continue;
+      }
+      healthy.push(model);
+    }
+    return {
+      available: healthy.length > 0 ? healthy : partition.available,
+      unavailable: partition.unavailable,
+    };
   }
 
   private selectRoleModel(role: "estimator" | "reporter", configuredId: string): ModelConfig {

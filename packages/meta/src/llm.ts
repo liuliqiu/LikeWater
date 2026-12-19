@@ -35,7 +35,36 @@ function logModelCalled(
     latencyMs: response.latencyMs,
     finishReason: response.finishReason,
     stage,
+    attempts: response.attempts,
+    retries: response.attempts !== undefined ? Math.max(0, response.attempts - 1) : undefined,
   });
+}
+
+function retryHook(
+  trace: TraceWriter | undefined,
+  modelId: string,
+  stage: string,
+): {
+  onRetry: (info: {
+    attempt: number;
+    delayMs: number;
+    reason: string;
+    statusCode?: number;
+  }) => void;
+} {
+  return {
+    onRetry: (info) => {
+      trace?.emit({
+        type: "model.retry",
+        modelId,
+        attempt: info.attempt,
+        delayMs: info.delayMs,
+        reason: info.reason,
+        statusCode: info.statusCode,
+        stage,
+      });
+    },
+  };
 }
 
 export interface CallJsonOptions<T> {
@@ -63,12 +92,13 @@ export async function callJsonWithRetry<T>(options: CallJsonOptions<T>): Promise
       responseFormat: "json",
     };
     try {
+      const hooks = retryHook(options.trace, options.adapter.id, options.stage);
       if (options.adapter.generateObject) {
-        const result = await options.adapter.generateObject(req, options.schema);
+        const result = await options.adapter.generateObject(req, options.schema, undefined, hooks);
         logModelCalled(options.trace, options.adapter.id, result.response, options.stage);
         return options.schema.parse(result.object);
       }
-      const response = await options.adapter.call(req);
+      const response = await options.adapter.call(req, undefined, hooks);
       logModelCalled(options.trace, options.adapter.id, response, options.stage);
       const text = stripCodeFences(response.text);
       const parsed: unknown = JSON.parse(text);
