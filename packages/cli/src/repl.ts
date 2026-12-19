@@ -6,13 +6,32 @@ import { fileURLToPath } from "node:url";
 import { readTrace, type TraceEvent } from "@likewater/core";
 import { runBtw } from "./btw.js";
 import { findSession, listSessionMetadata, sessionsDir } from "./sessions.js";
+import {
+  formatStatusLine,
+  matchCommands,
+  paint,
+  readConversation,
+  renderToolTimeline,
+  tokenizeArgs,
+  truncateVisible,
+} from "./tui.js";
 
-interface ReplOptions {
+export interface ReplOptions {
   rootDir: string;
   env?: NodeJS.ProcessEnv;
   input?: NodeJS.ReadableStream;
   output?: NodeJS.WritableStream;
   errorOutput?: NodeJS.WritableStream;
+  /** Resume an existing session id (e.g. from `-s <id>`). */
+  sessionId?: string;
+  /** Continue the most recent session (from `-c`/`--continue`). */
+  continueLatest?: boolean;
+  /** Auto-approve tool/edit runs and map to --allow-irreversible. */
+  auto?: boolean;
+  /** Color output (default true; disabled by --no-color or NO_COLOR). */
+  color?: boolean;
+  /** Force the y/N approval prompt even when stdin is not a TTY. */
+  requireApproval?: boolean;
 }
 
 interface RunOutput {
@@ -87,14 +106,30 @@ function lastContextRatio(
 
 function helpText(): string {
   return [
+    "LikeWater TUI — command palette & shortcuts",
+    "",
     "Available commands:",
     "  /help                 Show this help",
     "  /status               Show current (most recent) session status summary",
     "  /btw <question>       Ask a side question about the current session",
     "  /bg <text>            Start a background run for <text>",
     "  /sessions             List stored sessions",
-    "  /quit, /exit          Exit the REPL",
+    '  /fork [turn] [--model x] [--harness h] [--text "..."]',
+    "                        Fork the current session (optionally at a turn) and run it",
+    "  /theme [on|off]       Toggle ANSI colors",
+    "  /quit, /exit          Exit the TUI",
+    "",
+    "Shortcuts:",
+    "  /                     Show the command palette",
+    "  Ctrl+C / Ctrl+D       Exit",
+    "  -c, --continue        Start with the most recent session",
+    "  -s <id>               Start with a specific session",
+    "  --auto                Auto-approve edit/command runs (same as LW_TUI_AUTO_APPROVE=1)",
+    "  --no-color            Disable ANSI colors (also NO_COLOR=1)",
+    "",
     "Any other input runs as a task description (same as `likewater run --text <text>`).",
+    "By default edits/commands ask for confirmation (y/N) on a TTY;",
+    "set LW_TUI_AUTO_APPROVE=1 or --auto to auto-approve, or LW_TUI_APPROVAL=1 to force the prompt on pipes.",
   ].join("\n");
 }
 
@@ -124,40 +159,103 @@ function listSessionsText(env: NodeJS.ProcessEnv): string {
   return [formatRow(headers), ...rows.map(formatRow)].join("\n");
 }
 
+function envEnabled(env: NodeJS.ProcessEnv, name: string): boolean {
+  return ["1", "true", "yes"].includes((env[name] ?? "").trim().toLowerCase());
+}
+
 /**
- * Interactive REPL (works with piped stdin too, no TTY required).
- * Reads lines from input, executes tasks / commands, and writes a TUI-like status line.
+ * Interactive TUI/REPL (works with piped stdin too, no TTY required).
+ * Reads lines from input, executes tasks / commands, and renders a conversation
+ * view (answer, tool timeline, diffs) plus a compact status bar.
  */
 export async function runRepl(options: ReplOptions): Promise<number> {
   const env = options.env ?? process.env;
   const input = options.input ?? process.stdin;
   const output = options.output ?? process.stdout;
   const errorOutput = options.errorOutput ?? process.stderr;
+  let colorOn = options.color ?? !envEnabled(env, "NO_COLOR");
+  const stdoutIsTty = Boolean((output as NodeJS.WriteStream).isTTY);
+  const stdinIsTty = Boolean((input as NodeJS.ReadStream).isTTY);
+  const autoApprove = options.auto === true || envEnabled(env, "LW_TUI_AUTO_APPROVE");
+  const approvalPromptNeeded =
+    options.requireApproval === true ||
+    envEnabled(env, "LW_TUI_APPROVAL") ||
+    (stdinIsTty && !autoApprove);
+  const terminalWidth = Number((output as NodeJS.WriteStream).columns) || 0;
+  const clip = (line: string): string =>
+    terminalWidth > 0 ? truncateVisible(line, terminalWidth) : line;
   const write = (line: string): void => {
-    output.write(`${line}\n`);
+    output.write(`${clip(line)}\n`);
   };
 
   let currentSessionId: string | undefined;
+  if (options.sessionId) {
+    const session = findSession(options.sessionId, env);
+    if (session) currentSessionId = session.id;
+    else write(`Session not found: ${options.sessionId}`);
+  } else if (options.continueLatest) {
+    const latest = listSessionMetadata(env)[0];
+    if (latest) currentSessionId = latest.id;
+  }
 
   const statusLine = (): string => {
     if (!currentSessionId) return "[status | no active session]";
     const session = findSession(currentSessionId, env);
-    const { ratio } = lastContextRatio(session?.traceFile, currentSessionId, env);
+    const { events, ratio } = lastContextRatio(session?.traceFile, currentSessionId, env);
     const costUsd = session?.costUsd ?? 0;
     const contextPct = Math.round((ratio ?? 0) * 100);
-    return `[status | session ${currentSessionId} | outcome ${session?.outcome ?? "-"} | turns ${session?.turns ?? 0} | cost $${costUsd.toFixed(3)} | context ${contextPct}%]`;
+    return formatStatusLine({
+      sessionId: currentSessionId,
+      outcome: session?.outcome,
+      turns: session?.turns,
+      tokens: sumTokens(events),
+      costUsd,
+      contextPct,
+    });
   };
 
   const printStatus = (): void => {
     write(statusLine());
   };
 
+  const renderConversation = (sessionId: string): void => {
+    const view = readConversation(sessionId, env);
+    if (view.userMessages.length > 0) {
+      write(paint(`you> ${view.userMessages[view.userMessages.length - 1]}`, "36", colorOn));
+    }
+    if (view.answer) {
+      write(paint(`assistant> ${view.answer}`, "1", colorOn));
+    }
+    const toolOutputs = view.messages
+      .filter((message) => message.role === "tool")
+      .map((message) => message.content ?? "");
+    const timeline = renderToolTimeline(view.events, {
+      color: colorOn,
+      width: terminalWidth || 100,
+      maxDiffLines: 40,
+      toolOutputs,
+    });
+    if (timeline) {
+      write("tools:");
+      for (const line of timeline.split("\n")) write(line);
+    }
+    const finalEvent = [...view.events].reverse().find((e) => e.type === "run.finished");
+    if (finalEvent && finalEvent.type === "run.finished") {
+      write(
+        `summary: outcome ${finalEvent.outcome} · turns ${finalEvent.turns ?? "-"} · cost $${finalEvent.costUsd.toFixed(3)}`,
+      );
+    }
+  };
+
   const runTextTask = (text: string, background: boolean): void => {
     const args = ["run", "--root", options.rootDir, "--text", text];
     if (background) args.push("--bg");
+    if (autoApprove) args.push("--allow-irreversible");
     const result = spawnRun(args, options);
     const stdout = result.stdout.trimEnd();
-    if (stdout) write(stdout);
+    if (stdout) {
+      for (const line of stdout.split("\n")) write(line);
+    }
     if (result.status !== 0) {
       const stderr = result.stderr.trimEnd();
       if (stderr) errorOutput.write(`${stderr}\n`);
@@ -169,7 +267,10 @@ export async function runRepl(options: ReplOptions): Promise<number> {
       return;
     }
     const sessionId = extractField(result.stdout, "sessionId");
-    if (sessionId) currentSessionId = sessionId;
+    if (sessionId) {
+      currentSessionId = sessionId;
+      renderConversation(sessionId);
+    }
   };
 
   const showStatus = (): void => {
@@ -207,26 +308,150 @@ export async function runRepl(options: ReplOptions): Promise<number> {
     write(record.answer);
   };
 
+  const forkSession = (arg: string): void => {
+    if (!currentSessionId) {
+      write("No active session. Run a task first, then use /fork.");
+      return;
+    }
+    const tokens = tokenizeArgs(arg);
+    const args = ["fork", currentSessionId, "--root", options.rootDir];
+    let model: string | undefined;
+    let harness: string | undefined;
+    let text: string | undefined;
+    let turn: string | undefined;
+    for (let i = 0; i < tokens.length; i += 1) {
+      const token = tokens[i]!;
+      if (token === "--model") {
+        model = tokens[i + 1];
+        i += 1;
+      } else if (token.startsWith("--model=")) {
+        model = token.slice("--model=".length);
+      } else if (token === "--harness") {
+        harness = tokens[i + 1];
+        i += 1;
+      } else if (token.startsWith("--harness=")) {
+        harness = token.slice("--harness=".length);
+      } else if (token === "--text") {
+        text = tokens[i + 1];
+        i += 1;
+      } else if (token.startsWith("--text=")) {
+        text = token.slice("--text=".length);
+      } else if (token === "--at") {
+        turn = tokens[i + 1];
+        i += 1;
+      } else if (token.startsWith("--at=")) {
+        turn = token.slice("--at=".length);
+      } else if (turn === undefined && /^\d+$/.test(token)) {
+        turn = token;
+      } else {
+        write(`Unknown /fork argument: ${token}`);
+        return;
+      }
+    }
+    if (turn !== undefined) args.push("--at", turn);
+    if (model !== undefined) args.push("--model", model);
+    if (harness !== undefined) args.push("--harness", harness);
+    if (text !== undefined) args.push("--text", text);
+    if (autoApprove) args.push("--allow-irreversible");
+    const result = spawnRun(args, options);
+    const stdout = result.stdout.trimEnd();
+    if (stdout) {
+      for (const line of stdout.split("\n")) write(line);
+    }
+    if (result.status !== 0) {
+      const stderr = result.stderr.trimEnd();
+      if (stderr) errorOutput.write(`${stderr}\n`);
+      return;
+    }
+    const sessionId = extractField(result.stdout, "sessionId");
+    if (sessionId) {
+      currentSessionId = sessionId;
+      renderConversation(sessionId);
+    }
+  };
+
   const rl = readline.createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY });
+  const lines = rl[Symbol.asyncIterator]();
   const prompt = (): void => {
     output.write("likewater> ");
   };
 
+  const requestApproval = async (description: string): Promise<boolean> => {
+    if (!approvalPromptNeeded || autoApprove) {
+      if (autoApprove && !stdinIsTty && !options.requireApproval) {
+        write("[auto] approved (LW_TUI_AUTO_APPROVE / --auto)");
+      }
+      return true;
+    }
+    write(`Approve ${description}? [y/N]`);
+    const answer = await lines.next();
+    if (answer.done) return false;
+    const reply = String(answer.value ?? "")
+      .trim()
+      .toLowerCase();
+    return reply === "y" || reply === "yes";
+  };
+
+  if (currentSessionId) {
+    write(`Resumed session ${currentSessionId}`);
+    renderConversation(currentSessionId);
+    printStatus();
+  }
+
   prompt();
-  for await (const rawLine of rl) {
-    const line = rawLine.trim();
+  for (;;) {
+    const next = await lines.next();
+    if (next.done) break;
+    const line = String(next.value ?? "").trim();
     if (line.length === 0) {
       prompt();
       continue;
     }
     try {
+      if (line === "/") {
+        write("Commands: /help /status /btw /bg /sessions /fork /theme /quit");
+        printStatus();
+        prompt();
+        continue;
+      }
       if (!line.startsWith("/")) {
+        const approved = await requestApproval(`run "${line}" (may edit files / run commands)`);
+        if (!approved) {
+          write("Rejected: task not run.");
+          printStatus();
+          prompt();
+          continue;
+        }
         runTextTask(line, false);
         printStatus();
       } else {
         const space = line.search(/\s/);
         const command = space < 0 ? line : line.slice(0, space);
         const arg = space < 0 ? "" : line.slice(space + 1).trim();
+        const known = [
+          "/help",
+          "/status",
+          "/btw",
+          "/bg",
+          "/sessions",
+          "/fork",
+          "/theme",
+          "/quit",
+          "/exit",
+        ];
+        if (!known.includes(command)) {
+          const matches = matchCommands(command);
+          if (matches.length > 0) {
+            write(`Did you mean: ${matches.join(" ")}`);
+            printStatus();
+            prompt();
+            continue;
+          }
+          write(`Unknown command: ${command} (type /help for available commands)`);
+          printStatus();
+          prompt();
+          continue;
+        }
         switch (command) {
           case "/help":
             write(helpText());
@@ -250,6 +475,21 @@ export async function runRepl(options: ReplOptions): Promise<number> {
             write(listSessionsText(env));
             printStatus();
             break;
+          case "/fork": {
+            const approved = await requestApproval("fork + run (may edit files / run commands)");
+            if (!approved) write("Rejected: fork not run.");
+            else forkSession(arg);
+            printStatus();
+            break;
+          }
+          case "/theme": {
+            if (arg === "on" || arg === "color") colorOn = true;
+            else if (arg === "off" || arg === "none" || arg === "mono") colorOn = false;
+            else colorOn = !colorOn;
+            write(`theme: color ${colorOn ? "on" : "off"}`);
+            printStatus();
+            break;
+          }
           case "/quit":
           case "/exit":
             printStatus();
