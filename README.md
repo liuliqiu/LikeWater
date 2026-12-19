@@ -4,7 +4,43 @@
 
 **LikeWater / 若水** 是一个“模型感知型 Agent”项目：不把大模型当作可替换零件，而是按模型能力与任务情境，匹配不同的约束强度（harness）、路由与协作方式。
 
-本仓库当前实现 **P1 闭环**（估计 → 分派 → 执行 → 校验 → 复盘 → 评分/校准），并带有会话持久化、后台任务、REPL、fork、btw 旁路问答和 context_tool 上下文压缩。P2/P3（harness 动态生成、小模型打分路由、ACP 委派、Web/UI）尚未实现。详细规格见 [`docs/p1-plan.md`](docs/p1-plan.md)，P1 实际运行记录与已知限制见 [`docs/p1-report.md`](docs/p1-report.md)，全部 harness 说明与三种执行模板（opencode/pi/freehand）见 [`docs/harnesses.md`](docs/harnesses.md)。
+本仓库已实现 **P1 闭环**（估计 → 分派 → 执行 → 校验 → 复盘 → 评分/校准），并在此基础上补齐了交互与运维能力：
+
+已实现：
+
+- **核心闭环**：Estimator、Router v0、Runtime 执行循环（预算/升级/不可逆 human）、Verifier、模型 Reporter + 确定性回退、scoring/calibration、`replay`、`eval` 矩阵、harness 库（含 100 轮长任务 `execute-opencode@2`）。
+- **交互式 TUI / REPL**：`likewater` / `likewater tui` / `likewater repl`，命令面板（`/help`、`/status`、`/btw`、`/bg`、`/sessions`、`/fork`、`/theme`、`/quit`）、工具时间线/diff、状态栏、`--auto`/`--no-color`、管道输入。审批是 TUI 层在整次运行前的一次确认（不是 runtime 逐工具拦截）。
+- **会话与后台**：持久化会话（`LW_HOME`，默认 `~/.likewater`）、`sessions list/show/resume`、`show`、`--bg` 后台运行、`ps`/`status`/`attach`/`stop`、`fork` 分叉、`btw` 旁路问答。
+- **ACP agent（Phase A）**：`likewater acp` 作为 ACP agent 运行在 stdio 上（initialize / session/new / load / prompt / cancel / request_permission），可被 Zed / Neovim 等 ACP client 驱动。
+- **个人配置目录**：`config init` 创建 `$XDG_CONFIG_HOME/likewater/`（Windows 为 `%APPDATA%\likewater\`）下的 `config.yaml` + `credentials.env`（0600），凭据合并优先级与 `--config`、`models list` 来源列。
+- **模型调用可靠性**：重试/指数退避/超时/错误翻译/按 provider 熔断、`LW_MODEL_*` 环境变量、trace 中的 `model.retry` 事件。
+- **可观测性与上下文**：`likewater stats` 本地 trace 统计、估算器非零基线（未提供 modelConfig 时使用 kind 基线 + 默认价格/延迟）、`context_tool` 上下文压缩/检索/驱逐（`--context-mode on`）。
+- **测试**：331 个 vitest 测试（单测 + FakeModel 集成 + cassette 回放 + e2e）。
+
+尚未实现：
+
+- ACP **Phase B**（LikeWater 作为 ACP client 把任务委派给外部 agent）；
+- 容器/namespace 级别的执行隔离（当前 `run_command` 不是安全沙箱）；
+- 小模型打分路由 / harness 动态生成（P2/P3 方向）；
+- Web UI；
+- runtime 级逐工具审批回调（仅 TUI 层整次运行确认与 ACP `session/request_permission` 的不可逆任务确认）。
+
+详细规格见 [`docs/p1-plan.md`](docs/p1-plan.md)，P1 实际运行记录与已知限制见 [`docs/p1-report.md`](docs/p1-report.md)，全部 harness 说明与执行模板（原有模板 + opencode/pi/freehand 风格模板 + `execute-opencode@2` 100 轮版本）见 [`docs/harnesses.md`](docs/harnesses.md)。
+
+### 目录
+
+- [安装](#安装)
+- [配置](#配置)
+- [快速开始](#快速开始)
+- [命令参考](#命令参考)
+- [交互式 TUI（REPL）](#交互式-tui-repl)
+- [会话：后台、fork 与 btw](#会话后台fork-与-btw)
+- [ACP（Agent Client Protocol）](#acpagent-client-protocol)
+- [context_tool](#context_tool)
+- [自定义工具、harness 与评测](#自定义工具harness-与评测)
+- [架构与包结构](#架构与包结构)
+- [开发与测试](#开发与测试)
+- [已知限制](#已知限制)
 
 ## 安装
 
@@ -256,7 +292,7 @@ TUI 支持管道输入（不需要真实 TTY），提示符为 `likewater> `。�
 
 - **对话视图**：`you> ...` 用户消息、`assistant> ...` 助手最终答案（`run --text`/`--json` 也新增 `answer` 字段/`answer: ...` 行）；
 - **工具时间线**：`✓ tool ok (Nms)` / `✗ tool failed: ...` / `✗ tool rejected: ...`，`edit_file`/`write_file` 生成简短 unified diff（+/- 行，最多 40 行），`run_command` 显示命令与输出摘要；
-- **耗时要摘要**：`summary: outcome ... · turns ... · cost $...`；
+- **耗时摘要**：`summary: outcome ... · turns ... · cost $...`；
 - **状态栏**（每次刷新/按行打印）：
 
 ```text
@@ -478,7 +514,7 @@ packages/
   harness/   # HarnessSpec schema、HarnessCompiler(zod+lint)、HarnessLibrary(版本递增/index.json)
   meta/      # Estimator、Router v0、Reporter(模型+确定性回退)、scoring/calibration、Pipeline 装配、harness tune
   eval/      # taskset 加载、矩阵执行器、report.md/json 渲染
-  cli/       # likewater 命令入口、init、REPL、会话存储、后台任务、fork、btw、ACP agent
+  cli/       # likewater 命令入口、init、config、TUI/REPL、会话存储、后台任务、fork、btw、stats、ACP agent
 harnesses/            # 手写 harness 模板 + index.json
 models/models.yaml    # providers 凭据组 + 模型静态配置（仅 env 变量名，无 key）
 scoring/scoring.yaml  # Router 阈值、routing.preferredProviders 与 meta 路由模型
@@ -526,4 +562,11 @@ pnpm verify                      # build + test + typecheck + biome check 一条
 
 ## 已知限制
 
-见 [`docs/p1-report.md`](docs/p1-report.md) 的“已知限制”一节；要点：`run_command` 只在工作区 cwd 运行并清理环境变量，会尽力拒绝 `../`、`..\` 和指向工作区外的绝对路径（记 `tool.rejected`），但 **shell 不是安全沙箱**，绕过方式仍存在，真正隔离靠「工作区内没有秘密（key/隐藏测试等不放进模型可达路径）」以及后续容器/namespace 隔离；P1 未做 P2/P3；FakeModel 矩阵数据不是真实模型效果。
+见 [`docs/p1-report.md`](docs/p1-report.md) 的“已知限制”一节；要点：`run_command` 只在工作区 cwd 运行并清理环境变量，会尽力拒绝 `../`、`..\` 和指向工作区外的绝对路径（记 `tool.rejected`），但 **shell 不是安全沙箱**，绕过方式仍存在，真正隔离靠「工作区内没有秘密（key/隐藏测试等不放进模型可达路径）」以及后续容器/namespace 隔离。
+
+其它尚未实现/边界：
+
+- ACP Phase B（作为 client 委派给外部 agent）未实现；当前仅支持作为 ACP agent（Phase A）。
+- 容器/namespace 级沙箱隔离、小模型打分路由、harness 动态生成、Web UI 未做。
+- TUI 的审批确认是 TUI 层的整次运行确认，不是 runtime 逐工具拦截；逐工具审批回调尚未实现。
+- FakeModel 矩阵数据不是真实模型效果。

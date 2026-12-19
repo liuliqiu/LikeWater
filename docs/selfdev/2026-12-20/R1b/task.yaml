@@ -1,0 +1,33 @@
+id: selfdev-20261220-readme-update-b
+kind: docs
+difficulty: 2
+input: |
+  只更新 LikeWater 仓库的 README.md（不要逐条运行命令验证！最多 50 轮，请控制在 15 轮内完成）。**只改 README.md**，不改任何代码。上一次尝试花了 40 轮验证命令没写文件被预算中止，这次请直接读必要内容后立刻重写/编辑 README。
+
+  步骤：
+  1. 读当前 README.md（529 行）和打印 CLI usage 文本（`node packages/cli/dist/index.js --help 2>&1 | head -120` 或 grep `packages/cli/src/index.ts` 里的 printHelp；dist 若不存在先不 build，直接读 index.ts 相关片段）。
+  2. 用 write_file/edit_file 更新 README.md（中文，保持现有结构/大部分内容，不要删掉已有的可操作细节），修正以下过时/缺失点：
+     - 开头简介（第 7 行）仍说 P2/P3（harness 动态生成、小模型打分路由、ACP 委派、Web/UI）尚未实现；现在已实现：TUI/REPL、ACP agent Phase A（`likewater acp`）、个人配置目录（`config init`、XDG/APPDATA、--config、models list 来源）、模型调用可靠性（重试/退避/超时/错误翻译/熔断/LW_MODEL_* env、trace model.retry）、`likewater stats`、估算器非零基线、100 轮 harness（execute-opencode@2）、331 tests。重写简介与特性一览，准确区分已实现 vs 未实现（ACP Phase B client 委派、容器隔离、小模型打分路由、Web UI 等未做；TUI 审批是 TUI 层整次运行确认，不是 runtime 逐工具拦截）。
+     - 确认/补齐章节：简介与特性、安装（Node >=22、npm i -g @likewater/cli/npx、本地 pnpm build+npm link）、配置（个人配置目录/优先级/.env 示例/models list/可靠性 env）、快速开始（init、run --task、run --text、--json）、命令参考（含 tui/repl、stats、acp、config init、sessions/ps/status/attach/stop/fork/btw/show、harness、tools、eval、replay、score/calibration/models）、交互式 TUI（命令面板/快捷键/审批边界/--auto/--no-color）、会话 background/fork/btw、ACP（用法/支持方法/限制）、context_tool、自定义工具/harness/eval、架构与包结构、开发与测试（331 tests、pnpm build / -r test / biome check / verify）、已知限制。
+     - 修正其他过时数字/表述（例如“三种执行模板”、P1 未做 P2/P3 的旧话、测试数等）；不确定的内容以当前 README 已有正确信息为准，不要编造不存在的命令/参数。
+     - 可加一个简短目录（可选）。
+  3. 改完后只运行一次 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 确认全绿（331 tests）；不要跑真实模型/付费调用、不要逐条验证 CLI 示例（README 已有这些命令说明）。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 0.9
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace
