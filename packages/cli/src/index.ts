@@ -44,6 +44,7 @@ import {
   writeBackgroundStatus,
 } from "./background.js";
 import { runBtw } from "./btw.js";
+import { isDirectRun } from "./direct-run.js";
 import { createForkSession } from "./fork.js";
 import { formatInitSummary, initProject } from "./init.js";
 import { runRepl } from "./repl.js";
@@ -1513,13 +1514,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   }
 }
 
-const isDirectRun =
-  process.argv[1] !== undefined &&
-  (process.argv[1].endsWith("likewater") ||
-    process.argv[1].endsWith("cli/dist/index.js") ||
-    process.argv[1].endsWith("cli/src/index.ts"));
-
-if (isDirectRun) {
+if (isDirectRun(process.argv[1])) {
   main().then(
     (code) => {
       process.exitCode = code;

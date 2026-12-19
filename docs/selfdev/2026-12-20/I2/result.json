@@ -1,0 +1,21 @@
+{
+  "task": "I2",
+  "traceId": "run-20261219160749-0a51df",
+  "outcome": "aborted",
+  "turns": 7,
+  "tokens": {
+    "input": 2190815,
+    "output": 2850
+  },
+  "costUsd": 0.623224,
+  "latencyMs": 44573,
+  "preEstimate": {
+    "source": "rules",
+    "difficulty": 3,
+    "expectedTurns": 6,
+    "expectedCostUsd": 0.00294,
+    "expectedLatencyMs": 36000
+  },
+  "verification": "pnpm build && pnpm -r test (272 passed); biome check clean",
+  "accepted": true
+}

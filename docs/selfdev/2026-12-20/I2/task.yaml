@@ -1,0 +1,30 @@
+id: selfdev-i2-windows-entrypoint
+kind: code-fix
+difficulty: 2
+input: |
+  在 LikeWater 仓库修复 GitHub issue #2（与 #1 重复）：Windows 上 CLI 静默退出（进程 exit 0 无输出），原因是 packages/cli/src/index.ts 底部 `isDirectRun` 用 `process.argv[1].endsWith("likewater")` / `"cli/dist/index.js"` / `"cli/src/index.ts"`，而 Windows 路径用反斜杠不匹配。最多 50 轮；读必要文件后尽快动手。
+
+  要求：
+  1. 修复 `isDirectRun`：对 `process.argv[1]` 做分隔符归一化（`\` → `/`）或 path.resolve 方式比较，使 Windows 反斜杠路径（例如 `C:\Users\Omar\AppData\Local\pnpm\global\v11\hash\node_modules\@likewater\cli\dist\index.js`）能匹配 `cli/dist/index.js`（也保留 `cli/src/index.ts` 与 `likewater` 可执行名匹配）；保持 POSIX 行为不变。
+  2. 添加回归测试（可把判断抽成可导出纯函数/helper 并用单元测试；也可 spawn `node` 模拟含反斜杠路径的 argv[1]，但不要依赖真实 Windows）。至少断言：Windows 反斜杠 dist 路径为 true、src 路径 true、普通库文件 false、POSIX 路径仍 true。
+  3. 快速 grep 排查 CLI 其他类似硬编码 `/` 的路径后缀/分隔符判断，修掉明确的同类问题（没有就说明）。
+  4. 最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿（当前 269 tests）。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 0.5
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace
