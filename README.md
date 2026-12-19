@@ -182,33 +182,34 @@ turns: 3
 
 ## 命令参考
 
-| 命令                                                                                                                                                                                                 | 说明                                                                                                                                    |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `likewater run --task <task.yaml> [--model m] [--harness h] [--dry-run] [--no-report] [--no-score] [--allow-irreversible] [--json] [--reporter auto\|deterministic] [--context-mode on\|off] [--bg]` | 估计→分派→执行→校验→复盘；`--text "<描述>" [--kind k] [--workspace dir]` 走文本任务；`--resume <session.json> [--max-turns n]` 续跑会话 |
-| `likewater estimate --task <task.yaml> [--json]`                                                                                                                                                     | 只做任务估计，打印 difficulty/risk/verifiability/expectedTurns/cost/latency/confidence/ranges/reasons                                   |
-| `likewater score recompute [--from data/reports.jsonl]`                                                                                                                                              | 从报告聚合重算 `data/scores/models.json` 与 `data/calibration.json`                                                                     |
-| `likewater score show [--task-class k]`                                                                                                                                                              | 查看模型评分表（static/measured/blended）                                                                                               |
-| `likewater calibration show [--kind k]`                                                                                                                                                              | 查看按任务 kind 的难度/成本/延迟校准误差                                                                                                |
-| `likewater models list`                                                                                                                                                                              | 列出模型及其凭据状态、缺失 env、凭据来源（source）                                                                                      |
-| `likewater config init`                                                                                                                                                                              | 创建个人配置目录（`$XDG_CONFIG_HOME/likewater/` 或 `%APPDATA%\likewater\`）：`config.yaml` + `credentials.env`（0600），可重复运行      |
-| `likewater harness list`                                                                                                                                                                             | 列出 harness 库（id、version、level、createdBy、target）                                                                                |
-| `likewater harness show <id[@version]>`                                                                                                                                                              | 查看编译后的 harness spec、slots 与允许的工具                                                                                           |
-| `likewater harness tune <harnessId>`                                                                                                                                                                 | 根据评分/校准提出并保存 harness 调优版本（需要凭据或 `LW_FAKE_MODEL=1`）                                                                |
-| `likewater tools list`                                                                                                                                                                               | 列出 `tools/` 下已定义的自定义工具                                                                                                      |
-| `likewater sessions list`                                                                                                                                                                            | 列出持久化会话（`LW_HOME` 或 `~/.likewater/sessions/`）                                                                                 |
-| `likewater sessions show <id>`                                                                                                                                                                       | 查看会话元数据 + 可读报告摘要                                                                                                           |
-| `likewater sessions resume <id> [--max-turns n]`                                                                                                                                                     | 续跑未成功结束的会话（已成功的会话拒绝 resume）                                                                                         |
-| `likewater show <id>`                                                                                                                                                                                | `sessions show <id>` 的别名                                                                                                             |
-| `likewater ps`                                                                                                                                                                                       | 列出后台/最近会话状态表                                                                                                                 |
-| `likewater status <id>`                                                                                                                                                                              | 查看后台会话状态与结果（无后台数据时回退到会话元数据）                                                                                  |
-| `likewater attach <id>`                                                                                                                                                                              | 跟踪后台会话日志直到结束，打印结果摘要（`LW_ATTACH_TIMEOUT_MS` 默认 120000）                                                            |
-| `likewater stop <id>`                                                                                                                                                                                | 停止运行中的后台会话                                                                                                                    |
-| `likewater fork <sessionId> [--at n] [--model m] [--harness h] [--text "<新任务>"] [--json]`                                                                                                         | 从会话某轮分叉出新会话并继续执行                                                                                                        |
-| `likewater btw <sessionId> "<question>" [--model m] [--json]`                                                                                                                                        | 对已有会话提旁路问题（追加到 `btw.jsonl`，不污染 trace）                                                                                |
-| `likewater repl`（或无参数 `likewater`）                                                                                                                                                             | 进入交互式 REPL                                                                                                                         |
-| `likewater eval run --matrix <yaml> --out <dir>`                                                                                                                                                     | 按矩阵（taskset × models × harnesses × repeats × contextModes）评测，输出 `report.json`/`report.md`                                     |
-| `likewater replay --trace <jsonl>`                                                                                                                                                                   | 回放 trace：摘要、总模型成本、outcome、observedDifficulty、attribution                                                                  |
-| `likewater init [dir] [--force]`                                                                                                                                                                     | 初始化 `.likewater/` 项目（含 hello 任务与最小配置）                                                                                    |
+| 命令                                                                                                                                                                                                 | 说明                                                                                                                                                                |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `likewater run --task <task.yaml> [--model m] [--harness h] [--dry-run] [--no-report] [--no-score] [--allow-irreversible] [--json] [--reporter auto\|deterministic] [--context-mode on\|off] [--bg]` | 估计→分派→执行→校验→复盘；`--text "<描述>" [--kind k] [--workspace dir]` 走文本任务；`--resume <session.json> [--max-turns n]` 续跑会话                             |
+| `likewater estimate --task <task.yaml> [--json]`                                                                                                                                                     | 只做任务估计，打印 difficulty/risk/verifiability/expectedTurns/cost/latency/confidence/ranges/reasons                                                               |
+| `likewater score recompute [--from data/reports.jsonl]`                                                                                                                                              | 从报告聚合重算 `data/scores/models.json` 与 `data/calibration.json`                                                                                                 |
+| `likewater score show [--task-class k]`                                                                                                                                                              | 查看模型评分表（static/measured/blended）                                                                                                                           |
+| `likewater calibration show [--kind k]`                                                                                                                                                              | 查看按任务 kind 的难度/成本/延迟校准误差                                                                                                                            |
+| `likewater models list`                                                                                                                                                                              | 列出模型及其凭据状态、缺失 env、凭据来源（source）                                                                                                                  |
+| `likewater config init`                                                                                                                                                                              | 创建个人配置目录（`$XDG_CONFIG_HOME/likewater/` 或 `%APPDATA%\likewater\`）：`config.yaml` + `credentials.env`（0600），可重复运行                                  |
+| `likewater harness list`                                                                                                                                                                             | 列出 harness 库（id、version、level、createdBy、target）                                                                                                            |
+| `likewater harness show <id[@version]>`                                                                                                                                                              | 查看编译后的 harness spec、slots 与允许的工具                                                                                                                       |
+| `likewater harness tune <harnessId>`                                                                                                                                                                 | 根据评分/校准提出并保存 harness 调优版本（需要凭据或 `LW_FAKE_MODEL=1`）                                                                                            |
+| `likewater tools list`                                                                                                                                                                               | 列出 `tools/` 下已定义的自定义工具                                                                                                                                  |
+| `likewater sessions list`                                                                                                                                                                            | 列出持久化会话（`LW_HOME` 或 `~/.likewater/sessions/`）                                                                                                             |
+| `likewater sessions show <id>`                                                                                                                                                                       | 查看会话元数据 + 可读报告摘要                                                                                                                                       |
+| `likewater sessions resume <id> [--max-turns n]`                                                                                                                                                     | 续跑未成功结束的会话（已成功的会话拒绝 resume）                                                                                                                     |
+| `likewater show <id>`                                                                                                                                                                                | `sessions show <id>` 的别名                                                                                                                                         |
+| `likewater ps`                                                                                                                                                                                       | 列出后台/最近会话状态表                                                                                                                                             |
+| `likewater status <id>`                                                                                                                                                                              | 查看后台会话状态与结果（无后台数据时回退到会话元数据）                                                                                                              |
+| `likewater attach <id>`                                                                                                                                                                              | 跟踪后台会话日志直到结束，打印结果摘要（`LW_ATTACH_TIMEOUT_MS` 默认 120000）                                                                                        |
+| `likewater stop <id>`                                                                                                                                                                                | 停止运行中的后台会话                                                                                                                                                |
+| `likewater fork <sessionId> [--at n] [--model m] [--harness h] [--text "<新任务>"] [--json]`                                                                                                         | 从会话某轮分叉出新会话并继续执行                                                                                                                                    |
+| `likewater btw <sessionId> "<question>" [--model m] [--json]`                                                                                                                                        | 对已有会话提旁路问题（追加到 `btw.jsonl`，不污染 trace）                                                                                                            |
+| `likewater acp [--root dir]`                                                                                                                                                                         | 作为 ACP（Agent Client Protocol）agent 运行在 stdio 上：newline-delimited JSON-RPC 2.0，支持 initialize / session/new / load / prompt / cancel / request_permission |
+| `likewater repl`（或无参数 `likewater`）                                                                                                                                                             | 进入交互式 REPL                                                                                                                                                     |
+| `likewater eval run --matrix <yaml> --out <dir>`                                                                                                                                                     | 按矩阵（taskset × models × harnesses × repeats × contextModes）评测，输出 `report.json`/`report.md`                                                                 |
+| `likewater replay --trace <jsonl>`                                                                                                                                                                   | 回放 trace：摘要、总模型成本、outcome、observedDifficulty、attribution                                                                                              |
+| `likewater init [dir] [--force]`                                                                                                                                                                     | 初始化 `.likewater/` 项目（含 hello 任务与最小配置）                                                                                                                |
 
 全局选项：`--root <dir>` 覆盖仓库根目录（优先级：`--root` > `LW_ROOT` > 最近包含 `.likewater/` 或 `models/models.yaml` 的祖先目录 > 当前目录）；`--config <file>` 指定显式 env 凭据文件（优先级：`--config` > `<root>/.likewater/.env` > `<root>/.env` > 个人配置 `credentials.env` > 进程环境变量）；`--help`；`-v, --version`。
 
@@ -310,6 +311,60 @@ likewater fork <sessionId> --at 2 --model strong-a --harness execute-medium@1 \
 likewater btw <sessionId> "这次运行为什么在第 2 轮调用了 write_file？" [--model cheap-b] [--json]
 ```
 
+## ACP（Agent Client Protocol）
+
+`likewater acp` 让 LikeWater 作为 ACP **agent** 运行，供编辑器（Zed、Neovim 等 ACP client）通过 stdio 驱动。无新依赖，协议为 JSON-RPC 2.0：stdout 只输出协议消息（newline-delimited JSON，每行一个 JSON-RPC 对象），日志只走 stderr；输入解析同时兼容 LSP 风格 `Content-Length: N\r\n\r\n<body>` 帧。
+
+```sh
+likewater acp [--root <dir>] [--config <env-file>]
+# 离线演示（FakeModel）：
+LW_FAKE_MODEL=1 likewater acp --root .
+```
+
+支持的方法：
+
+| 方法                         | 说明                                                                                                                                                                                                                                                                                                                                              |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `initialize`                 | 回显 `protocolVersion`，返回 `agentCapabilities`（`loadSession: true`、`promptCapabilities.text: true`）与 `agentInfo`（`name: "likewater"`、`version`）                                                                                                                                                                                          |
+| `session/new`                | 参数含 `cwd`；分配 `acp-<时间戳>-<随机>` 形式的 session id，写入 `LW_HOME/sessions/<id>/metadata.json`，返回 `{ sessionId }`                                                                                                                                                                                                                      |
+| `session/load`               | 读取已有 LikeWater 会话（兼容 `likewater sessions resume` 的 `session.json`）；后续 `session/prompt` 在该会话上续跑；不存在返回 JSON-RPC error（`-32002`）                                                                                                                                                                                        |
+| `session/prompt`             | 参数 `{ sessionId, prompt:[{type:"text",text}] }`；运行 LikeWater 任务，通过 `session/update` 通知流式发送 `agent_message_chunk`、`tool_call`（`toolCallId/title/kind/status/rawInput`）与 `tool_call_update`（`status` + `diff`/`text` 内容，`write_file`/`edit_file` 发 diff，`run_command` 发命令摘要）；完成返回 `{ stopReason: "end_turn" }` |
+| `session/cancel`             | 取消正在运行的 prompt（AbortController），prompt 返回 `{ stopReason: "cancelled" }` 并停止后续更新；无运行时安全 no-op                                                                                                                                                                                                                            |
+| `session/request_permission` | 对 irreversible 任务（`_meta.sideEffect: "irreversible"` 或 resume 会话的 task `sideEffect`）在运行前向 client 发 request（含 `toolCall`、`options: allow_once/reject_once/allow_always`），等待响应；拒绝返回 `stopReason: "refusal"` 并把会话 metadata 标记 `rejected`。reversible 任务不弹                                                     |
+
+会话结束后可在 `likewater sessions list/show` 中看到该 session（`session.json`、`trace.jsonl`、`summary.md`、`metadata.json`、`workspace/`），也可用 `likewater sessions resume <id>` 继续。
+
+编辑器配置示例（概念，字段因编辑器版本而异）：
+
+```jsonc
+// Zed settings.json（context_servers）
+{
+  "context_servers": {
+    "likewater": {
+      "command": { "path": "likewater", "args": ["acp", "--root", "/path/to/project"] }
+    }
+  }
+}
+```
+
+```lua
+-- Neovim（例如 codecompanion.nvim / acp 插件）
+require("codecompanion").setup({
+  adapters = {
+    acp = {
+      likewater = function()
+        return require("codecompanion.adapters").extend("acp", {
+          name = "likewater",
+          commands = { default = { "likewater", "acp", "--root", "/path/to/project" } },
+        })
+      end,
+    },
+  },
+})
+```
+
+限制：本阶段（Phase A）只实现 LikeWater 作为 ACP **agent** 被编辑器调用；**Phase B**（LikeWater 作为 ACP **client** 委派任务给外部 agent）未实现。
+
 ## context_tool
 
 `context_tool` 是 Agent 侧的长对话上下文压缩与检索机制（`packages/core/src/context/`）。开启后，运行循环在每轮开始前检查上下文占用比例与剩余轮数：跨过 checkpoint（或在 `forceAt`/`hardAt` 阈值）时，把较早的完整 turn group 切块、去重、建簇并归档到 `<run>/context/`，同时把一段压缩后的 **Archived 蓝图** 注入回上下文窗口；模型需要早先细节时可调用 `context_query` 工具按 token 预算检索被压缩历史。注入的块带锚点并有 TTL（`injectTtlTurns`），过期后自动驱逐，原始消息与归档数据不受影响。
@@ -409,7 +464,7 @@ packages/
   harness/   # HarnessSpec schema、HarnessCompiler(zod+lint)、HarnessLibrary(版本递增/index.json)
   meta/      # Estimator、Router v0、Reporter(模型+确定性回退)、scoring/calibration、Pipeline 装配、harness tune
   eval/      # taskset 加载、矩阵执行器、report.md/json 渲染
-  cli/       # likewater 命令入口、init、REPL、会话存储、后台任务、fork、btw
+  cli/       # likewater 命令入口、init、REPL、会话存储、后台任务、fork、btw、ACP agent
 harnesses/            # 手写 harness 模板 + index.json
 models/models.yaml    # providers 凭据组 + 模型静态配置（仅 env 变量名，无 key）
 scoring/scoring.yaml  # Router 阈值、routing.preferredProviders 与 meta 路由模型
@@ -430,7 +485,7 @@ data/ traces/ runs/ results/         # 运行产物（gitignore）
 - Estimator/Router/Reporter：`packages/meta/src/{estimator.ts,router.ts,reporter.ts}`
 - 评分与校准：`packages/meta/src/scoring.ts`；静态分：`packages/meta/src/benchmarks.ts`
 - 矩阵评测：`packages/eval/src/{taskset.ts,runner.ts}`
-- CLI：`packages/cli/src/index.ts`；会话存储：`packages/cli/src/sessions.ts`；后台：`packages/cli/src/background.ts`；REPL：`packages/cli/src/repl.ts`；fork/btw：`packages/cli/src/{fork.ts,btw.ts}`
+- CLI：`packages/cli/src/index.ts`；会话存储：`packages/cli/src/sessions.ts`；后台：`packages/cli/src/background.ts`；REPL：`packages/cli/src/repl.ts`；fork/btw：`packages/cli/src/{fork.ts,btw.ts}`；ACP：`packages/cli/src/acp.ts`
 
 ### 数据与产物
 
@@ -453,7 +508,7 @@ pnpm typecheck                   # 全部包 + 根 tsconfig 类型检查
 pnpm verify                      # build + test + typecheck + biome check 一条龙
 ```
 
-当前共 285 个 vitest 测试，覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、自定义工具加载、context_tool 压缩/检索/驱逐、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter 本地 mock 服务与 cassette 回放、taskset 参考解、eval 矩阵、CLI init/REPL/会话/后台/fork/btw、个人配置 `config init`/凭据优先级/`--config` 与 `models list`。
+当前共 322 个 vitest 测试，覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、自定义工具加载、context_tool 压缩/检索/驱逐、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter 本地 mock 服务与 cassette 回放、taskset 参考解、eval 矩阵、CLI init/REPL/会话/后台/fork/btw、ACP agent（stdio JSON-RPC、帧解析、session 生命周期/取消/权限）、个人配置 `config init`/凭据优先级/`--config` 与 `models list`。
 
 ## 已知限制
 
