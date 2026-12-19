@@ -1,0 +1,37 @@
+id: selfdev-i4c-tui
+kind: feature
+difficulty: 5
+input: |
+  在 LikeWater 仓库实现 GitHub issue #4：交互式 TUI（类似 OpenCode / Pi）。最多 100 轮；**严格控制在 <=5 轮探索后就开始写代码**（前两次尝试因为只探索不写代码/上下文过大失败）。不要全仓 grep、不要读 docs/selfdev 大文件、不要读整个 runtime.ts/index.ts；用 grep/sed 看相关片段；最后只跑一次全套测试。预算上限 $2.0，优先完成可测试核心。
+
+  推荐实现路线（可直接采用，避免再探索）：
+  A. 答案输出与 --json：在 `packages/cli/src/index.ts` 的 cmdRun 中，从持久化 session 的 `messages`（`~/.likewater/sessions/<id>/session.json` 或 run session）取最后一条 assistant 文本作为 answer；非 --json 模式在现有摘要前/后打印 answer（保留现有字段与测试断言）；--json payload 增加 `answer?: string` 字段（stdout 仍纯 JSON）。`run --text` 保持先打印 answer + 一行状态/摘要。
+  B. TUI（可在 `packages/cli/src/repl.ts` 扩展或新文件 tui.ts，接入 `likewater` 无参 / `likewater repl` / `likewater tui`，`--help` 提到）：普通文本输入调用现有 run --text（可继续 spawn CLI，但完成后读取 session 的 trace.jsonl/messages.json 渲染）：
+     - 对话视图：显示用户消息、助手答案、工具调用列表及 ok/fail、耗时摘要；
+     - 工具编辑 diff：从 trace 的 tool.called 事件 args（edit_file old_string/new_string 或 write_file content）生成简短 unified diff（+/- 行，限制长度如 40 行）；run_command 显示命令与输出摘要；
+     - 状态栏：`[status | session <id> | outcome .. | turns .. | tokens .. | cost $.. | context ..%]` 紧凑常显（TTY 下可每次刷新；非 TTY 按行打印）；保留现有 `[status ...]` 兼容 repl 测试；
+     - 命令：`/help`（含快捷键/命令面板说明）、`/status`、`/btw <问题>`、`/bg <文本>`、`/sessions`、`/fork [turn] [--model x] [--text ...]`、`/quit`；输入 `/` 单独或前缀显示命令列表提示；`-c` 继续最近 session、`-s <id>` 继续指定 session（用于 `likewater` 无参/repl/tui 选项）；
+     - 审批流：TUI 对编辑/命令默认请求确认（y/N 读 stdin；非交互管道可用 env `LW_TUI_AUTO_APPROVE=1` 或 CLI `--auto`/`--allow-irreversible` 自动放行/拒绝）；若底层 runtime 加审批回调成本高，可先在 TUI 层/执行前确认流程实现并测试，文档说明边界；确保 `--auto` 与 `--allow-irreversible` 标志被解析并生效或映射；
+     - 主题/resize 安全：`--no-color` 或 `/theme` 切换（至少颜色开/关），按终端列宽截断输出（纯函数 `truncateVisible` 单测），非 TTY 不崩溃。
+  C. README 更新：TUI 用法、命令面板/快捷键、--auto、-c/-s、/fork /btw、--no-color。
+  D. 测试 `packages/cli/test/tui.test.ts`（LW_FAKE_MODEL=1，临时 LW_HOME，spawn CLI stdin 管道，不依赖真实 TTY）：普通输入后输出含 answer、工具时间线/diff、状态栏；/help 含命令；/fork、/btw、/status 工作；-c 继续最近 session；审批拒绝/接受路径；truncateVisible 单测。现有 299 tests 全绿。
+  E. 最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿。
+  完成后列出改动文件与未实现项（如有）。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 2.0
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

@@ -1,0 +1,265 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { cleanupTempRoot, createTempRoot, REPO_ROOT } from "../../../tests/helpers/temp-root.js";
+import {
+  matchCommands,
+  renderToolDiff,
+  renderToolTimeline,
+  stripAnsi,
+  truncateVisible,
+  visibleWidth,
+} from "../src/tui.js";
+
+let root: string;
+let cliPath: string;
+let lwHome: string;
+
+function ensureBuilt(): void {
+  const dist = path.join(REPO_ROOT, "packages", "cli", "dist", "index.js");
+  if (!fs.existsSync(dist)) {
+    execFileSync("pnpm", ["-r", "build"], { cwd: REPO_ROOT, stdio: "pipe" });
+  }
+}
+
+function runTui(args: string[], input: string, env: Record<string, string | undefined> = {}) {
+  const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
+  cleanEnv.XDG_CONFIG_HOME = path.join(os.tmpdir(), "lw-test-xdg-empty");
+  cleanEnv.APPDATA = path.join(os.tmpdir(), "lw-test-appdata-empty");
+  delete cleanEnv.LW_CASSETTE;
+  delete cleanEnv.LW_CASSETTE_FILE;
+  delete cleanEnv.LW_BASE_URL;
+  delete cleanEnv.LW_API_KEY;
+  delete cleanEnv.LW_TUI_AUTO_APPROVE;
+  delete cleanEnv.LW_TUI_APPROVAL;
+  cleanEnv.LW_HOME = lwHome;
+  cleanEnv.LW_FAKE_MODEL = "1";
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) delete cleanEnv[key];
+    else cleanEnv[key] = value;
+  }
+  return spawnSync(process.execPath, [cliPath, ...args], {
+    cwd: root,
+    env: cleanEnv,
+    input,
+    encoding: "utf8",
+    timeout: 60000,
+  });
+}
+
+beforeEach(() => {
+  ensureBuilt();
+  cliPath = path.join(REPO_ROOT, "packages", "cli", "dist", "index.js");
+  root = createTempRoot("lw-cli-tui-");
+  lwHome = path.join(root, "home");
+});
+
+afterEach(() => {
+  cleanupTempRoot(root);
+});
+
+describe("TUI helpers", () => {
+  it("truncateVisible respects visible widths (ANSI + CJK)", () => {
+    expect(truncateVisible("hello", 10)).toBe("hello");
+    expect(truncateVisible("hello world", 5)).toBe("hell…");
+    expect(truncateVisible("你好世界", 4)).toBe("你…");
+    expect(visibleWidth("你好")).toBe(4);
+    expect(stripAnsi("\x1b[32mok\x1b[0m")).toBe("ok");
+    expect(truncateVisible("\x1b[32mhello\x1b[0m", 3)).toBe("\x1b[32mhe…");
+    expect(truncateVisible("anything", 0)).toBe("");
+  });
+
+  it("renderToolDiff produces +/- lines for edit_file and write_file", () => {
+    const edit = renderToolDiff(
+      "edit_file",
+      JSON.stringify({ path: "a.js", old_string: "x = 1", new_string: "x = 2" }),
+    );
+    expect(edit).toContain("--- a/a.js");
+    expect(edit).toContain("-x = 1");
+    expect(edit).toContain("+x = 2");
+
+    const write = renderToolDiff(
+      "write_file",
+      JSON.stringify({ path: "b.txt", content: "hello\nworld" }),
+    );
+    expect(write).toContain("+++ b/b.txt");
+    expect(write).toContain("+hello");
+    expect(write).toContain("+world");
+
+    const long = renderToolDiff(
+      "write_file",
+      JSON.stringify({
+        path: "big.txt",
+        content: Array.from({ length: 80 }, (_, i) => `l${i}`).join("\n"),
+      }),
+      10,
+    );
+    expect(long!.split("\n").length).toBe(10);
+    expect(long).toContain("more lines");
+
+    expect(renderToolDiff("read_file", JSON.stringify({ path: "a" }))).toBeUndefined();
+    expect(renderToolDiff("edit_file", "not json")).toBeUndefined();
+  });
+
+  it("matchCommands offers palette matches", () => {
+    expect(matchCommands("/")).toContain("/status");
+    expect(matchCommands("/fo")).toEqual(["/fork"]);
+    expect(matchCommands("hello")).toEqual([]);
+  });
+
+  it("renderToolTimeline shows ok/fail, diff and command output", () => {
+    const events = [
+      {
+        seq: 1,
+        ts: "",
+        traceId: "t",
+        type: "tool.called",
+        name: "edit_file",
+        args: '{"path":"a.js","old_string":"old","new_string":"new"}',
+        ok: true,
+        latencyMs: 5,
+      },
+      {
+        seq: 2,
+        ts: "",
+        traceId: "t",
+        type: "tool.called",
+        name: "run_command",
+        args: '{"command":"echo hi"}',
+        ok: false,
+        error: "exit 1",
+        latencyMs: 10,
+      },
+    ] as unknown as Parameters<typeof renderToolTimeline>[0];
+    const out = renderToolTimeline(events, { toolOutputs: ["", "hi"] });
+    expect(out).toContain("✓ edit_file a.js ok");
+    expect(out).toContain("-old");
+    expect(out).toContain("+new");
+    expect(out).toContain("✗ run_command echo hi failed: exit 1");
+    expect(out).toContain("$ echo hi");
+    expect(out).toContain("output: hi");
+  });
+});
+
+describe("likewater TUI (piped stdin)", () => {
+  it("plain input renders answer, tool timeline/diff and status bar", () => {
+    const res = runTui(["tui", "--no-color"], "把 hello 写进 hello.txt\n/quit\n");
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain("assistant> ");
+    expect(res.stdout).toContain("Done. Fake model has no reference solution script");
+    expect(res.stdout).toContain("tools:");
+    expect(res.stdout).toContain("✓ list_dir");
+    expect(res.stdout).toContain("summary: outcome success");
+    expect(res.stdout).toMatch(/\[status \| session \S+ \| outcome success .*tokens \d+ .*cost \$/);
+    expect(res.stdout).not.toContain("\x1b[");
+  }, 60000);
+
+  it("resumed session renders write_file diff and /fork without session is graceful", () => {
+    const empty = runTui(["tui", "--no-color"], "/fork\n/quit\n");
+    expect(empty.status, empty.stderr).toBe(0);
+    expect(empty.stdout).toContain("No active session");
+
+    const taskPath = path.join(root, "tasksets", "core-v0", "cf-sum-range", "task.yaml");
+    const run = spawnSync(
+      process.execPath,
+      [cliPath, "run", "--root", root, "--task", taskPath, "--json"],
+      {
+        cwd: root,
+        env: { ...process.env, LW_HOME: lwHome, LW_FAKE_MODEL: "1" },
+        encoding: "utf8",
+        timeout: 60000,
+      },
+    );
+    expect(run.status, run.stderr).toBe(0);
+    const payload = JSON.parse(run.stdout) as { sessionId: string };
+    expect(payload.sessionId).toBeTruthy();
+
+    const resumed = runTui(["-s", payload.sessionId, "--no-color"], "/quit\n");
+    expect(resumed.status, resumed.stderr).toBe(0);
+    expect(resumed.stdout).toContain(`Resumed session ${payload.sessionId}`);
+    expect(resumed.stdout).toContain("assistant> Done. Applied the reference solution files.");
+    expect(resumed.stdout).toContain("write_file sum.js ok");
+    expect(resumed.stdout).toContain("+++ b/sum.js");
+    expect(resumed.stdout).toContain("+");
+    expect(resumed.stdout).toMatch(/\[status \| session \S+ \| outcome success/);
+  }, 60000);
+
+  it("/help lists all commands including /fork and shortcuts; / lists palette", () => {
+    const res = runTui(["repl", "--no-color"], "/help\n/\n/status\n/quit\n");
+    expect(res.status, res.stderr).toBe(0);
+    for (const cmd of [
+      "/help",
+      "/status",
+      "/btw",
+      "/bg",
+      "/sessions",
+      "/fork",
+      "/theme",
+      "/quit",
+    ]) {
+      expect(res.stdout).toContain(cmd);
+    }
+    expect(res.stdout).toContain("--auto");
+    expect(res.stdout).toContain("--no-color");
+    expect(res.stdout).toContain("Commands:");
+    expect(res.stdout).toContain("no active session");
+  });
+
+  it("runs a task, /status, /btw, /fork and -c resumes the latest session", () => {
+    const res = runTui(
+      ["tui", "--no-color"],
+      '把 hello 写进 hello.txt\n/status\n/btw 这个任务要干什么\n/fork --text "另一个任务"\n/quit\n',
+    );
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain("outcome: success");
+    expect(res.stdout).toContain("tokens: input=");
+    expect(res.stdout).toContain("旁路回答");
+    expect(res.stdout).toContain("answer: ");
+    expect(res.stdout).toContain("sessionId: fork-");
+    expect(res.stdout).toContain("summary: outcome success");
+
+    const resumed = runTui(["-c", "--no-color"], "/status\n/quit\n");
+    expect(resumed.status, resumed.stderr).toBe(0);
+    expect(resumed.stdout).toContain("Resumed session fork-");
+    expect(resumed.stdout).toContain("outcome: success");
+    expect(resumed.stdout).toMatch(/\[status \| session fork-\S+ \| outcome success/);
+  }, 120000);
+
+  it("approval prompt rejects/accepts plain input", () => {
+    const rejected = runTui(["tui", "--no-color"], "do something\nn\n/quit\n", {
+      LW_TUI_APPROVAL: "1",
+    });
+    expect(rejected.status, rejected.stderr).toBe(0);
+    expect(rejected.stdout).toContain("Approve");
+    expect(rejected.stdout).toContain("Rejected: task not run.");
+    expect(fs.existsSync(path.join(lwHome, "sessions"))).toBe(false);
+
+    const accepted = runTui(["tui", "--no-color"], "do something\ny\n/quit\n", {
+      LW_TUI_APPROVAL: "1",
+    });
+    expect(accepted.status, accepted.stderr).toBe(0);
+    expect(accepted.stdout).toContain("Approve");
+    expect(accepted.stdout).toContain("assistant> ");
+    expect(accepted.stdout).toMatch(/\[status \| session \S+ \| outcome success/);
+  }, 120000);
+
+  it("LW_TUI_AUTO_APPROVE skips the approval prompt", () => {
+    const res = runTui(["tui"], "do something\n/quit\n", { LW_TUI_AUTO_APPROVE: "1" });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).not.toContain("Approve");
+    expect(res.stdout).toContain("assistant> ");
+  }, 60000);
+
+  it("/sessions lists stored sessions and /theme toggles color", () => {
+    const res = runTui(["tui"], "hello\n/sessions\n/theme off\n/theme\n/quit\n", {
+      LW_TUI_AUTO_APPROVE: "1",
+    });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain("updatedAt");
+    expect(res.stdout).toContain("theme: color off");
+    expect(res.stdout).toContain("theme: color on");
+    expect(res.stdout).toContain("\x1b[36myou>");
+  }, 60000);
+});

@@ -225,30 +225,51 @@ LW_CASSETTE=replay LW_CASSETTE_FILE=tests/fixtures/cassettes/my-run.json \
 
 Cassette 按请求内容哈希保存 request/response JSON；回放不需要 key 和网络。
 
-## REPL
+## 交互式 TUI（REPL）
 
 ```sh
-likewater            # 无参数直接进入 REPL
-likewater repl       # 等价写法
+likewater                 # 无参数直接进入 TUI
+likewater tui             # 等价写法
+likewater repl            # 等价写法
+likewater tui -c          # 继续最近的会话
+likewater tui -s <id>     # 继续指定会话
+likewater tui --auto      # 自动批准（等同 LW_TUI_AUTO_APPROVE=1）
+likewater tui --no-color  # 关闭 ANSI 颜色（也可 NO_COLOR=1 或 /theme off）
 ```
 
-REPL 支持管道输入（不需要 TTY）。提示符为 `likewater> `，每次操作后打印状态行：
+TUI 支持管道输入（不需要真实 TTY），提示符为 `likewater> `。每次普通输入执行任务后，会渲染：
+
+- **对话视图**：`you> ...` 用户消息、`assistant> ...` 助手最终答案（`run --text`/`--json` 也新增 `answer` 字段/`answer: ...` 行）；
+- **工具时间线**：`✓ tool ok (Nms)` / `✗ tool failed: ...` / `✗ tool rejected: ...`，`edit_file`/`write_file` 生成简短 unified diff（+/- 行，最多 40 行），`run_command` 显示命令与输出摘要；
+- **耗时要摘要**：`summary: outcome ... · turns ... · cost $...`；
+- **状态栏**（每次刷新/按行打印）：
 
 ```text
-[status | session <id> | outcome <outcome> | turns <n> | cost $<usd> | context <pct>%]
+[status | session <id> | outcome <outcome> | turns <n> | tokens <total> | cost $<usd> | context <pct>%]
 # 尚无会话时：
 [status | no active session]
 ```
 
-REPL 命令：
+### 命令面板与快捷键
 
-- `/help` — 显示命令帮助
+输入 `/` 单独一行显示命令列表，输入 `/f` 等前缀会提示匹配的命令。
+
+- `/help` — 显示命令与快捷键帮助
 - `/status` — 当前（最近）会话的状态明细：id、outcome、turns、tokens、costUsd
 - `/btw <问题>` — 对当前会话提旁路问题（需先跑过任务）
 - `/bg <文本>` — 以 `run --text <文本> --bg` 启动后台任务
 - `/sessions` — 列出已存储会话
-- `/quit`（或 `/exit`）— 退出 REPL
+- `/fork [turn] [--model x] [--harness h] [--text "..."]` — 从当前会话（可选第 N 轮）分叉并执行
+- `/theme [on|off]` — 切换 ANSI 颜色
+- `/quit`（或 `/exit`、Ctrl+C / Ctrl+D）— 退出 TUI
 - 其它非 `/` 开头的输入 — 当作任务描述执行（等价于 `likewater run --text <文本>`），成功后成为当前会话
+
+### 审批流与边界
+
+- TUI 对普通输入（可能编辑文件/执行命令）和 `/fork` 默认请求确认：TTY 下提示 `Approve ...? [y/N]` 并从 stdin 读取；`n`/空行拒绝，`y`/`yes` 接受。
+- 非交互管道默认不弹确认（保持脚本/测试可用）；设置 `LW_TUI_AUTO_APPROVE=1` 或 `--auto` 自动批准，`--auto` 同时映射为 `--allow-irreversible`；设置 `LW_TUI_APPROVAL=1` 可在管道中强制弹出确认（用于测试拒绝/接受路径）。
+- 输出会按终端列宽（`columns`）截断（CJK 按 2 列计），非 TTY 不截断、不崩溃。
+- 边界说明：审批确认在 TUI 层于执行前完成（整次运行粒度），不会拦截单次 `run` 内部的每个工具调用；如需逐工具审批仍需在 runtime 层增加审批回调。
 
 ## 会话：后台、fork 与 btw
 

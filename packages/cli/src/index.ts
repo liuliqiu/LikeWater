@@ -63,6 +63,7 @@ import {
   sessionsDir,
 } from "./sessions.js";
 import { createTextTaskDir, persistTextTaskDir } from "./text-task.js";
+import { lastAssistantAnswer } from "./tui.js";
 
 interface ParsedArgs {
   positional: string[];
@@ -189,6 +190,7 @@ const VALUE_FLAGS = new Set([
   "context-mode",
   "at",
   "config",
+  "session",
 ]);
 
 const _BOOLEAN_ONLY_FLAGS = new Set([
@@ -198,6 +200,9 @@ const _BOOLEAN_ONLY_FLAGS = new Set([
   "no-report",
   "no-score",
   "allow-irreversible",
+  "auto",
+  "no-color",
+  "continue",
   "help",
   "version",
   "force",
@@ -232,6 +237,17 @@ function parseArgs(argv: string[]): ParsedArgs {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === undefined) break;
+    if (arg === "-c" || arg === "--continue") {
+      flags.continue = true;
+      continue;
+    }
+    if (arg === "-s" || arg === "--session") {
+      const next = argv[i + 1];
+      if (next === undefined) throw new Error(`Missing value for ${arg}`);
+      flags.session = next;
+      i += 1;
+      continue;
+    }
     if (arg.startsWith("--")) {
       const body = arg.slice(2);
       const eq = body.indexOf("=");
@@ -607,7 +623,7 @@ async function cmdRun(
       harnessId: harnessIdFlag,
       dryRun: flagBool(parsed, "dry-run"),
       noReport: flagBool(parsed, "no-report"),
-      allowIrreversible: flagBool(parsed, "allow-irreversible"),
+      allowIrreversible: flagBool(parsed, "allow-irreversible") || flagBool(parsed, "auto"),
       reporterMode: reporterFlag as "auto" | "deterministic" | undefined,
       contextMode: contextModeFlag as "on" | "off" | undefined,
       recompute: !flagBool(parsed, "no-score"),
@@ -641,6 +657,15 @@ async function cmdRun(
   const tokens = sumModelTokens(result.events);
   const sessionFile = path.join(result.runDir, "session.json");
   const sessionPath = fs.existsSync(sessionFile) ? sessionFile : undefined;
+  let answer: string | undefined;
+  try {
+    const persisted = JSON.parse(fs.readFileSync(persistedSession.sessionFile, "utf8")) as {
+      messages?: Parameters<typeof lastAssistantAnswer>[0];
+    };
+    if (persisted.messages) answer = lastAssistantAnswer(persisted.messages);
+  } catch {
+    // Best-effort answer extraction.
+  }
   const payload = {
     traceId: result.traceId,
     outcome: result.outcome,
@@ -654,6 +679,7 @@ async function cmdRun(
     ...(sessionPath ? { sessionFile: sessionPath } : {}),
     sessionId: persistedSession.id,
     sessionDir: path.dirname(persistedSession.sessionFile),
+    ...(answer !== undefined ? { answer } : {}),
   };
   if (bgSessionId) {
     const dir = sessionDirFor(bgSessionId, process.env);
@@ -681,6 +707,9 @@ async function cmdRun(
   if (jsonOutput) {
     console.log(JSON.stringify(payload, null, 2));
     return;
+  }
+  if (answer !== undefined) {
+    console.log(`answer: ${answer}`);
   }
   console.log(`traceId: ${result.traceId}`);
   console.log(`trace: ${result.tracePath}`);
@@ -1384,9 +1413,14 @@ function printHelp(): void {
   console.log(`likewater — LikeWater P1 CLI
 
 Usage:
-  likewater [repl]                       Interactive REPL (no arguments enters REPL);
-                                         reads lines from stdin, supports /help /status
-                                         /btw /bg /sessions /quit, plain text runs a task
+  likewater [tui|repl] [--auto] [-c] [-s <id>] [--no-color]
+                                         Interactive TUI (no arguments enters TUI);
+                                         reads lines from stdin, renders answer + tool
+                                         timeline/diffs + status bar; supports /help /status
+                                         /btw /bg /sessions /fork /theme /quit, plain text
+                                         runs a task; -c continues latest, -s <id> resumes;
+                                         --auto auto-approves edits/commands (also
+                                         LW_TUI_AUTO_APPROVE=1), --no-color disables ANSI
   likewater init     [dir] [--force]
   likewater estimate --task <task.yaml> [--json]
   likewater run      --task <task.yaml> [--model m] [--harness h] [--dry-run]
@@ -1467,12 +1501,17 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         env: process.env,
         configPath: flagString(parsed, "config"),
       }).env,
+      sessionId: flagString(parsed, "session"),
+      continueLatest: flagBool(parsed, "continue"),
+      auto: flagBool(parsed, "auto"),
+      color: !flagBool(parsed, "no-color"),
     });
   }
   maybePrintFirstRunHint(parsed);
   const [cmd, sub] = parsed.positional;
   switch (cmd) {
-    case "repl": {
+    case "repl":
+    case "tui": {
       const rootDir = resolveRoot(parsed);
       return runRepl({
         rootDir,
@@ -1481,6 +1520,10 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
           env: process.env,
           configPath: flagString(parsed, "config"),
         }).env,
+        sessionId: flagString(parsed, "session"),
+        continueLatest: flagBool(parsed, "continue"),
+        auto: flagBool(parsed, "auto"),
+        color: !flagBool(parsed, "no-color"),
       });
     }
     case "init":
