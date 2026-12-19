@@ -52,8 +52,8 @@ export function lintHarness(spec: HarnessSpec, options: CompileHarnessOptions = 
       );
     }
   }
-  if (spec.maxTurns > 50) {
-    issues.push(`maxTurns ${spec.maxTurns} exceeds limit 50`);
+  if (spec.maxTurns > 100) {
+    issues.push(`maxTurns ${spec.maxTurns} exceeds limit 100`);
   }
   if (spec.level === "tight" && (!spec.steps || spec.steps.length === 0)) {
     issues.push("tight harness must define at least one step");

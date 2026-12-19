@@ -1,0 +1,30 @@
+id: selfdev-h1-long-harness
+kind: feature
+difficulty: 2
+input: |
+  在 LikeWater 仓库做一个小准备任务（最多 50 轮；读必要文件后尽快动手，不要逐条验证所有命令）：
+  1. 新增 `harnesses/execute-opencode@2.yaml`：以 `harnesses/execute-opencode@1.yaml` 为基础（同样的 id: execute-opencode、level、systemTemplate、tools、escalationPolicy 等），version 改为 2，`maxTurns: 100`，createdBy 保持 hand（或合法值），notes 说明 100 轮长任务版本。
+  2. 刷新 `harnesses/index.json`（用 HarnessLibrary.rebuildIndex() 或手动加条目，格式与现有条目一致，updatedAt 更新）。
+  3. 修改 `packages/meta/src/harness-tuning.ts`：`MAX_TURNS_CAP` 从 50 提高到 100（TURNS_STEP 不变）。
+  4. 更新/补充测试：HarnessLibrary 能加载 `execute-opencode@2` 且 maxTurns=100；harness-tuning 的 cap 测试若断言 50 就改为 100，并覆盖能升到 100。
+  5. README 的 harness 部分加一句：execute-opencode@2 为 100 轮长任务 harness。
+  6. 最后跑 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 确保全绿（当前 267 tests）。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 0.5
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

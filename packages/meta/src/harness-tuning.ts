@@ -20,7 +20,7 @@ export interface ProposeHarnessTuningOptions {
 }
 
 const RECENT_WINDOW = 20;
-const MAX_TURNS_CAP = 50;
+const MAX_TURNS_CAP = 100;
 const TURNS_STEP = 10;
 
 const TOOL_FAILURES_HINT =

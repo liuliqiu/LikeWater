@@ -117,7 +117,7 @@ describe("likewater CLI e2e (FakeModel, offline)", () => {
     for (const id of ["execute-opencode", "execute-pi", "execute-freehand"]) {
       expect(list.stdout).toContain(id);
     }
-    expect(list.stdout.split("\n").filter((line) => line.trim().length > 0)).toHaveLength(8);
+    expect(list.stdout.split("\n").filter((line) => line.trim().length > 0)).toHaveLength(9);
 
     const show = runCli(["harness", "show", "execute-medium@1", "--root", root]);
     expect(show.status).toBe(0);
