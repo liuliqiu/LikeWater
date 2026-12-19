@@ -34,9 +34,46 @@ likewater --version              # 打印 CLI 版本（0.1.0）
 likewater --help                 # 查看全部子命令与参数
 ```
 
-首次运行真实模型命令（`run`/`estimate`/`eval`/`harness tune`）时，如果当前目录/仓库根目录没有 `.env`，也没有任何 `*_API_KEY`/`*_BASE_URL` 环境变量，CLI 会在 stderr 打印**首次使用提示**（告知如何配置 `.env`、如何用 `likewater models list` 查看所需环境变量、如何用 `LW_FAKE_MODEL=1` 离线演示）。设置 `LW_NO_FIRST_RUN_CHECK=1` 可关闭提示。
+首次运行真实模型命令（`run`/`estimate`/`eval`/`harness tune`）时，如果当前目录/仓库根目录没有 `.env`（或项目 `.likewater/.env`），也没有个人配置凭据/任何 `*_API_KEY`/`*_BASE_URL` 环境变量，CLI 会在 stderr 打印**首次使用提示**（告知如何用 `likewater config init` 创建个人配置目录、如何配置 `.env`、如何用 `likewater models list` 查看所需环境变量与凭据来源、如何用 `LW_FAKE_MODEL=1` 离线演示）。设置 `LW_NO_FIRST_RUN_CHECK=1` 可关闭提示。
 
 ## 配置
+
+### 个人配置目录（每用户，跨项目复用）
+
+不再需要每个项目都放一份 `.env`。LikeWater 支持每用户配置目录：
+
+- Linux/macOS：`$XDG_CONFIG_HOME/likewater/`（未设置 `XDG_CONFIG_HOME` 时为 `~/.config/likewater/`）
+- Windows：`%APPDATA%\likewater\`
+
+目录内两个文件：
+
+- `config.yaml`：非敏感的配置模板/说明（不要放密钥）；
+- `credentials.env`：密钥与 base URL（模式 `0600`，仅当前用户可读写）。
+
+初始化（可重复运行，已存在的文件不会被覆盖，权限会被重新校正）：
+
+```sh
+likewater config init
+```
+
+该命令创建目录（`0700`）与模板文件、确保 `credentials.env` 为 `0600` 并检查/报告权限，然后打印生成路径与下一步提示。之后把 provider 的 base URL / API key 填进 `credentials.env` 即可在所有项目复用。
+
+### 凭据加载与优先级
+
+CLI 会把下列来源合并成一个有效环境，**冲突时高优先级覆盖低优先级**（高 → 低）：
+
+1. `--config <file>`：显式指定的 env 文件（全局参数，最高优先级；文件不存在会报错）
+2. 项目 `<root>/.likewater/.env`（`likewater init` 生成的项目级凭据）
+3. 仓库/根 `<root>/.env`
+4. 个人配置目录 `credentials.env`
+5. 进程环境变量（最低优先级，作为兜底）
+
+`run`/`estimate`/`eval`/`harness tune` 的 Pipeline、`models list` 的模型可用性、以及 fork/btw/REPL 都使用这份合并后的 env。`--config` 是全局参数，例如：
+
+```sh
+likewater --config ./secrets.env models list
+likewater --config ./secrets.env run --task tasksets/core-v0/cf-sum-range/task.yaml
+```
 
 ### `.env`
 
@@ -58,7 +95,7 @@ LW_FAKE_MODEL=1
 LW_HOME=/path/to/likewater-home
 ```
 
-`.env` 会从解析出的仓库根目录加载（`init` 生成的 `.likewater/.env` 同样生效）。key 与 base URL **只从环境变量读取，不进仓库**；`models.yaml` 只保存环境变量名。只配阿里云一组时，`deepseek-flash-direct` 会因缺 `DEEPSEEK_*` 被标为不可用并自动剔除，不影响主力模型运行。
+`.env` 会从解析出的仓库根目录加载（`init` 生成的 `.likewater/.env` 同样生效），并与个人配置目录 `credentials.env` 及进程环境按上述优先级合并。key 与 base URL **只从环境变量/个人凭据读取，不进仓库**；`models.yaml` 只保存环境变量名。只配阿里云一组时，`deepseek-flash-direct` 会因缺 `DEEPSEEK_*` 被标为不可用并自动剔除，不影响主力模型运行。
 
 ### 多 provider：`models/models.yaml`
 
@@ -74,11 +111,14 @@ LW_HOME=/path/to/likewater-home
 likewater models list
 ```
 
-输出每个模型的 id、tier、provider、服务商模型名、凭据是否齐全（`ready`/`missing`）以及缺失的 env 名（不打印 key）。缺凭据不会崩溃：路由与评测自动剔除不可用模型并向 stderr 打警告；只有全部模型都不可用时才报错。`LW_FAKE_MODEL=1` 演示模式不需要任何凭据。
+输出每个模型的 id、tier、provider、服务商模型名、凭据是否齐全（`ready`/`missing`）、缺失的 env 名以及 `source` 凭据来源列（`flag/--config`、`project .likewater/.env`、`root .env`、`personal config`、`process env`，不打印 key；多个来源都用 `+` 连接）。缺凭据不会崩溃：路由与评测自动剔除不可用模型并向 stderr 打警告；只有全部模型都不可用时才报错。`LW_FAKE_MODEL=1` 演示模式不需要任何凭据。
 
 ## 快速开始
 
 ```sh
+# 0) （可选）初始化每用户个人配置目录，凭据可跨项目复用
+likewater config init
+
 # 1) 初始化一个项目（生成 <dir>/.likewater/：context.yaml、config.yaml、
 #    scoring/scoring.yaml、models/models.yaml、.env.example、harnesses/、tasks/hello/）
 likewater init
@@ -129,7 +169,8 @@ turns: 3
 | `likewater score recompute [--from data/reports.jsonl]`                                                                                                                                              | 从报告聚合重算 `data/scores/models.json` 与 `data/calibration.json`                                                                     |
 | `likewater score show [--task-class k]`                                                                                                                                                              | 查看模型评分表（static/measured/blended）                                                                                               |
 | `likewater calibration show [--kind k]`                                                                                                                                                              | 查看按任务 kind 的难度/成本/延迟校准误差                                                                                                |
-| `likewater models list`                                                                                                                                                                              | 列出模型及其凭据状态、缺失 env                                                                                                          |
+| `likewater models list`                                                                                                                                                                              | 列出模型及其凭据状态、缺失 env、凭据来源（source）                                                                                      |
+| `likewater config init`                                                                                                                                                                              | 创建个人配置目录（`$XDG_CONFIG_HOME/likewater/` 或 `%APPDATA%\likewater\`）：`config.yaml` + `credentials.env`（0600），可重复运行      |
 | `likewater harness list`                                                                                                                                                                             | 列出 harness 库（id、version、level、createdBy、target）                                                                                |
 | `likewater harness show <id[@version]>`                                                                                                                                                              | 查看编译后的 harness spec、slots 与允许的工具                                                                                           |
 | `likewater harness tune <harnessId>`                                                                                                                                                                 | 根据评分/校准提出并保存 harness 调优版本（需要凭据或 `LW_FAKE_MODEL=1`）                                                                |
@@ -149,7 +190,7 @@ turns: 3
 | `likewater replay --trace <jsonl>`                                                                                                                                                                   | 回放 trace：摘要、总模型成本、outcome、observedDifficulty、attribution                                                                  |
 | `likewater init [dir] [--force]`                                                                                                                                                                     | 初始化 `.likewater/` 项目（含 hello 任务与最小配置）                                                                                    |
 
-全局选项：`--root <dir>` 覆盖仓库根目录（优先级：`--root` > `LW_ROOT` > 最近包含 `.likewater/` 或 `models/models.yaml` 的祖先目录 > 当前目录）；`--help`；`-v, --version`。
+全局选项：`--root <dir>` 覆盖仓库根目录（优先级：`--root` > `LW_ROOT` > 最近包含 `.likewater/` 或 `models/models.yaml` 的祖先目录 > 当前目录）；`--config <file>` 指定显式 env 凭据文件（优先级：`--config` > `<root>/.likewater/.env` > `<root>/.env` > 个人配置 `credentials.env` > 进程环境变量）；`--help`；`-v, --version`。
 
 **FakeModel 模式**：`LW_FAKE_MODEL=1` 对整条链路生效；`--model fake:<configured-id>`（或 `--model fake`）只对本次运行生效。
 
@@ -371,7 +412,7 @@ pnpm typecheck                   # 全部包 + 根 tsconfig 类型检查
 pnpm verify                      # build + test + typecheck + biome check 一条龙
 ```
 
-当前共 269 个 vitest 测试，覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、自定义工具加载、context_tool 压缩/检索/驱逐、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter 本地 mock 服务与 cassette 回放、taskset 参考解、eval 矩阵、CLI init/REPL/会话/后台/fork/btw 与 `models list`。
+当前共 285 个 vitest 测试，覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、自定义工具加载、context_tool 压缩/检索/驱逐、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter 本地 mock 服务与 cassette 回放、taskset 参考解、eval 矩阵、CLI init/REPL/会话/后台/fork/btw、个人配置 `config init`/凭据优先级/`--config` 与 `models list`。
 
 ## 已知限制
 

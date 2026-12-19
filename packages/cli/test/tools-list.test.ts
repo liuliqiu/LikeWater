@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanupTempRoot, createTempRoot, REPO_ROOT } from "../../../tests/helpers/temp-root.js";
@@ -9,6 +10,8 @@ let cliPath: string;
 
 function runCli(args: string[]) {
   const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
+  cleanEnv.XDG_CONFIG_HOME = path.join(os.tmpdir(), "lw-test-xdg-empty");
+  cleanEnv.APPDATA = path.join(os.tmpdir(), "lw-test-appdata-empty");
   delete cleanEnv.LW_FAKE_MODEL;
   return spawnSync(process.execPath, [cliPath, ...args], {
     cwd: root,

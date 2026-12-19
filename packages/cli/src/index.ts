@@ -44,6 +44,13 @@ import {
   writeBackgroundStatus,
 } from "./background.js";
 import { runBtw } from "./btw.js";
+import {
+  type CredentialSource,
+  credentialSourcesForModel,
+  formatPersonalInitSummary,
+  initPersonalConfig,
+  loadEffectiveEnv,
+} from "./config.js";
 import { isDirectRun } from "./direct-run.js";
 import { createForkSession } from "./fork.js";
 import { formatInitSummary, initProject } from "./init.js";
@@ -113,7 +120,19 @@ function hasEnvCredentials(env: NodeJS.ProcessEnv): boolean {
   );
 }
 
-function hasFirstRunConfig(parsed: ParsedArgs): boolean {
+function effectiveEnv(parsed: ParsedArgs): ReturnType<typeof loadEffectiveEnv> {
+  return loadEffectiveEnv({
+    rootDir: resolveRoot(parsed),
+    env: process.env,
+    configPath: flagString(parsed, "config"),
+    allowMissingConfig: true,
+  });
+}
+
+function hasFirstRunConfig(
+  parsed: ParsedArgs,
+  effective: ReturnType<typeof loadEffectiveEnv>,
+): boolean {
   const roots = new Set<string>([process.cwd()]);
   try {
     roots.add(resolveRoot(parsed));
@@ -122,8 +141,13 @@ function hasFirstRunConfig(parsed: ParsedArgs): boolean {
   }
   for (const dir of roots) {
     if (fs.existsSync(path.join(dir, ".env"))) return true;
+    if (fs.existsSync(path.join(dir, ".likewater", ".env"))) return true;
   }
-  return hasEnvCredentials(process.env);
+  const personalInfo = effective.files.find((file) => file.label === "personal config");
+  if (personalInfo && personalInfo.loadedKeys > 0) return true;
+  const configInfo = effective.files.find((file) => file.label === "flag/--config");
+  if (configInfo && configInfo.loadedKeys > 0) return true;
+  return hasEnvCredentials(effective.env);
 }
 
 function maybePrintFirstRunHint(parsed: ParsedArgs): void {
@@ -131,14 +155,17 @@ function maybePrintFirstRunHint(parsed: ParsedArgs): void {
   const [cmd, sub] = parsed.positional;
   if (!commandNeedsCredentials(cmd, sub)) return;
   if (envFlagEnabled("LW_FAKE_MODEL")) return;
-  if (hasFirstRunConfig(parsed)) return;
+  const effective = effectiveEnv(parsed);
+  if (hasFirstRunConfig(parsed, effective)) return;
+  const personalDir = effective.personal.dir;
   console.error(
     [
-      "首次使用提示：未检测到 .env 或模型凭据，真实模型命令可能无法运行。",
-      "  1) 复制 .env.example 为 .env（或在仓库根目录/当前目录放置 .env）并填入对应 provider 的 base URL 与 API key；",
-      "  2) 运行 `likewater models list` 查看每个模型需要哪些环境变量；",
+      "首次使用提示：未检测到项目 .env、个人凭据或模型凭据，真实模型命令可能无法运行。",
+      `  1) 运行 \`likewater config init\` 创建个人配置目录（${personalDir}/）并在 credentials.env 填入 provider base URL 与 API key；`,
+      "     或复制 .env.example 为 .env（或在项目 .likewater/.env、当前目录放置 .env）；",
+      "  2) 运行 `likewater models list` 查看每个模型需要的环境变量与凭据来源；",
       "  3) 只想离线演示可设置 LW_FAKE_MODEL=1（例如 `LW_FAKE_MODEL=1 likewater run --task <task.yaml>`）。",
-      "  （设置 LW_NO_FIRST_RUN_CHECK=1 可关闭此提示。）",
+      "  （可用 --config <file> 指定显式 env 文件；设置 LW_NO_FIRST_RUN_CHECK=1 可关闭此提示。）",
     ].join("\n"),
   );
 }
@@ -161,6 +188,7 @@ const VALUE_FLAGS = new Set([
   "root",
   "context-mode",
   "at",
+  "config",
 ]);
 
 const _BOOLEAN_ONLY_FLAGS = new Set([
@@ -248,15 +276,13 @@ function cmdInit(parsed: ParsedArgs): void {
   console.log(formatInitSummary(result, parsed.positional[1]));
 }
 
-function maybeLoadEnv(rootDir: string): void {
-  const envPath = path.join(rootDir, ".env");
-  if (fs.existsSync(envPath) && typeof process.loadEnvFile === "function") {
-    try {
-      process.loadEnvFile(envPath);
-    } catch {
-      // Ignore malformed .env; real env vars still work.
-    }
+function cmdConfig(parsed: ParsedArgs): void {
+  const sub = parsed.positional[1];
+  if (sub !== "init") {
+    throw new Error("config requires subcommand init");
   }
+  const result = initPersonalConfig({ env: process.env });
+  console.log(formatPersonalInitSummary(result));
 }
 
 function parseModelFlag(modelFlag: string | undefined): { modelId?: string; fake: boolean } {
@@ -272,8 +298,11 @@ function parseModelFlag(modelFlag: string | undefined): { modelId?: string; fake
 
 function createPipeline(parsed: ParsedArgs, extraFake = false): Pipeline {
   const rootDir = resolveRoot(parsed);
-  maybeLoadEnv(rootDir);
-  const env = process.env;
+  const { env } = loadEffectiveEnv({
+    rootDir,
+    env: process.env,
+    configPath: flagString(parsed, "config"),
+  });
   const fakeEnv = ["1", "true", "yes"].includes((env.LW_FAKE_MODEL ?? "").trim().toLowerCase());
   return new Pipeline({ rootDir, env, fake: extraFake || fakeEnv });
 }
@@ -300,8 +329,6 @@ function printEstimate(estimate: Awaited<ReturnType<Pipeline["estimateTask"]>>):
 async function cmdEstimate(parsed: ParsedArgs): Promise<void> {
   const taskPath = flagString(parsed, "task");
   if (!taskPath) throw new Error("estimate requires --task <task.yaml>");
-  const rootDir = resolveRoot(parsed);
-  maybeLoadEnv(rootDir);
   const pipeline = createPipeline(parsed);
   const { task, taskDir } = loadTaskFile(path.resolve(taskPath));
   const estimate = await pipeline.estimateTask(task, taskDir);
@@ -903,7 +930,6 @@ async function cmdStop(parsed: ParsedArgs): Promise<number> {
 
 function cmdScoreRecompute(parsed: ParsedArgs): void {
   const rootDir = resolveRoot(parsed);
-  maybeLoadEnv(rootDir);
   const from = flagString(parsed, "from");
   const result = recomputeScores(rootDir, {
     reportsPath: from ? path.resolve(from) : undefined,
@@ -916,7 +942,6 @@ function cmdScoreRecompute(parsed: ParsedArgs): void {
 
 function cmdScoreShow(parsed: ParsedArgs): void {
   const rootDir = resolveRoot(parsed);
-  maybeLoadEnv(rootDir);
   let scores = loadModelScores(rootDir);
   if (!scores) {
     recomputeScores(rootDir);
@@ -953,7 +978,6 @@ function cmdScoreShow(parsed: ParsedArgs): void {
 
 function cmdCalibrationShow(parsed: ParsedArgs): void {
   const rootDir = resolveRoot(parsed);
-  maybeLoadEnv(rootDir);
   let calibration = loadCalibration(rootDir);
   if (!calibration && fs.existsSync(repoPaths(rootDir).reportsJsonl)) {
     recomputeScores(rootDir);
@@ -981,13 +1005,28 @@ function cmdCalibrationShow(parsed: ParsedArgs): void {
   }
 }
 
+function sourceLabel(sources: CredentialSource[]): string {
+  return sources.length > 0 ? sources.join(" + ") : "-";
+}
+
 function cmdModelsList(parsed: ParsedArgs): void {
   const rootDir = resolveRoot(parsed);
-  maybeLoadEnv(rootDir);
+  const effective = loadEffectiveEnv({
+    rootDir,
+    env: process.env,
+    configPath: flagString(parsed, "config"),
+  });
   const config = loadModelsConfig(path.join(rootDir, "models", "models.yaml"));
-  const headers = ["id", "tier", "provider", "model", "credentials", "missing env"];
+  const headers = ["id", "tier", "provider", "model", "credentials", "missing env", "source"];
   const rows = config.models.map((model) => {
-    const availability = getModelAvailability(model, process.env);
+    const availability = getModelAvailability(model, effective.env);
+    const sources = credentialSourcesForModel(
+      {
+        baseUrlEnv: availability.baseUrlEnv,
+        apiKeyEnv: availability.apiKeyEnv,
+      },
+      effective,
+    );
     return [
       model.id,
       model.tier ?? "-",
@@ -995,6 +1034,7 @@ function cmdModelsList(parsed: ParsedArgs): void {
       model.model,
       availability.available ? "ready" : "missing",
       availability.available ? "-" : availability.missingEnv.join(", "),
+      sourceLabel(sources),
     ];
   });
   const widths = headers.map((header, index) =>
@@ -1063,8 +1103,11 @@ async function cmdEvalRun(parsed: ParsedArgs): Promise<void> {
   if (!matrixPath) throw new Error("eval run requires --matrix <matrix.yaml>");
   if (!outDir) throw new Error("eval run requires --out <dir>");
   const rootDir = resolveRoot(parsed);
-  maybeLoadEnv(rootDir);
-  const env = process.env;
+  const { env } = loadEffectiveEnv({
+    rootDir,
+    env: process.env,
+    configPath: flagString(parsed, "config"),
+  });
   const fakeEnv = ["1", "true", "yes"].includes((env.LW_FAKE_MODEL ?? "").trim().toLowerCase());
   const matrix = loadMatrix(path.resolve(matrixPath));
   console.log(
@@ -1258,7 +1301,11 @@ async function cmdFork(parsed: ParsedArgs): Promise<void> {
     source,
     sourceId: session.id,
     rootDir,
-    env: process.env,
+    env: loadEffectiveEnv({
+      rootDir,
+      env: process.env,
+      configPath: flagString(parsed, "config"),
+    }).env,
     atTurn,
     modelId: modelFlag.modelId,
     harnessId: harnessIdFlag,
@@ -1278,6 +1325,7 @@ async function cmdFork(parsed: ParsedArgs): Promise<void> {
     "reporter",
     "context-mode",
     "allow-irreversible",
+    "config",
   ]) {
     const value = parsed.flags[name];
     if (value !== undefined) flags[name] = value;
@@ -1297,7 +1345,6 @@ async function cmdBtw(parsed: ParsedArgs): Promise<void> {
   if (!question)
     throw new Error('btw requires a non-empty question: likewater btw <sessionId> "<question>"');
   const rootDir = resolveRoot(parsed);
-  maybeLoadEnv(rootDir);
   const modelFlag = parseModelFlag(flagString(parsed, "model"));
   const record = await runBtw({
     sessionId: id,
@@ -1355,6 +1402,7 @@ Usage:
   likewater score show [--task-class k]
   likewater calibration show [--kind k]
   likewater models list
+  likewater config init                  Create personal config dir with config.yaml + credentials.env (0600)
   likewater harness list
   likewater harness show <id[@version]>
   likewater harness tune <harnessId>
@@ -1378,6 +1426,7 @@ Usage:
 Global options:
   --root <dir>   Override repository root (priority: --root > LW_ROOT > nearest ancestor
                  containing .likewater/ or models/models.yaml > cwd)
+  --config <f>   Explicit env file with provider credentials (highest precedence)
   --help         Show this help
   -v, --version  Show version
 
@@ -1410,15 +1459,35 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     return 0;
   }
   if (parsed.positional.length === 0) {
-    return runRepl({ rootDir: resolveRoot(parsed) });
+    const rootDir = resolveRoot(parsed);
+    return runRepl({
+      rootDir,
+      env: loadEffectiveEnv({
+        rootDir,
+        env: process.env,
+        configPath: flagString(parsed, "config"),
+      }).env,
+    });
   }
   maybePrintFirstRunHint(parsed);
   const [cmd, sub] = parsed.positional;
   switch (cmd) {
-    case "repl":
-      return runRepl({ rootDir: resolveRoot(parsed) });
+    case "repl": {
+      const rootDir = resolveRoot(parsed);
+      return runRepl({
+        rootDir,
+        env: loadEffectiveEnv({
+          rootDir,
+          env: process.env,
+          configPath: flagString(parsed, "config"),
+        }).env,
+      });
+    }
     case "init":
       cmdInit(parsed);
+      return 0;
+    case "config":
+      cmdConfig(parsed);
       return 0;
     case "estimate":
       await cmdEstimate(parsed);
