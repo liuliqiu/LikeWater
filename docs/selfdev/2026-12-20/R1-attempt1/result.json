@@ -1,0 +1,14 @@
+{
+  "task": "R1-attempt1",
+  "traceId": "run-20261219231323-7f12e1",
+  "outcome": "aborted",
+  "turns": 40,
+  "tokens": {
+    "input": 2486439,
+    "output": 108805
+  },
+  "costUsd": 0.826721,
+  "latencyMs": 776426,
+  "accepted": false,
+  "note": "aborted at $0.80 cap after 40 turns exploring/verifying; README unchanged; retried as R1b"
+}

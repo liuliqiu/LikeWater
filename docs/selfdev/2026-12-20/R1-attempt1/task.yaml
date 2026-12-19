@@ -1,0 +1,33 @@
+id: selfdev-20261220-readme-update
+kind: docs
+difficulty: 2
+input: |
+  更新 LikeWater 仓库的 README.md，使其与当前 main（含最近新增的 TUI、ACP agent、stats、个人配置目录、模型可靠性重试/超时/熔断、100 轮 harness、331 tests 等）完全一致、可操作、没有过时表述。最多 50 轮；**只改 README.md**（除非文档里某条命令确实写错，必须先改文档匹配实际实现，不要改功能代码）。读必要文件后尽快动手；不要全仓 grep、不要读 docs/selfdev 大文件；grep 限定 path；不要跑真实模型/付费调用。预算上限 $0.8。
+
+  要求：
+  1. 先读 README.md 和 `packages/cli/src/index.ts` 的 printHelp/usage 文本（可用 grep 取 help 文本），对照当前 CLI 子命令/参数；核查 README 主要章节是否准确。
+  2. 必须修复的过时点：
+     - 开头简介仍写“P2/P3（harness 动态生成、小模型打分路由、ACP 委派、Web/UI）尚未实现”，但现在已经实现了 ACP agent（Phase A）、TUI/REPL、stats、context_tool、config 个人目录、模型可靠性等；重写简介与特性一览，准确区分已实现/未实现（ACP Phase B 委派、容器隔离等未做）。
+     - 确认目录/章节覆盖：简介与特性、安装（Node >=22、npm i -g/npx、本地 pnpm build + npm link/pnpm exec）、配置（个人配置目录、优先级、.env 示例、models list、可靠性 env 重试/超时/熔断）、快速开始（init/run --task/--text/--json）、命令参考（含 tui/repl、stats、acp、config init、sessions/ps/status/attach/stop/fork/btw/show、harness、tools、eval、replay、score/calibration/models）、TUI（命令面板/快捷键/审批边界/--auto/--no-color）、上下文与工具（context_tool/tools/、harness、eval）、ACP 用法与限制、架构与包结构、开发与测试（当前 331 tests，pnpm build / -r test / biome check / verify）、已知限制。
+     - 检查 README 中已有的过时数字/描述/命令/路径示例（例如 P1 未做 P2/P3 的旧话、测试数、“三种执行模板”等），改为当前事实；不确定的以代码/测试为准。
+  3. 保证「安装 + 运行」指导可行：在临时目录用 `LW_FAKE_MODEL=1 LW_HOME=$(mktemp -d)` 实际验证最关键的几条命令（至少 `likewater --help`、`init`、`run --text ... --json`、`sessions list`、`stats`、`config init` 或 `acp` initialize 之一；不调用真实模型）。若发现 README 示例与实际输出不符，修 README（或在报告说明）。
+  4. 最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿（331 tests），只提交 README.md 的改动。
+  完成后列出改动文件与验证过的命令。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 0.8
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace
