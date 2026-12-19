@@ -1,0 +1,33 @@
+id: selfdev-i7b-model-reliability-fix
+kind: code-fix
+difficulty: 3
+input: |
+  继续完成 GitHub issue #7（模型调用可靠性）的收尾：上一个尝试已实现大部分代码，但一个测试挂起导致未通过。最多 50 轮；**直接读失败相关文件，不要全仓 grep、不要读 docs/selfdev 大文件**；grep 限定 path；不要反复跑全套测试。
+
+  当前失败：
+  - `pnpm install --frozen-lockfile && pnpm build` 通过。
+  - `pnpm -r test` 中仅 `packages/models/test/reliability.test.ts > AiSdkAdapter timeout and abort > aborts a hanging request after timeoutMs and reports a readable timeout error` 失败：测试 30s 超时（TestTimeoutError），即 `adapter.call(REQ)` 在 timeoutMs=25、retryMaxAttempts=1、mock fetch 永不 resolve 的情况下没有在 ~25ms 后 reject 成 `ModelHttpError { code: "timeout", message: /timed out after 25ms/i }`，且期望 fetch 只调用 1 次。
+  - 其他包测试已通过（core 92、harness 19 等）。
+
+  请排查并修复 `packages/models/src/ai-sdk.ts` / `reliability.ts` 的超时与 abort 传播（重点：`withReliability` 的 controller/timer 是否真正传到 AI SDK `generateText` 的 `abortSignal` / 注入的 `fetch`；mock fetch 收到 init.signal 后 abort 时能否让外层 promise 结束；注意 AI SDK 内部可能自己包一层 signal/重命名选项；如必要可在 adapter 层用 Promise.race 同时 abort controller 并在 timeout 时强制 reject，确保底层 promise 不阻塞结果且清理 timer/listener）。
+  同时补上 README 的简短说明（若还没写）：retryMaxAttempts/timeoutMs/熔断配置与错误行为。
+  最后运行 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿（预期 285+ tests）。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 0.8
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

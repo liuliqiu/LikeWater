@@ -166,9 +166,9 @@ describe("zod schemas", () => {
     expect(() => DispatchDecisionSchema.parse({ ...decision, delegate: true })).toThrow();
   });
 
-  it("has exactly 18 trace event types and validates events", () => {
-    expect(TRACE_EVENT_TYPES).toHaveLength(18);
-    expect(new Set(TRACE_EVENT_TYPES).size).toBe(18);
+  it("has exactly 19 trace event types and validates events", () => {
+    expect(TRACE_EVENT_TYPES).toHaveLength(19);
+    expect(new Set(TRACE_EVENT_TYPES).size).toBe(19);
     const event = TraceEventSchema.parse({
       traceId: "t",
       seq: 0,
@@ -198,7 +198,7 @@ describe("zod schemas", () => {
 });
 
 describe("trace writer/reader", () => {
-  it("writes and reads all 18 event types in sequence (golden trace)", () => {
+  it("writes and reads all 19 event types in sequence (golden trace)", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "lw-trace-"));
     try {
       const traceId = generateTraceId("test");
@@ -223,12 +223,22 @@ describe("trace writer/reader", () => {
       });
       writer.emit({ type: "turn.started", turn: 1, modelId: "m1" });
       writer.emit({
+        type: "model.retry",
+        modelId: "m1",
+        attempt: 1,
+        delayMs: 500,
+        reason: "rate limited (429)",
+        statusCode: 429,
+      });
+      writer.emit({
         type: "model.called",
         modelId: "m1",
         tokens: { input: 10, output: 5 },
         costUsd: 0.001,
         latencyMs: 100,
         finishReason: "tool-calls",
+        attempts: 2,
+        retries: 1,
       });
       writer.emit({ type: "tool.called", name: "list_dir", args: "{}", ok: true, latencyMs: 1 });
       writer.emit({
@@ -282,17 +292,17 @@ describe("trace writer/reader", () => {
       writer.emit({ type: "context.evicted", anchor: "[ctx-blueprint#bp-1]", reason: "ttl" });
       writer.emit({ type: "report.produced", report: SAMPLE_REPORT });
       writer.emit({ type: "run.finished", outcome: "success", costUsd: 0.001, latencyMs: 100 });
-      expect(writer.events).toHaveLength(18);
+      expect(writer.events).toHaveLength(19);
       const lines = fs
         .readFileSync(writer.filePath, "utf8")
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line));
-      expect(lines).toHaveLength(18);
+      expect(lines).toHaveLength(19);
       const read = readTrace(writer.filePath);
-      expect(read).toHaveLength(18);
+      expect(read).toHaveLength(19);
       expect(read.map((e) => e.type)).toEqual(TRACE_EVENT_TYPES);
-      expect(read.map((e) => e.seq)).toEqual([...Array(18).keys()]);
+      expect(read.map((e) => e.seq)).toEqual([...Array(19).keys()]);
       expect(read.every((e) => e.traceId === traceId)).toBe(true);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });

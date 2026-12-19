@@ -1,6 +1,7 @@
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type {
   ModelAdapter,
+  ModelCallHooks,
   ModelCapabilities,
   ModelMessage,
   ModelRequest,
@@ -17,6 +18,45 @@ import {
 } from "ai";
 import type { ZodType } from "zod";
 import type { ModelConfig } from "./config.js";
+import {
+  abortableSleep,
+  type CircuitBreakerRegistry,
+  circuitBreakerKey,
+  computeBackoffDelayMs,
+  createAbortError,
+  createCircuitOpenError,
+  createTimeoutError,
+  DEFAULT_CIRCUIT_COOLDOWN_MS,
+  DEFAULT_CIRCUIT_FAILURE_THRESHOLD,
+  DEFAULT_RETRY_BASE_DELAY_MS,
+  DEFAULT_RETRY_MAX_ATTEMPTS,
+  DEFAULT_TIMEOUT_MS,
+  defaultCircuitBreakerRegistry,
+  envInt,
+  extractRetryAfterMs,
+  ModelHttpError,
+  translateModelError,
+} from "./reliability.js";
+
+export interface AiSdkAdapterOptions {
+  /** Injectable fetch implementation (tests / proxies). Defaults to global fetch. */
+  fetch?: typeof globalThis.fetch;
+  /** Injectable sleep used for retry backoff (tests). Defaults to abortableSleep. */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  /** Injectable random source for jitter (tests). Defaults to Math.random. */
+  random?: () => number;
+  /** Shared circuit breaker registry. Defaults to the process-wide singleton. */
+  circuitBreakerRegistry?: CircuitBreakerRegistry;
+}
+
+interface AttemptState {
+  connectTimeoutMs: number;
+  connectTimedOut: boolean;
+  totalTimedOut: boolean;
+  callerAborted: boolean;
+}
+
+type FetchFn = typeof globalThis.fetch;
 
 function toAiMessages(messages: ModelMessage[]): AiModelMessage[] {
   const out: AiModelMessage[] = [];
@@ -131,6 +171,11 @@ function buildTools(req: ModelRequest) {
   return tools;
 }
 
+interface FetchAttemptContext {
+  state: AttemptState;
+  baseFetch: FetchFn;
+}
+
 export class AiSdkAdapter implements ModelAdapter {
   readonly id: string;
   readonly capabilities: ModelCapabilities;
@@ -138,8 +183,23 @@ export class AiSdkAdapter implements ModelAdapter {
   private readonly config: ModelConfig;
   private readonly provider: ReturnType<typeof createOpenAICompatible>;
   private readonly aiModel: ReturnType<ReturnType<typeof createOpenAICompatible>>;
+  private readonly baseFetch: FetchFn;
+  private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
+  private readonly random: () => number;
+  private readonly retryMaxAttempts: number;
+  private readonly retryBaseDelayMs: number;
+  private readonly retryMaxDelayMs: number;
+  private readonly timeoutMs: number;
+  private readonly connectTimeoutMs: number;
+  private readonly breakerKey: string;
+  private readonly breaker: ReturnType<CircuitBreakerRegistry["get"]>;
+  private readonly attemptContexts = new WeakMap<AbortSignal, FetchAttemptContext>();
 
-  constructor(config: ModelConfig, env: NodeJS.ProcessEnv = process.env) {
+  constructor(
+    config: ModelConfig,
+    env: NodeJS.ProcessEnv = process.env,
+    options: AiSdkAdapterOptions = {},
+  ) {
     if (config.provider === "anthropic" || config.provider === "fake") {
       throw new Error(
         `AiSdkAdapter only supports OpenAI-compatible providers in P1 (got "${config.provider}" for ${config.id})`,
@@ -166,13 +226,248 @@ export class AiSdkAdapter implements ModelAdapter {
       maxOutputTokens: config.maxOutputTokens,
       modalities: config.capabilities.modalities ?? ["text"],
     };
+    this.baseFetch = options.fetch ?? globalThis.fetch.bind(globalThis);
+    this.sleep = options.sleep ?? abortableSleep;
+    this.random = options.random ?? Math.random;
+    this.retryMaxAttempts =
+      config.retryMaxAttempts ??
+      envInt(env, "LW_MODEL_RETRY_MAX_ATTEMPTS", 1) ??
+      DEFAULT_RETRY_MAX_ATTEMPTS;
+    this.retryBaseDelayMs =
+      envInt(env, "LW_MODEL_RETRY_BASE_DELAY_MS", 0) ?? DEFAULT_RETRY_BASE_DELAY_MS;
+    this.retryMaxDelayMs = envInt(env, "LW_MODEL_RETRY_MAX_DELAY_MS", 0) ?? 8000;
+    this.timeoutMs =
+      config.timeoutMs ?? envInt(env, "LW_MODEL_TIMEOUT_MS", 1) ?? DEFAULT_TIMEOUT_MS;
+    const connectEnv = envInt(env, "LW_MODEL_CONNECT_TIMEOUT_MS", 1);
+    this.connectTimeoutMs =
+      config.connectTimeoutMs ?? connectEnv ?? Math.min(this.timeoutMs, DEFAULT_TIMEOUT_MS);
+    this.breakerKey = circuitBreakerKey(config);
+    const registry = options.circuitBreakerRegistry ?? defaultCircuitBreakerRegistry;
+    this.breaker = registry.get(this.breakerKey, {
+      failureThreshold:
+        config.circuitBreakerFailureThreshold ??
+        envInt(env, "LW_CIRCUIT_BREAKER_FAILURE_THRESHOLD", 1) ??
+        DEFAULT_CIRCUIT_FAILURE_THRESHOLD,
+      cooldownMs:
+        config.circuitBreakerCooldownMs ??
+        envInt(env, "LW_CIRCUIT_BREAKER_COOLDOWN_MS", 0) ??
+        DEFAULT_CIRCUIT_COOLDOWN_MS,
+    });
     this.provider = createOpenAICompatible({
       name: config.id,
       baseURL,
       apiKey,
       supportsStructuredOutputs: config.capabilities.structuredOutput,
+      fetch: this.createReliableFetch(),
     });
     this.aiModel = this.provider(config.model);
+  }
+
+  /** Current circuit breaker state for this provider/config key. */
+  get circuitBreakerState(): ReturnType<typeof this.breaker.snapshot> {
+    return this.breaker.snapshot();
+  }
+
+  /**
+   * Wrap fetch to apply a connect timeout (until response headers arrive) on
+   * top of the per-attempt AbortSignal, and to route to the injectable fetch.
+   */
+  private createReliableFetch(): FetchFn {
+    const reliableFetch: FetchFn = async (input, init) => {
+      const signal = init?.signal ?? undefined;
+      const ctx = signal ? this.attemptContexts.get(signal) : undefined;
+      if (!ctx || !signal) {
+        return this.baseFetch(input, init);
+      }
+      // Note: if the attempt signal is already aborted, do not start a request.
+
+      const controller = new AbortController();
+      const onAbort = () => controller.abort(signal.reason);
+      if (signal.aborted) {
+        controller.abort(signal.reason);
+        if (ctx.state.totalTimedOut) throw createTimeoutError(this.timeoutMs, this.id);
+        if (ctx.state.connectTimedOut) {
+          throw createTimeoutError(ctx.state.connectTimeoutMs, this.id);
+        }
+        throw createAbortError(signal);
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+      let connectTimer: ReturnType<typeof setTimeout> | undefined;
+      if (ctx.state.connectTimeoutMs > 0) {
+        connectTimer = setTimeout(() => {
+          ctx.state.connectTimedOut = true;
+          controller.abort(createTimeoutError(ctx.state.connectTimeoutMs, this.id));
+        }, ctx.state.connectTimeoutMs);
+      }
+      // Race the underlying fetch against abort so a fetch implementation that
+      // ignores its AbortSignal cannot keep the attempt waiting forever.
+      let rejectAbort: ((reason: unknown) => void) | undefined;
+      const abortPromise = new Promise<never>((_resolve, reject) => {
+        rejectAbort = reject;
+      });
+      const onControllerAbort = () => {
+        rejectAbort?.(controller.signal.reason ?? createAbortError(controller.signal));
+      };
+      controller.signal.addEventListener("abort", onControllerAbort, { once: true });
+      if (controller.signal.aborted) onControllerAbort();
+      try {
+        const response = await Promise.race([
+          ctx.baseFetch(input, { ...init, signal: controller.signal }),
+          abortPromise,
+        ]);
+        return response;
+      } catch (error) {
+        if (ctx.state.connectTimedOut) {
+          throw createTimeoutError(ctx.state.connectTimeoutMs, this.id);
+        }
+        if (controller.signal.aborted && controller.signal.reason !== undefined) {
+          throw controller.signal.reason;
+        }
+        throw error;
+      } finally {
+        if (connectTimer) clearTimeout(connectTimer);
+        controller.signal.removeEventListener("abort", onControllerAbort);
+        signal.removeEventListener("abort", onAbort);
+      }
+    };
+    return reliableFetch;
+  }
+
+  private withAttempts(error: ModelHttpError, attempts: number): ModelHttpError {
+    if (error.attempts === attempts) return error;
+    return new ModelHttpError(error.message, {
+      statusCode: error.statusCode,
+      retryable: error.retryable,
+      code: error.code,
+      retryAfterMs: error.retryAfterMs,
+      cause: error.cause ?? error,
+      attempts,
+      providerId: error.providerId ?? this.id,
+    });
+  }
+
+  /**
+   * Execute one model operation with circuit breaker gating, per-attempt
+   * timeout, retry with exponential backoff + jitter, and error translation.
+   */
+  private async withReliability<T>(
+    run: (attemptSignal: AbortSignal) => Promise<T>,
+    signal: AbortSignal | undefined,
+    hooks: ModelCallHooks | undefined,
+  ): Promise<{ value: T; attempts: number }> {
+    const gate = this.breaker.check();
+    if (!gate.allowed) {
+      throw createCircuitOpenError(
+        this.breakerKey,
+        this.breaker.snapshot().consecutiveFailures,
+        gate.retryAfterMs ?? 0,
+      );
+    }
+    let probeSettled = false;
+    let attempt = 0;
+    let lastError: ModelHttpError | undefined;
+    try {
+      while (attempt < this.retryMaxAttempts) {
+        if (signal?.aborted) throw createAbortError(signal);
+        attempt += 1;
+        const controller = new AbortController();
+        const state: AttemptState = {
+          connectTimeoutMs: this.connectTimeoutMs,
+          connectTimedOut: false,
+          totalTimedOut: false,
+          callerAborted: false,
+        };
+        const onCallerAbort = () => {
+          state.callerAborted = true;
+          controller.abort(createAbortError(signal));
+        };
+        if (signal?.aborted) onCallerAbort();
+        else signal?.addEventListener("abort", onCallerAbort, { once: true });
+        let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+        if (this.timeoutMs > 0) {
+          timeoutTimer = setTimeout(() => {
+            state.totalTimedOut = true;
+            controller.abort(createTimeoutError(this.timeoutMs, this.id));
+          }, this.timeoutMs);
+        }
+        this.attemptContexts.set(controller.signal, {
+          state,
+          baseFetch: this.baseFetch,
+        });
+        // Race the SDK call against the attempt signal so abort/timeout always
+        // settles the attempt even if an underlying fetch or SDK step hangs.
+        let rejectAttempt: ((reason: unknown) => void) | undefined;
+        const attemptAborted = new Promise<never>((_resolve, reject) => {
+          rejectAttempt = reject;
+        });
+        const onAttemptAbort = () => {
+          rejectAttempt?.(controller.signal.reason ?? createAbortError(controller.signal));
+        };
+        controller.signal.addEventListener("abort", onAttemptAbort, { once: true });
+        if (controller.signal.aborted) onAttemptAbort();
+        try {
+          const value = await Promise.race([run(controller.signal), attemptAborted]);
+          this.breaker.recordSuccess();
+          probeSettled = true;
+          return { value, attempts: attempt };
+        } catch (rawError) {
+          let error: ModelHttpError;
+          if (state.totalTimedOut) {
+            error = createTimeoutError(this.timeoutMs, this.id);
+          } else if (state.connectTimedOut) {
+            error = createTimeoutError(this.connectTimeoutMs, this.id);
+          } else if (state.callerAborted || signal?.aborted) {
+            const abortError = createAbortError(signal);
+            this.breaker.releaseProbe();
+            throw abortError;
+          } else {
+            error = translateModelError(rawError, this.id);
+          }
+          lastError = this.withAttempts(error, attempt);
+          const retryAfterMs = error.retryAfterMs ?? extractRetryAfterMs(rawError);
+          if (!error.retryable || attempt >= this.retryMaxAttempts) {
+            this.breaker.recordFailure();
+            probeSettled = true;
+            throw lastError;
+          }
+          const delayMs = computeBackoffDelayMs({
+            attempt,
+            baseDelayMs: this.retryBaseDelayMs,
+            maxDelayMs: this.retryMaxDelayMs,
+            retryAfterMs,
+            random: this.random,
+          });
+          hooks?.onRetry?.({
+            attempt,
+            delayMs,
+            reason: error.message,
+            statusCode: error.statusCode,
+          });
+          await this.sleep(delayMs, signal);
+        } finally {
+          if (timeoutTimer) clearTimeout(timeoutTimer);
+          controller.signal.removeEventListener("abort", onAttemptAbort);
+          signal?.removeEventListener("abort", onCallerAbort);
+        }
+      }
+      if (!probeSettled) {
+        this.breaker.recordFailure();
+        probeSettled = true;
+      }
+      throw (
+        lastError ??
+        new ModelHttpError(`Model provider "${this.id}" call failed after ${attempt} attempt(s)`, {
+          retryable: false,
+          code: "unknown",
+          attempts: attempt,
+          providerId: this.id,
+        })
+      );
+    } finally {
+      if (!probeSettled && gate.state === "half-open") {
+        this.breaker.releaseProbe();
+      }
+    }
   }
 
   private costUsd(inputTokens: number, outputTokens: number): number {
@@ -211,57 +506,76 @@ export class AiSdkAdapter implements ModelAdapter {
     };
   }
 
-  async call(req: ModelRequest, signal?: AbortSignal): Promise<ModelResponse> {
+  async call(
+    req: ModelRequest,
+    signal?: AbortSignal,
+    hooks?: ModelCallHooks,
+  ): Promise<ModelResponse> {
     const started = Date.now();
-    const result = await generateText({
-      model: this.aiModel,
-      instructions: req.system,
-      messages: toAiMessages(req.messages),
-      tools: buildTools(req),
-      temperature: req.temperature ?? 0,
-      maxOutputTokens: req.maxOutputTokens,
-      abortSignal: signal,
-      maxRetries: 0,
-    });
-    return this.mapResponse(
-      {
-        text: result.text,
-        toolCalls: result.toolCalls as Array<{
-          toolCallId?: string;
-          toolName?: string;
-          input?: unknown;
-        }>,
-        usage: result.usage as AiUsageLike,
-        finishReason: result.finishReason,
+    const { value: response, attempts } = await this.withReliability(
+      async (attemptSignal) => {
+        const result = await generateText({
+          model: this.aiModel,
+          instructions: req.system,
+          messages: toAiMessages(req.messages),
+          tools: buildTools(req),
+          temperature: req.temperature ?? 0,
+          maxOutputTokens: req.maxOutputTokens,
+          abortSignal: attemptSignal,
+          maxRetries: 0,
+        });
+        return this.mapResponse(
+          {
+            text: result.text,
+            toolCalls: result.toolCalls as Array<{
+              toolCallId?: string;
+              toolName?: string;
+              input?: unknown;
+            }>,
+            usage: result.usage as AiUsageLike,
+            finishReason: result.finishReason,
+          },
+          Date.now() - started,
+        );
       },
-      Date.now() - started,
+      signal,
+      hooks,
     );
+    return { ...response, attempts };
   }
 
   async generateObject<T>(
     req: ModelRequest,
     schema: ZodType<T>,
     signal?: AbortSignal,
+    hooks?: ModelCallHooks,
   ): Promise<StructuredResult<T>> {
     const started = Date.now();
-    const result = await generateObject({
-      model: this.aiModel,
-      instructions: req.system,
-      messages: toAiMessages(req.messages),
-      schema,
-      temperature: req.temperature ?? 0,
-      abortSignal: signal,
-      maxRetries: 0,
-    });
-    const response = this.mapResponse(
-      {
-        text: JSON.stringify(result.object),
-        toolCalls: [],
-        usage: result.usage as AiUsageLike,
-        finishReason: result.finishReason,
+    const { value, attempts } = await this.withReliability(
+      async (attemptSignal) => {
+        const result = await generateObject({
+          model: this.aiModel,
+          instructions: req.system,
+          messages: toAiMessages(req.messages),
+          schema,
+          temperature: req.temperature ?? 0,
+          abortSignal: attemptSignal,
+          maxRetries: 0,
+        });
+        const response = this.mapResponse(
+          {
+            text: JSON.stringify(result.object),
+            toolCalls: [],
+            usage: result.usage as AiUsageLike,
+            finishReason: result.finishReason,
+          },
+          Date.now() - started,
+        );
+        return { object: result.object as T, response };
       },
-      Date.now() - started,
+      signal,
+      hooks,
     );
-    return { object: result.object as T, response };
+    return { object: value.object, response: { ...value.response, attempts } };
   }
 }

@@ -100,23 +100,23 @@ export class Cassette {
     const wrapper: ModelAdapter = {
       id: adapter.id,
       capabilities: adapter.capabilities,
-      async call(req, signal) {
+      async call(req, signal, hooks) {
         if (cassette.mode === "replay") {
           return cassette.replayCall(adapter.id, req);
         }
-        const response = await adapter.call(req, signal);
+        const response = await adapter.call(req, signal, hooks);
         cassette.recordCall(adapter.id, req, response);
         return response;
       },
     };
     if (adapter.generateObject) {
-      wrapper.generateObject = async (req, schema, signal) => {
+      wrapper.generateObject = async (req, schema, signal, hooks) => {
         if (cassette.mode === "replay") {
           const response = cassette.replayCall(adapter.id, req);
           const object = schema.parse(JSON.parse(response.text));
           return { object, response };
         }
-        const result = await adapter.generateObject!(req, schema, signal);
+        const result = await adapter.generateObject!(req, schema, signal, hooks);
         cassette.recordCall(adapter.id, req, {
           ...result.response,
           text: result.response.text || JSON.stringify(result.object),

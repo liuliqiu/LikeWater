@@ -8,6 +8,7 @@ import {
 } from "./cassette.js";
 import type { ModelConfig } from "./config.js";
 import { FakeAdapter, type FakeAdapterOptions } from "./fake.js";
+import type { CircuitBreakerRegistry } from "./reliability.js";
 
 export interface CreateAdapterOptions {
   fake?: boolean;
@@ -15,6 +16,12 @@ export interface CreateAdapterOptions {
   cassetteFile?: string;
   cassetteMode?: CassetteMode;
   env?: NodeJS.ProcessEnv;
+  /** Shared circuit breaker registry (defaults to the process-wide singleton). */
+  circuitBreakerRegistry?: CircuitBreakerRegistry;
+  /** Injectable fetch/sleep/random for the real AiSdkAdapter (tests). */
+  fetch?: typeof globalThis.fetch;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  random?: () => number;
 }
 
 export function isFakeModelEnv(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -65,7 +72,12 @@ export function createModelAdapter(
       costPerMTok: config.costPerMTok,
     });
   } else {
-    inner = new AiSdkAdapter(config, env);
+    inner = new AiSdkAdapter(config, env, {
+      fetch: options.fetch,
+      sleep: options.sleep,
+      random: options.random,
+      circuitBreakerRegistry: options.circuitBreakerRegistry,
+    });
   }
   if (cassetteMode === "record") {
     const filePath = options.cassetteFile ?? env.LW_CASSETTE_FILE;

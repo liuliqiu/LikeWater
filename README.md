@@ -113,6 +113,26 @@ likewater models list
 
 输出每个模型的 id、tier、provider、服务商模型名、凭据是否齐全（`ready`/`missing`）、缺失的 env 名以及 `source` 凭据来源列（`flag/--config`、`project .likewater/.env`、`root .env`、`personal config`、`process env`，不打印 key；多个来源都用 `+` 连接）。缺凭据不会崩溃：路由与评测自动剔除不可用模型并向 stderr 打警告；只有全部模型都不可用时才报错。`LW_FAKE_MODEL=1` 演示模式不需要任何凭据。
 
+### 模型调用可靠性（重试 / 超时 / 熔断）
+
+`AiSdkAdapter` 对真实 HTTP 调用统一做可靠性包装，可在模型条目里按模型配置，也可用环境变量提供默认值：
+
+| 配置项                           | 环境变量                                                       | 默认                    | 说明                              |
+| -------------------------------- | -------------------------------------------------------------- | ----------------------- | --------------------------------- |
+| `retryMaxAttempts`               | `LW_MODEL_RETRY_MAX_ATTEMPTS`                                  | `3`                     | 单次调用的最大尝试次数（含首次）  |
+| `timeoutMs`                      | `LW_MODEL_TIMEOUT_MS`                                          | `60000`                 | 每次尝试的总超时                  |
+| `connectTimeoutMs`               | `LW_MODEL_CONNECT_TIMEOUT_MS`                                  | `min(timeoutMs, 60000)` | 等待响应头的连接超时              |
+| `circuitBreakerFailureThreshold` | `LW_CIRCUIT_BREAKER_FAILURE_THRESHOLD`                         | `3`                     | 连续失败多少次后熔断              |
+| `circuitBreakerCooldownMs`       | `LW_CIRCUIT_BREAKER_COOLDOWN_MS`                               | `30000`                 | 熔断打开后的冷却时间              |
+| —                                | `LW_MODEL_RETRY_BASE_DELAY_MS` / `LW_MODEL_RETRY_MAX_DELAY_MS` | `500` / `8000`          | 指数退避（带抖动）的基础/最大延迟 |
+
+错误行为：
+
+- HTTP 错误被翻译为 `ModelHttpError`（保留 `statusCode`、`code`、`retryable`、`retryAfterMs`、`attempts`），消息可读：401 提示检查 API key、403 拒绝访问、404 检查模型名/base URL、429 限流（带 `Retry-After`）、5xx 可重试。
+- 仅可重试错误（429、5xx、网络/超时等）按指数退避 + 抖动重试，并遵循 `Retry-After`；401/403/404 及参数/SDK 校验错误不重试。每次重试前触发 `onRetry` hook。
+- 单次尝试超过 `timeoutMs` 会中止底层请求并抛出 `code: "timeout"` 的 `ModelHttpError`（消息含 `timed out after <timeoutMs>ms`）；调用方 `AbortSignal` 取消会立即中止且不计入熔断失败。
+- 熔断按 provider（`provider:baseUrlEnv`）共享：连续失败达到阈值后快速失败，错误 `code` 为 `circuit_open`，不发请求；冷却后进入半开态放行单个探测请求，成功则复位，失败则重新计时。
+
 ## 快速开始
 
 ```sh

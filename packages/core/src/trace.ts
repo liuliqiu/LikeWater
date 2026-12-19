@@ -113,8 +113,10 @@ export function summarizeTrace(events: TraceEvent[]): string {
           return `${base} ${event.harnessId}@${event.version} (${event.level})`;
         case "turn.started":
           return `${base} turn=${event.turn} model=${event.modelId ?? ""}`;
+        case "model.retry":
+          return `${base} model=${event.modelId} attempt=${event.attempt} delay=${event.delayMs}ms reason=${event.reason}${event.statusCode ? ` status=${event.statusCode}` : ""}`;
         case "model.called":
-          return `${base} model=${event.modelId} in=${event.tokens.input} out=${event.tokens.output} cost=${event.costUsd} latency=${event.latencyMs}ms finish=${event.finishReason}`;
+          return `${base} model=${event.modelId} in=${event.tokens.input} out=${event.tokens.output} cost=${event.costUsd} latency=${event.latencyMs}ms finish=${event.finishReason}${event.attempts ? ` attempts=${event.attempts}` : ""}`;
         case "tool.called":
           return `${base} ${event.name}(${truncate(event.args, 120)}) ok=${event.ok} ${event.latencyMs}ms${event.error ? ` err=${event.error}` : ""}`;
         case "tool.rejected":

@@ -47,6 +47,8 @@ export interface ModelResponse {
   latencyMs: number;
   finishReason: string;
   raw?: unknown;
+  /** Total number of underlying HTTP attempts (1 when no retry occurred). */
+  attempts?: number;
 }
 
 export interface StructuredResult<T> {
@@ -54,13 +56,31 @@ export interface StructuredResult<T> {
   response: ModelResponse;
 }
 
+/** Notification emitted by adapters before waiting to retry a failed attempt. */
+export interface ModelRetryInfo {
+  /** 1-based number of the attempt that just failed. */
+  attempt: number;
+  /** Delay in milliseconds before the next attempt. */
+  delayMs: number;
+  /** Human-readable reason for the retry (translated error message). */
+  reason: string;
+  /** HTTP status code when the failure came from an HTTP response. */
+  statusCode?: number;
+}
+
+export interface ModelCallHooks {
+  /** Called after a retryable failure and before sleeping for the next attempt. */
+  onRetry?: (info: ModelRetryInfo) => void;
+}
+
 export interface ModelAdapter {
   id: string;
   capabilities: ModelCapabilities;
-  call(req: ModelRequest, signal?: AbortSignal): Promise<ModelResponse>;
+  call(req: ModelRequest, signal?: AbortSignal, hooks?: ModelCallHooks): Promise<ModelResponse>;
   generateObject?<T>(
     req: ModelRequest,
     schema: ZodType<T>,
     signal?: AbortSignal,
+    hooks?: ModelCallHooks,
   ): Promise<StructuredResult<T>>;
 }
