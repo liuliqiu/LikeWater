@@ -27,6 +27,7 @@ import {
   recomputeScores,
 } from "@likewater/meta";
 import { getModelAvailability, loadModelsConfig } from "@likewater/models";
+import { runAcp } from "./acp.js";
 import {
   type BackgroundResultPayload,
   elapsedMsFor,
@@ -1451,6 +1452,11 @@ Usage:
                      [--text "<new task description>"] [--json]
   likewater btw <sessionId> "<question>" [--model <id>] [--json]
                      Side question on a session (appends to btw.jsonl, never touches trace)
+  likewater acp                          Run as an ACP (Agent Client Protocol) agent over
+                                         stdio: newline-delimited JSON-RPC 2.0 on stdin/stdout,
+                                         logs on stderr. Supports initialize, session/new,
+                                         session/load, session/prompt, session/cancel, and
+                                         session/request_permission for irreversible tasks.
   likewater run ... --bg                 Run in the background (prints session id)
   likewater ps                           List background/recent sessions
   likewater status <id>                  Show background session status/result
@@ -1526,6 +1532,15 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         color: !flagBool(parsed, "no-color"),
       });
     }
+    case "acp":
+      await runAcp({
+        env: process.env,
+        cwd: process.cwd(),
+        version: CLI_VERSION,
+        rootDir: resolveRoot(parsed),
+        configPath: flagString(parsed, "config"),
+      });
+      return 0;
     case "init":
       cmdInit(parsed);
       return 0;

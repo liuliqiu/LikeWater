@@ -37,6 +37,8 @@ export interface SessionMetadata {
   workspaceDir: string;
   reportFile?: string;
   summaryFile: string;
+  /** Working directory recorded by ACP session/new (optional). */
+  cwd?: string;
 }
 
 /** Root home directory for persisted sessions (`LW_HOME` or `~/.likewater`). */

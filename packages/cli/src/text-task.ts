@@ -10,6 +10,8 @@ export interface TextTaskOptions {
   kind?: string;
   /** Optional --workspace directory used as the workspace fixture. */
   workspaceDir?: string;
+  /** Optional side-effect override (default "reversible"). */
+  sideEffect?: TaskSpec["sideEffect"];
 }
 
 /**
@@ -31,7 +33,7 @@ export function buildTextTask(options: TextTaskOptions): TaskSpec {
     id: generateTraceId("text"),
     kind,
     input: options.text,
-    sideEffect: "reversible",
+    sideEffect: options.sideEffect ?? "reversible",
     verifiers: [],
   };
   if (options.workspaceDir !== undefined) {

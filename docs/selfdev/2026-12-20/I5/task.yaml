@@ -1,0 +1,51 @@
+id: selfdev-i5-acp-agent
+kind: feature
+difficulty: 5
+input: |
+  在 LikeWater 仓库实现 GitHub issue #5 Phase A：LikeWater 作为 Agent Client Protocol (ACP) agent。最多 100 轮；**前 4-6 轮读必要文件后就开始写代码**，不要全仓 grep、不要读 docs/selfdev 大文件、不要整文件读超大文件（用 sed/grep 片段）；最后统一跑一次验证。预算上限 $2.5。
+
+  现状可用：`packages/cli/src/index.ts`（cmdRun/pipeline/createPipeline 等内部函数；CLI_VERSION；--allow-irreversible；--json payload；目前 `cmdRun` 支持 --text 并自动 persistSession 到 ~/.likewater/sessions/<id>）；`packages/cli/src/text-task.ts`（createTextTaskDir）；`packages/cli/src/sessions.ts`（session store、findSession）；`packages/cli/src/tui.ts`/`repl.ts`（I4 刚加的答案/工具渲染可参考）；`packages/meta/src/pipeline.ts` 的 `Pipeline.run({task, taskDir, onEvent, signal, allowIrreversible, noReport...})`；`packages/core/src/schema.ts` 的 TraceEvent（turn.started/model.called/tool.called/tool.rejected/run.finished 等）；`packages/core/src/tools.ts` 的 ToolContext。先读这些接口片段。
+
+  要求（ACP over stdio，JSON-RPC 2.0，无新依赖）：
+  1. `likewater acp` 子命令：从 stdin 读 JSON-RPC 消息、stdout 写响应/通知（日志只走 stderr），保持 stdout 纯净。按 ACP 标准用 newline-delimited JSON（每行一个 JSON-RPC 对象）；最好也兼容解析 Content-Length/LSP framing 输入。实现新文件 `packages/cli/src/acp.ts`（导出可测试的协议处理/帧解析函数与 `runAcp(options)`），在 index.ts 注册 command 和 help。
+  2. 方法：
+     - `initialize`: 返回 protocolVersion（回显/协商）、agentCapabilities（loadSession true, promptCapabilities text 等）、agentInfo { name:"likewater", version }。
+     - `session/new`: params 含 cwd 等；创建/分配 LikeWater session id（可用 `acp-<时间>-<随机>` 或 run traceId；在 LW_HOME/sessions/<id>/ 写 metadata.json 初始内容；记录 cwd），返回 { sessionId }。
+     - `session/prompt`: params { sessionId, prompt:[{type:"text",text}] }；将文本作为任务运行 LikeWater（复用 pipeline 或封装 cmdRun/子进程；用 onEvent 收集/实时发送）；运行期间通过 `session/update` 通知发送：
+       * `{sessionUpdate:"agent_message_chunk", content:{type:"text", text}}` — 至少发送最终助手答案（从 session messages 取最后 assistant 文本；能逐 turn/流式更好）；
+       * `{sessionUpdate:"tool_call", toolCallId, title, kind, status:"pending"|"in_progress", rawInput?}` 和 `{sessionUpdate:"tool_call_update", toolCallId, status:"completed"|"failed", content:[{type:"diff", path, oldText, newText}] 或 text 输出摘要}`（由 tool.called 事件生成；edit_file/write_file 可发 diff，run_command 发命令/状态）；
+       完成后响应 `{ stopReason: "end_turn" }`（取消则 cancelled，错误则给出合理 stopReason/error）。
+     - `session/load`: params { sessionId }；校验/读取已有 LikeWater session（兼容 `likewater sessions resume` 的 session.json），后续 prompt 可在该 session 的 workspace/messages 上继续（resume）；成功返回 {} / capabilities；不存在清晰 JSON-RPC error。
+     - `session/cancel`: 取消正在运行的 prompt（AbortController/signal），让 prompt 返回 cancelled 并停止后续更新；没有运行时安全 no-op。
+     - `session/request_permission`：对 irreversible 操作/任务（如 task.sideEffect === "irreversible" 或本地审批回调）向 client 发 JSON-RPC request（method `session/request_permission`，含 toolCall/options 如 allow_once/reject_once/allow_always），等待响应决定是否继续；拒绝则停止/标记 rejected。可让测试注入自动应答；reversible 任务不弹。
+     - 未知方法返回 -32601，非法 JSON 返回 -32700。
+  3. 复用现有 session 存储与报告：session id 能在 `likewater sessions list/show` 里看到（或至少 session 目录/session.json 可被 sessions 读取），session/new+prompt 后生成可 resume 的 session；不要在 stdout 混入人类可读日志。
+  4. 测试 `packages/cli/test/acp.test.ts`（LW_FAKE_MODEL=1，临时 LW_HOME，spawn CLI 管道 stdio，不依赖真实编辑器/真实模型）：
+     - initialize → 返回 capabilities/agentInfo；
+     - session/new → sessionId；session/prompt（如 "把 hello 写进 hello.txt" 或 FakeModel 可执行文本任务）→ 收到 session/update（agent_message_chunk 和 tool_call/tool_call_update 至少各一）→ 最终响应 stopReason=end_turn；session 目录/session.json 存在；
+     - session/load 已存在 session → 成功；不存在 → JSON-RPC error；
+     - session/cancel（可构造慢任务或先取消 pending）行为测试；
+     - irreversible 任务的 request_permission 允许/拒绝测试（可用 FakeModel fake script 或测试 handler 注入）；
+     - 帧解析单测（newline 和/或 Content-Length）；未知方法 -32601。
+     现有 310 tests 全绿。
+  5. README 增加 ACP 章节：`likewater acp` 用法、支持方法、编辑器配置示例（Zed/Neovim 概念）、限制（Phase B ACP client 委派本次未做）。
+  6. 最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿。
+  完成后列出改动文件与未实现项（如有）。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 2.5
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace
