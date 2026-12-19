@@ -63,6 +63,7 @@ import {
   type SessionMetadata,
   sessionsDir,
 } from "./sessions.js";
+import { buildStats, formatStatsTable, type StatsGroupBy } from "./stats.js";
 import { createTextTaskDir, persistTextTaskDir } from "./text-task.js";
 import { lastAssistantAnswer } from "./tui.js";
 
@@ -192,6 +193,8 @@ const VALUE_FLAGS = new Set([
   "at",
   "config",
   "session",
+  "since",
+  "by",
 ]);
 
 const _BOOLEAN_ONLY_FLAGS = new Set([
@@ -1162,6 +1165,30 @@ async function cmdEvalRun(parsed: ParsedArgs): Promise<void> {
   console.log(`report.md:   ${result.reportMdPath}`);
 }
 
+function cmdStats(parsed: ParsedArgs): void {
+  const byRaw = flagString(parsed, "by") ?? "model";
+  if (byRaw !== "model" && byRaw !== "kind" && byRaw !== "day") {
+    throw new Error(`Invalid --by value: ${byRaw} (expected model|kind|day)`);
+  }
+  const by: StatsGroupBy = byRaw;
+  const rootDir = resolveRoot(parsed);
+  const since = flagString(parsed, "since");
+  const payload = buildStats({ rootDir, by, since });
+  if (payload.totals.runs === 0) {
+    if (flagBool(parsed, "json")) {
+      console.log(JSON.stringify(payload, null, 2));
+    } else {
+      console.log("No runs found.");
+    }
+    return;
+  }
+  if (flagBool(parsed, "json")) {
+    console.log(JSON.stringify(payload, null, 2));
+  } else {
+    console.log(formatStatsTable(payload));
+  }
+}
+
 function cmdReplay(parsed: ParsedArgs): void {
   const tracePath = flagString(parsed, "trace");
   if (!tracePath) throw new Error("replay requires --trace <trace.jsonl>");
@@ -1436,6 +1463,8 @@ Usage:
   likewater score recompute [--from data/reports.jsonl]
   likewater score show [--task-class k]
   likewater calibration show [--kind k]
+  likewater stats [--since <7d|24h|ISO date>] [--by model|kind|day] [--json]
+                                         Local trace statistics (runs/outcomes/tokens/cost/latency)
   likewater models list
   likewater config init                  Create personal config dir with config.yaml + credentials.env (0600)
   likewater harness list
@@ -1578,6 +1607,9 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         return 0;
       }
       throw new Error("calibration requires subcommand show");
+    case "stats":
+      cmdStats(parsed);
+      return 0;
     case "models":
       if (sub === "list") {
         cmdModelsList(parsed);

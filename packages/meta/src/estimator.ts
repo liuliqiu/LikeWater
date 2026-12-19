@@ -22,6 +22,30 @@ const KIND_BASELINES: Record<
   refactor: { difficulty: 3, expectedTurns: 7, capabilities: ["code", "tools", "planning"] },
 };
 
+const DEFAULT_ROUTER_CONFIG: RouterConfig = {
+  qualityFloor: 0.8,
+  qualityTolerance: 0.05,
+  timeWeight: 0.01,
+  contextTokensPerTurn: 2000,
+  outputTokensPerTurn: 500,
+  toolLatencyMs: 2000,
+  utilityCostWeight: 2,
+  utilityLatencyWeight: 0.005,
+};
+
+/**
+ * Conservative fallback pricing/latency used when ruleEstimate is called
+ * without a modelConfig. Mirrors the cheap-b model in models/models.yaml so
+ * estimates are never silently $0.
+ */
+const DEFAULT_MODEL_BASELINE = {
+  costPerMTok: { in: 0.14, out: 0.42 },
+  latencyP95Ms: 6000,
+};
+
+const UNKNOWN_MODEL_REASON =
+  "model:unknown (kind baseline using default pricing 0.14/0.42 USD per MTok, latency 6000ms)";
+
 export function ruleEstimate(
   task: TaskSpec,
   options: { modelConfig?: ModelConfig; routerConfig?: RouterConfig } = {},
@@ -42,24 +66,21 @@ export function ruleEstimate(
   const neededCapabilities = [...baseline.capabilities];
   if (task.verifiers.some((v) => v.type !== "command"))
     neededCapabilities.push("structured-output");
-  let expectedCostUsd = 0;
-  let expectedLatencyMs = 0;
-  if (options.modelConfig) {
-    const router = options.routerConfig ?? {
-      qualityFloor: 0.8,
-      qualityTolerance: 0.05,
-      timeWeight: 0.01,
-      contextTokensPerTurn: 2000,
-      outputTokensPerTurn: 500,
-      toolLatencyMs: 2000,
-      utilityCostWeight: 2,
-      utilityLatencyWeight: 0.005,
-    };
-    const perTurn =
-      (router.contextTokensPerTurn / 1_000_000) * options.modelConfig.costPerMTok.in +
-      (router.outputTokensPerTurn / 1_000_000) * options.modelConfig.costPerMTok.out;
-    expectedCostUsd = Number((perTurn * baseline.expectedTurns).toFixed(6));
-    expectedLatencyMs = (options.modelConfig.latencyP95Ms ?? 5000) * baseline.expectedTurns;
+  const router = options.routerConfig ?? DEFAULT_ROUTER_CONFIG;
+  const pricing = options.modelConfig
+    ? {
+        costPerMTok: options.modelConfig.costPerMTok,
+        latencyP95Ms: options.modelConfig.latencyP95Ms ?? 5000,
+      }
+    : DEFAULT_MODEL_BASELINE;
+  const perTurn =
+    (router.contextTokensPerTurn / 1_000_000) * pricing.costPerMTok.in +
+    (router.outputTokensPerTurn / 1_000_000) * pricing.costPerMTok.out;
+  const expectedCostUsd = Number((perTurn * baseline.expectedTurns).toFixed(6));
+  const expectedLatencyMs = pricing.latencyP95Ms * baseline.expectedTurns;
+  const reasons = [`rule-baseline:${task.kind}`, "cold-start kind average"];
+  if (!options.modelConfig) {
+    reasons.push(UNKNOWN_MODEL_REASON);
   }
   return {
     difficulty: baseline.difficulty,
@@ -70,7 +91,7 @@ export function ruleEstimate(
     expectedCostUsd,
     expectedLatencyMs,
     confidence: 0.45,
-    reasons: [`rule-baseline:${task.kind}`, "cold-start kind average"],
+    reasons,
     source: "rules",
   };
 }
