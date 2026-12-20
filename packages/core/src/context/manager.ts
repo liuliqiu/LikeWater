@@ -62,6 +62,12 @@ export interface ContextCheckedEvent {
   paybackOk: boolean;
   threshold?: number;
   groupCompressible: number;
+  /** Cache-hit price ratio d of the active model (default 1/50). */
+  cacheHitRatio?: number;
+  /** Explicit cache-write premium w of the active model (default 0). */
+  cacheWritePremium?: number;
+  /** Explicit reason when the scheduler was skipped (e.g. "no-user-turn-groups"). */
+  reason?: string;
 }
 
 export interface ContextCompactedEvent {
@@ -98,6 +104,9 @@ export interface ContextManagerOptions {
   runDir: string;
   config?: Partial<ContextManagerConfig>;
   schedulerConfig?: Partial<SchedulerConfig>;
+  /** Optional active-model cache pricing overrides (default from schedulerConfig/ModelConfig). */
+  cacheHitRatio?: number;
+  cacheWritePremium?: number;
   rng?: () => number;
 }
 
@@ -148,7 +157,16 @@ export class ContextManager {
       runDir: options.runDir,
       config: this.config,
     });
-    this.scheduler = new ContextScheduler(options.schedulerConfig ?? {}, options.rng);
+    this.scheduler = new ContextScheduler(
+      {
+        ...(options.schedulerConfig ?? {}),
+        ...(options.cacheHitRatio !== undefined ? { cacheHitRatio: options.cacheHitRatio } : {}),
+        ...(options.cacheWritePremium !== undefined
+          ? { cacheWritePremium: options.cacheWritePremium }
+          : {}),
+      },
+      options.rng,
+    );
   }
 
   /** Insert (or replace) the blueprint block at index 1, after the first user message. */
@@ -256,6 +274,29 @@ export class ContextManager {
     this.currentTurn = turn;
 
     const original = messages.filter((message) => !isInjectedMessage(message));
+
+    // Option B: sessions with no real `user` message have no valid turn-group
+    // boundaries to compact safely, so we never compact them and record an
+    // explicit reason instead ("no-user-turn-groups").
+    if (!original.some((message) => message.role === "user")) {
+      const ratio = contextWindow > 0 ? estInputTokens / contextWindow : 0;
+      const { messages: evictedMessages, evicted } = this.evictExpired(messages, turn);
+      const events: ContextManagerEvents = {
+        context_checked: {
+          ratio,
+          probability: 0,
+          rolled: false,
+          paybackOk: false,
+          groupCompressible: 0,
+          cacheHitRatio: this.scheduler.config.cacheHitRatio,
+          cacheWritePremium: this.scheduler.config.cacheWritePremium,
+          reason: "no-user-turn-groups",
+        },
+      };
+      if (evicted.length > 0) events.context_evicted = { anchors: evicted, reason: "ttl" };
+      return { messages: evictedMessages, action: "none", reason: "no-user-turn-groups", events };
+    }
+
     const groups = buildTurnGroups(original);
     const decision = this.scheduler.decide({
       turn,
@@ -274,6 +315,9 @@ export class ContextManager {
         paybackOk: decision.paybackOk,
         threshold: decision.threshold,
         groupCompressible: decision.groupCompressible,
+        cacheHitRatio: decision.cacheHitRatio,
+        cacheWritePremium: decision.cacheWritePremium,
+        reason: decision.reason === "payback" ? "payback" : undefined,
       },
     };
 

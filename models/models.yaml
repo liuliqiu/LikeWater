@@ -5,6 +5,14 @@
 # Providers hold credential env var names. Models reference a provider by id.
 # Legacy style is also supported: provider: openai-compatible plus per-model
 # baseUrlEnv / apiKeyEnv.
+#
+# Optional cache pricing knobs per model (used by the context scheduler):
+#   cacheHitRatio: d = cache-hit price / miss price (default 1/50 = 0.02).
+#     Typical values: DeepSeek ~1/50 (0.02), OpenAI ~1/2 (0.5),
+#     Claude ~1/10 (0.1), Qwen implicit caching ~1/5 (0.2).
+#   cacheWritePremium: w = one-time cache write premium per cached token
+#     relative to the miss price (default 0 for implicit caching).
+#     Explicit caching convention: 5m TTL ~0.25, 1h TTL ~1.0.
 providers:
   # Alibaba Cloud Bailian Token Plan (personal subscription), OpenAI-compatible:
   # one base URL + one API key (starts with sk-sp-).
@@ -27,6 +35,9 @@ models:
     contextWindow: 1000000
     maxOutputTokens: 32768
     costPerMTok: { in: 0.283, out: 1.131 }
+    # DeepSeek cache-hit ratio ~1/50; implicit caching has no write premium.
+    cacheHitRatio: 0.02
+    cacheWritePremium: 0
     capabilities: { tools: true, structuredOutput: true, streaming: false }
     latencyP95Ms: 12000
     tier: strong
@@ -40,6 +51,9 @@ models:
     contextWindow: 1000000
     maxOutputTokens: 32768
     costPerMTok: { in: 0.14, out: 0.42 }
+    # Qwen implicit caching ~1/5; no write premium.
+    cacheHitRatio: 0.2
+    cacheWritePremium: 0
     capabilities: { tools: true, structuredOutput: true, streaming: false }
     latencyP95Ms: 6000
     tier: cheap
@@ -52,6 +66,8 @@ models:
     contextWindow: 400000
     maxOutputTokens: 32768
     costPerMTok: { in: 1.25, out: 10.0 }
+    cacheHitRatio: 0.02
+    cacheWritePremium: 0
     capabilities: { tools: true, structuredOutput: true, streaming: false }
     latencyP95Ms: 12000
     tier: strong

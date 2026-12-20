@@ -115,7 +115,9 @@ describe("ContextManager", () => {
       turn: 1,
       estInputTokens: 8500,
       contextWindow: 10000,
-      expectedTurns: 10,
+      // Enough remaining turns (199 >= 147) so the payback guard passes at
+      // u=0.5 / d=1/50, letting forceAt (0.8) force compaction (issue #15).
+      expectedTurns: 200,
     });
 
     expect(result.action).toBe("compact");
@@ -156,6 +158,48 @@ describe("ContextManager", () => {
     expect(result.events.context_checked).toBeDefined();
     expect(result.events.context_compacted).toBeUndefined();
     expect(result.messages).toEqual(messages);
+  });
+
+  it("records cacheHitRatio/cacheWritePremium on context.checked and honors overrides", async () => {
+    const messages = fourTurnMessages();
+    const priced = new ContextManager({
+      runDir,
+      cacheHitRatio: 1 / 10,
+      cacheWritePremium: 0.25,
+      rng: () => 0,
+    });
+    const result = await priced.compactIfNeeded({
+      messages,
+      turn: 1,
+      estInputTokens: 1000,
+      contextWindow: 10000,
+      expectedTurns: 10,
+    });
+    expect(result.events.context_checked?.cacheHitRatio).toBe(1 / 10);
+    expect(result.events.context_checked?.cacheWritePremium).toBe(0.25);
+  });
+
+  it("does not compact sessions without user messages and records reason (issue #16)", async () => {
+    const noUserMessages: ModelMessage[] = [
+      { role: "assistant", content: "assistant-only content one" },
+      { role: "tool", content: "tool output one", toolCallId: "t1", name: "read_file" },
+      { role: "assistant", content: "assistant-only content two" },
+      { role: "tool", content: "tool output two", toolCallId: "t2", name: "read_file" },
+    ];
+    const forced = new ContextManager({ runDir, rng: () => 0 });
+    const result = await forced.compactIfNeeded({
+      messages: noUserMessages,
+      turn: 1,
+      estInputTokens: 8500,
+      contextWindow: 10000,
+      expectedTurns: 10,
+    });
+    expect(result.action).toBe("none");
+    expect(result.reason).toBe("no-user-turn-groups");
+    expect(result.events.context_checked?.reason).toBe("no-user-turn-groups");
+    expect(result.events.context_checked?.probability).toBe(0);
+    expect(result.events.context_compacted).toBeUndefined();
+    expect(result.messages).toEqual(noUserMessages);
   });
 
   it("queryForTool returns a tool patch with query anchor and notes chunk ids", async () => {

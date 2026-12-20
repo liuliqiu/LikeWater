@@ -1,0 +1,39 @@
+id: selfdev-20261221-context-scheduler-fix
+kind: code-fix
+difficulty: 3
+input: |
+  继续完成 GitHub issues #14+#15+#16 的收尾：上一个尝试已实现大部分代码但 `pnpm -r test` 有 6 个失败测试，且因预算中止。最多 100 轮；**直接处理失败测试，不要全仓 grep、不要读 docs/selfdev 大文件**；grep 限定 path；最后统一跑一次 build/test/biome。预算上限 $0.8。
+
+  当前 `pnpm build` 通过，`pnpm -r test` 中 packages/core 6 个失败：
+  1. `test/context-config.test.ts > context config > has the documented defaults matching scheduler/tool defaults`：expected {...} to match { cacheHitRatio: 0.02, ... }（默认配置/测试需一致）。
+  2. `test/context-manager.test.ts > ContextManager > compacts oldest groups when scheduler forces compaction`：expected 'none' to be 'compact'（新 #15 语义下旧测试需调整构造/期望，或实现要对 payback 满足的 force 场景生效）。
+  3. `test/context-scheduler.test.ts > ContextScheduler > forces compaction at 80% regardless of rng outcome`：expected 'none' to be 'compact'（旧测试断言旧语义，应按 #15 更新为 payback 满足时才 force）。
+  4. `test/context-scheduler.test.ts > ContextScheduler > honours cooldown after a forced compaction`：expected 'none' to be 'compact'（同上）。
+  5. `test/context-scheduler.test.ts > ContextScheduler > raises the probabilistic benefit when cache hits are expensive (d)`：expected 0 to be greater than 0（d 缩放/概率计算 bug 或测试条件）。
+  6. `test/context-scheduler.test.ts > ContextScheduler > lets payback guard override forceAt, but hardAt overrides payback (issue #15)`：expected 'none' to be 'compact'（hardAt 分支应返回 compact）。
+
+  请读 `packages/core/src/context/scheduler.ts`、`config.ts`、`manager.ts`、`packages/core/test/context-config.test.ts`、`context-scheduler.test.ts`、`context-manager.test.ts` 相关片段，修复实现或按新语义更新测试，确保：
+  - 默认配置文本与 ContextConfig/SchedulerConfig 默认值一致（cacheHitRatio 0.02/cacheWritePremium 0 等）；
+  - #15：payback 不满足时 forceAt 不压缩；payback 满足且 >=forceAt 时 compact；ratio>=hardAt 无条件 compact；
+  - #14：d 正确影响 payback/probability，write premium 正确；
+  - #16：无 user 消息路径不崩溃并带 reason。
+  最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿（预期 340 tests 左右）。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 0.8
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

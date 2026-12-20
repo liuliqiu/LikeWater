@@ -379,6 +379,16 @@ export class Pipeline {
         }
         return adapter;
       },
+      getModelCachePricing: (modelId) => {
+        const config = this.models.models.find((model) => model.id === modelId);
+        if (!config) return {};
+        return {
+          ...(config.cacheHitRatio !== undefined ? { cacheHitRatio: config.cacheHitRatio } : {}),
+          ...(config.cacheWritePremium !== undefined
+            ? { cacheWritePremium: config.cacheWritePremium }
+            : {}),
+        };
+      },
       report: async (ctx: ReportContext) => {
         const reporterCfg = this.scoring.meta.reporter;
         const harness = this.library.load(reporterCfg.harnessId);

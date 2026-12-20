@@ -8,6 +8,21 @@ export const CostPerMTokSchema = z.object({
   out: z.number().nonnegative(),
 });
 
+/**
+ * Default cache-hit price ratio d = cache-hit price / miss price.
+ * DeepSeek ~1/50 (0.02), OpenAI ~1/2 (0.5), Claude ~1/10 (0.1),
+ * Qwen implicit caching ~1/5 (0.2). 1/50 matches the scheduler's historical
+ * 49x payback factor.
+ */
+export const DEFAULT_CACHE_HIT_RATIO = 1 / 50;
+
+/**
+ * Default cache-write premium w per cached token relative to the miss price.
+ * Implicit caching has no write premium (0); explicit caching conventions:
+ * 5-minute TTL ~0.25, 1-hour TTL ~1.0.
+ */
+export const DEFAULT_CACHE_WRITE_PREMIUM = 0;
+
 export const ModelCapabilitiesConfigSchema = z.object({
   tools: z.boolean().default(true),
   structuredOutput: z.boolean().default(true),
@@ -37,6 +52,17 @@ export const ModelConfigSchema = z.object({
   contextWindow: z.number().int().positive().default(128_000),
   maxOutputTokens: z.number().int().positive().optional(),
   costPerMTok: CostPerMTokSchema,
+  /**
+   * Cache-hit price ratio d = cache-hit price / miss price.
+   * Optional; defaults to 1/50 (0.02) when omitted. See
+   * DEFAULT_CACHE_HIT_RATIO for provider-specific conventions.
+   */
+  cacheHitRatio: z.number().positive().max(1).optional(),
+  /**
+   * Explicit cache-write premium w per cached token relative to miss price.
+   * Optional; defaults to 0 (implicit caching). 5m TTL ~0.25, 1h TTL ~1.0.
+   */
+  cacheWritePremium: z.number().nonnegative().optional(),
   capabilities: ModelCapabilitiesConfigSchema.default({ tools: true, structuredOutput: true }),
   latencyP95Ms: z.number().positive().optional(),
   tier: z.enum(["strong", "medium", "cheap"]).optional(),

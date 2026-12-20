@@ -451,9 +451,20 @@ entityRegex: ["[A-Za-z_][A-Za-z0-9_]{2,}", "[\\w.]+\\.(?:ts|js|yaml|json)"]
 
 单个任务可在其 `task.yaml` 中用可选 `context:` 块部分覆盖根配置（同样拒绝未知字段），例如 `context: { hardAt: 0.9, queryTopK: 3 }`。合并顺序为 内置默认值 → 根 `context.yaml` → `task.context`。
 
+**压缩判定优先级**：`hardAt`（最高，`ratio >= hardAt` 无条件压缩）> **payback 回本护栏** > `forceAt`。`forceAt` 只在回本检查通过后才把决策提升为确定性压缩（`p = 1`，`reason: "forced"`）；若回本不满足，即使 `ratio >= forceAt`（但仍 `< hardAt`）也不会压缩（`probability: 0`，`action: "none"`）。`hardAt` 是唯一的强制例外。
+
+**缓存定价与回本公式**：回本所需轮数 `paybackTurns(u, r, d) = r * (1 - d) / (d * (1 - u))`，其中 `d = cacheHitRatio` 是缓存命中价 / 未命中价（默认 `1/50 = 0.02`，此时退化为原有的 `49*r/(1-u)`）。各模型在 `models/models.yaml` 中可选配置：
+
+- `cacheHitRatio`（d）：DeepSeek ~1/50（0.02）、OpenAI ~1/2（0.5）、Claude ~1/10（0.1）、Qwen 隐式缓存 ~1/5（0.2）；缺省按 1/50。
+- `cacheWritePremium`（w）：显式缓存的写入溢价（相对未命中价，按缓存前缀计算），隐式缓存为 0；约定 5 分钟 TTL ~0.25、1 小时 TTL ~1.0。计入回本判断（等效增加 `w` 轮重建成本）。
+
+sigmoid 概率中的收益项会按 `d` 相对基线 `1/50` 缩放：命中价越贵（d 越高），压缩越积极。调度器在 `context.checked` 事件中记录当前模型的 `cacheHitRatio` 与 `cacheWritePremium`。
+
+**无 user 消息会话策略（Option B）**：若会话消息中不存在任何 `role: "user"` 消息（没有可靠的 turn-group 边界），不进行压缩，并在 `context.checked` 事件中记录 `reason: "no-user-turn-groups"`；已有 user 消息的正常会话行为不变。
+
 trace 中会记录 5 种 context 事件：
 
-- `context.checked` — 每轮检查的比例/阈值/概率与是否掷中
+- `context.checked` — 每轮检查的比例/阈值/概率与是否掷中，以及当前模型的 `cacheHitRatio`/`cacheWritePremium`（可选）和特殊 `reason`（如 `no-user-turn-groups`、`payback`）
 - `context.compacted` — 压缩了哪些组、块数、压缩前后 token
 - `context.queried` — `context_query` 检索问题、预算、命中数与分数
 - `context.injected` — 注入的蓝图/查询结果锚点与 token
@@ -558,7 +569,7 @@ pnpm typecheck                   # 全部包 + 根 tsconfig 类型检查
 pnpm verify                      # build + test + typecheck + biome check 一条龙
 ```
 
-当前共 331 个 vitest 测试，覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、自定义工具加载、context_tool 压缩/检索/驱逐、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter 本地 mock 服务与 cassette 回放、taskset 参考解、eval 矩阵、CLI init/REPL/会话/后台/fork/btw/stats、ACP agent（stdio JSON-RPC、帧解析、session 生命周期/取消/权限）、个人配置 `config init`/凭据优先级/`--config` 与 `models list`。
+当前共 340 个 vitest 测试，覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、自定义工具加载、context_tool 压缩/检索/驱逐、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter 本地 mock 服务与 cassette 回放、taskset 参考解、eval 矩阵、CLI init/REPL/会话/后台/fork/btw/stats、ACP agent（stdio JSON-RPC、帧解析、session 生命周期/取消/权限）、个人配置 `config init`/凭据优先级/`--config` 与 `models list`。
 
 ## 已知限制
 
