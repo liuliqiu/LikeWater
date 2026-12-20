@@ -1,8 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  isolationModeFromEnv,
   loadContextConfig,
   loadCustomTools,
+  loadIsolationConfig,
   loadYamlFile,
   type ModelAdapter,
   type ReportContext,
@@ -457,6 +459,8 @@ export class Pipeline {
             signal: options.signal,
             date: options.date,
             thoroughTrigger: this.scoring.meta.thoroughTrigger,
+            isolation: loadIsolationConfig(this.rootDir),
+            isolationMode: options.isolationMode ?? isolationModeFromEnv(this.env),
             onToolApproval: options.onToolApproval,
             onEvent: options.onEvent,
           },
@@ -479,6 +483,8 @@ export class Pipeline {
             thoroughTrigger: this.scoring.meta.thoroughTrigger,
             contextMode: options.contextMode,
             contextConfig: loadContextConfig(this.rootDir),
+            isolation: loadIsolationConfig(this.rootDir),
+            isolationMode: options.isolationMode ?? isolationModeFromEnv(this.env),
             onToolApproval: options.onToolApproval,
             onEvent: options.onEvent,
           },

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { PartialContextConfigSchema } from "./context/config.js";
+import { TaskIsolationSchema } from "./isolation.js";
 
 /** A JSON value, used for verifier expected values and tool arguments. */
 export type JsonValue =
@@ -68,6 +69,8 @@ export const TaskSpecSchema = z.object({
   risk: z.enum(["low", "medium", "high"]).optional(),
   /** Optional context_tool config overrides (merged over root context.yaml). */
   context: PartialContextConfigSchema.optional(),
+  /** Optional run_command isolation override: "container" | "none" or partial config object. */
+  isolation: TaskIsolationSchema.optional(),
 });
 export type TaskSpec = z.infer<typeof TaskSpecSchema>;
 
@@ -328,6 +331,12 @@ export const TraceEventSchema = z.discriminatedUnion("type", [
     error: z.string().optional(),
     toolCallId: z.string().optional(),
     sideEffect: SideEffectSchema.optional(),
+    /**
+     * Effective run_command isolation for this call: none | container | fallback
+     * (unavailable when container was requested but Docker was missing).
+     * Optional so legacy traces remain parseable.
+     */
+    isolation: z.enum(["none", "container", "fallback", "unavailable"]).optional(),
   }),
   z.object({
     ...traceBase,

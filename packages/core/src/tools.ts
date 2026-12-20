@@ -1,9 +1,20 @@
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { type CustomToolDefinition, customToolToDefinition } from "./custom-tools.js";
+import { runProcess, runShellCommand, type ShellResult } from "./exec.js";
+import {
+  buildDockerArgs,
+  type EffectiveIsolation,
+  type IsolationConfig,
+  makeContainerName,
+  mergeIsolationConfig,
+  type ProcessRunner,
+  probeDocker,
+} from "./isolation.js";
 import type { ToolDefinition } from "./model.js";
 import { truncate } from "./util.js";
+
+export { runShellCommand, type ShellResult } from "./exec.js";
 
 export const ALL_TOOL_NAMES = [
   "read_file",
@@ -31,6 +42,8 @@ export class ToolRejectedError extends Error {
 export interface ToolContext {
   workspaceDir: string;
   allowedTools: string[];
+  /** Resolved run_command isolation config (defaults to registry config / mode none). */
+  isolation?: IsolationConfig;
 }
 
 export interface ToolResult {
@@ -39,132 +52,6 @@ export interface ToolResult {
   error?: string;
   latencyMs?: number;
   meta?: Record<string, unknown>;
-}
-
-export interface ShellResult {
-  ok: boolean;
-  exitCode: number | null;
-  signal: string | null;
-  stdout: string;
-  stderr: string;
-  truncated: boolean;
-  timedOut: boolean;
-  latencyMs: number;
-}
-
-function cleanEnv(): NodeJS.ProcessEnv {
-  const keep = ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TMP", "TEMP", "USER", "SHELL"];
-  const env: NodeJS.ProcessEnv = {};
-  for (const key of keep) {
-    const value = process.env[key];
-    if (value !== undefined) env[key] = value;
-  }
-  return env;
-}
-
-function truncateBuffer(buffer: Buffer, maxBytes: number): { text: string; truncated: boolean } {
-  if (buffer.length <= maxBytes) return { text: buffer.toString("utf8"), truncated: false };
-  return { text: buffer.subarray(0, maxBytes).toString("utf8"), truncated: true };
-}
-
-/** Run a shell command with cwd, timeout, output truncation and a scrubbed environment. */
-export function runShellCommand(
-  cmd: string,
-  cwd: string,
-  options: {
-    timeoutMs?: number;
-    maxOutputBytes?: number;
-    env?: Record<string, string>;
-  } = {},
-): Promise<ShellResult> {
-  const timeoutMs = options.timeoutMs ?? 60_000;
-  const maxOutputBytes = options.maxOutputBytes ?? 8192;
-  const started = Date.now();
-  return new Promise((resolve) => {
-    const child = spawn("sh", ["-c", cmd], {
-      cwd,
-      env: { ...cleanEnv(), ...(options.env ?? {}) },
-      detached: process.platform !== "win32",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const stdoutChunks: Buffer[] = [];
-    const stderrChunks: Buffer[] = [];
-    let totalBytes = 0;
-    let killedByCap = false;
-    let timedOut = false;
-    let settled = false;
-
-    const appendChunk = (chunks: Buffer[], chunk: Buffer): void => {
-      const remaining = maxOutputBytes - totalBytes;
-      if (remaining <= 0) {
-        killedByCap = true;
-        return;
-      }
-      if (chunk.length > remaining) {
-        chunks.push(chunk.subarray(0, remaining));
-        totalBytes = maxOutputBytes;
-        killedByCap = true;
-      } else {
-        chunks.push(chunk);
-        totalBytes += chunk.length;
-      }
-    };
-
-    child.stdout?.on("data", (chunk: Buffer) => {
-      appendChunk(stdoutChunks, chunk);
-    });
-    child.stderr?.on("data", (chunk: Buffer) => {
-      appendChunk(stderrChunks, chunk);
-    });
-
-    const killTree = () => {
-      if (child.pid) {
-        try {
-          process.kill(-child.pid, "SIGKILL");
-          return;
-        } catch {
-          // fall back below
-        }
-      }
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // ignore
-      }
-    };
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killTree();
-    }, timeoutMs);
-
-    const finalize = (exitCode: number | null, signal: NodeJS.Signals | null) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      const maxBytes = maxOutputBytes;
-      const outInfo = truncateBuffer(Buffer.concat(stdoutChunks), maxBytes);
-      const errInfo = truncateBuffer(Buffer.concat(stderrChunks), maxBytes);
-      const truncated = outInfo.truncated || errInfo.truncated || killedByCap;
-      const ok = !timedOut && exitCode === 0;
-      resolve({
-        ok,
-        exitCode,
-        signal,
-        stdout: outInfo.text,
-        stderr: errInfo.text,
-        truncated,
-        timedOut,
-        latencyMs: Date.now() - started,
-      });
-    };
-
-    child.on("error", (error) => {
-      stderrChunks.push(Buffer.from(String(error.message)));
-      finalize(null, null);
-    });
-    child.on("close", (code, signal) => finalize(code, signal));
-  });
 }
 
 function isInside(root: string, candidate: string): boolean {
@@ -384,10 +271,22 @@ export class ToolRegistry {
   >();
   readonly commandTimeoutMs: number;
   readonly maxOutputBytes: number;
+  readonly isolationConfig: IsolationConfig;
+  private readonly runner: ProcessRunner;
 
-  constructor(options: { commandTimeoutMs?: number; maxOutputBytes?: number } = {}) {
+  constructor(
+    options: {
+      commandTimeoutMs?: number;
+      maxOutputBytes?: number;
+      isolation?: Partial<IsolationConfig>;
+      /** Injectable process runner (defaults to the real spawner; used by tests). */
+      runProcess?: ProcessRunner;
+    } = {},
+  ) {
     this.commandTimeoutMs = options.commandTimeoutMs ?? 60_000;
     this.maxOutputBytes = options.maxOutputBytes ?? 8192;
+    this.isolationConfig = mergeIsolationConfig(options.isolation ?? {}, {});
+    this.runner = options.runProcess ?? runProcess;
     this.registerDefaults();
   }
 
@@ -490,6 +389,34 @@ export class ToolRegistry {
       return { ok: false, output: "ERROR: tool arguments must be an object" };
     }
     return handler.execute(args, ctx);
+  }
+
+  private formatCommandResult(
+    result: ShellResult,
+    isolation: EffectiveIsolation,
+    fallbackReason?: string,
+  ): ToolResult {
+    const parts: string[] = [];
+    if (fallbackReason) parts.push(`[isolation fallback to local: ${fallbackReason}]`);
+    if (result.stdout) parts.push(result.stdout);
+    if (result.stderr) parts.push(`[stderr]\n${result.stderr}`);
+    if (result.timedOut) parts.push(`[timed out after ${this.commandTimeoutMs}ms]`);
+    if (result.exitCode !== null) parts.push(`[exit code ${result.exitCode}]`);
+    if (result.truncated) parts.push(`[output truncated to ${this.maxOutputBytes} bytes]`);
+    return {
+      ok: result.ok,
+      output: parts.join("\n"),
+      error: result.ok ? undefined : result.timedOut ? "timeout" : `exit ${result.exitCode}`,
+      latencyMs: result.latencyMs,
+      meta: {
+        exitCode: result.exitCode,
+        signal: result.signal,
+        timedOut: result.timedOut,
+        truncated: result.truncated,
+        isolation,
+        ...(fallbackReason ? { isolationReason: fallbackReason } : {}),
+      },
+    };
   }
 
   private registerDefaults(): void {
@@ -759,28 +686,58 @@ export class ToolRegistry {
         const cmd = String(args.cmd ?? "");
         if (!cmd.trim()) return { ok: false, output: "ERROR: empty command" };
         assertShellCommandAllowed(cmd, ctx.workspaceDir);
-        const result = await runShellCommand(cmd, ctx.workspaceDir, {
+        const isolation = ctx.isolation ?? this.isolationConfig;
+
+        const runLocal = async (effective: EffectiveIsolation, reason?: string) => {
+          const result = await runShellCommand(cmd, ctx.workspaceDir, {
+            timeoutMs: this.commandTimeoutMs,
+            maxOutputBytes: this.maxOutputBytes,
+          });
+          return this.formatCommandResult(result, effective, reason);
+        };
+
+        if (isolation.mode !== "container") {
+          return runLocal("none");
+        }
+
+        const probe = await probeDocker(isolation, this.runner, ctx.workspaceDir);
+        if (!probe.ok) {
+          const reason = probe.reason ?? "docker unavailable";
+          if (isolation.fallback === "local") {
+            return runLocal("fallback", reason);
+          }
+          return {
+            ok: false,
+            output: `ERROR: container isolation unavailable: ${reason}`,
+            error: `isolation unavailable: ${reason}`,
+            latencyMs: 0,
+            meta: {
+              isolation: "unavailable",
+              isolationReason: reason,
+              exitCode: null,
+              signal: null,
+              timedOut: false,
+              truncated: false,
+            },
+          };
+        }
+
+        const containerName = makeContainerName();
+        const argv = buildDockerArgs(isolation, ctx.workspaceDir, cmd, containerName);
+        const result = await this.runner("docker", argv, {
+          cwd: ctx.workspaceDir,
           timeoutMs: this.commandTimeoutMs,
           maxOutputBytes: this.maxOutputBytes,
         });
-        const parts: string[] = [];
-        if (result.stdout) parts.push(result.stdout);
-        if (result.stderr) parts.push(`[stderr]\n${result.stderr}`);
-        if (result.timedOut) parts.push(`[timed out after ${this.commandTimeoutMs}ms]`);
-        if (result.exitCode !== null) parts.push(`[exit code ${result.exitCode}]`);
-        if (result.truncated) parts.push(`[output truncated to ${this.maxOutputBytes} bytes]`);
-        return {
-          ok: result.ok,
-          output: parts.join("\n"),
-          error: result.ok ? undefined : result.timedOut ? "timeout" : `exit ${result.exitCode}`,
-          latencyMs: result.latencyMs,
-          meta: {
-            exitCode: result.exitCode,
-            signal: result.signal,
-            timedOut: result.timedOut,
-            truncated: result.truncated,
-          },
-        };
+        if (result.timedOut) {
+          // The docker CLI was killed; make sure the named container is removed too.
+          await this.runner("docker", ["rm", "-f", containerName], {
+            cwd: ctx.workspaceDir,
+            timeoutMs: 5000,
+            maxOutputBytes: 4096,
+          });
+        }
+        return this.formatCommandResult(result, "container");
       },
     );
   }

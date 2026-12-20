@@ -207,6 +207,7 @@ const VALUE_FLAGS = new Set([
   "trace",
   "root",
   "context-mode",
+  "isolation",
   "at",
   "config",
   "session",
@@ -679,6 +680,10 @@ async function cmdRun(
   if (contextModeFlag && contextModeFlag !== "on" && contextModeFlag !== "off") {
     throw new Error(`Invalid --context-mode: ${contextModeFlag} (expected on|off)`);
   }
+  const isolationFlag = flagString(parsed, "isolation");
+  if (isolationFlag !== undefined && isolationFlag !== "none" && isolationFlag !== "container") {
+    throw new Error(`Invalid --isolation: ${isolationFlag} (expected none|container)`);
+  }
   let textTask: ReturnType<typeof createTextTaskDir> | undefined;
   if (textFlag !== undefined) {
     textTask = createTextTaskDir({
@@ -761,6 +766,7 @@ async function cmdRun(
       allowIrreversible: flagBool(parsed, "allow-irreversible") || flagBool(parsed, "auto"),
       reporterMode: reporterFlag as "auto" | "deterministic" | undefined,
       contextMode: contextModeFlag as "on" | "off" | undefined,
+      isolationMode: isolationFlag,
       recompute: !flagBool(parsed, "no-score"),
       onEvent: bgSessionId ? runOnEvent : statusTracker?.onEvent,
     });
@@ -1731,6 +1737,7 @@ Usage:
   likewater init     [dir] [--force]
   likewater estimate --task <task.yaml> [--json]
   likewater run      --task <task.yaml> [--model m] [--harness h] [--dry-run]
+                     [--isolation none|container]
                      [--no-report] [--no-score] [--allow-irreversible] [--json]
                      [--reporter auto|deterministic] [--context-mode on|off]
   likewater run      --resume <session.json> [--max-turns n] [--no-report]
