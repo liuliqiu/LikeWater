@@ -305,6 +305,8 @@ export const TraceEventSchema = z.discriminatedUnion("type", [
     ok: z.boolean(),
     latencyMs: z.number().nonnegative(),
     error: z.string().optional(),
+    toolCallId: z.string().optional(),
+    sideEffect: SideEffectSchema.optional(),
   }),
   z.object({
     ...traceBase,
@@ -312,6 +314,8 @@ export const TraceEventSchema = z.discriminatedUnion("type", [
     name: z.string(),
     args: z.string().optional(),
     reason: z.string(),
+    toolCallId: z.string().optional(),
+    sideEffect: SideEffectSchema.optional(),
   }),
   z.object({
     ...traceBase,

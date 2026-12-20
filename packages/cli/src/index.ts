@@ -1462,14 +1462,16 @@ function printHelp(): void {
   console.log(`likewater — LikeWater P1 CLI
 
 Usage:
-  likewater [tui|repl] [--auto] [-c] [-s <id>] [--no-color]
+  likewater [tui|repl] [--auto|--allow-irreversible] [-c] [-s <id>] [--no-color]
                                          Interactive TUI (no arguments enters TUI);
                                          reads lines from stdin, renders answer + tool
                                          timeline/diffs + status bar; supports /help /status
                                          /btw /bg /sessions /fork /theme /quit, plain text
                                          runs a task; -c continues latest, -s <id> resumes;
-                                         --auto auto-approves edits/commands (also
-                                         LW_TUI_AUTO_APPROVE=1), --no-color disables ANSI
+                                         on a TTY each edit/command tool call awaits y/N
+                                         approval (LW_TUI_APPROVAL=1 forces prompts on pipes);
+                                         --auto/--allow-irreversible or LW_TUI_AUTO_APPROVE=1
+                                         auto-approve every tool; --no-color disables ANSI
   likewater init     [dir] [--force]
   likewater estimate --task <task.yaml> [--json]
   likewater run      --task <task.yaml> [--model m] [--harness h] [--dry-run]
@@ -1560,6 +1562,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       sessionId: flagString(parsed, "session"),
       continueLatest: flagBool(parsed, "continue"),
       auto: flagBool(parsed, "auto"),
+      allowIrreversible: flagBool(parsed, "allow-irreversible"),
       color: !flagBool(parsed, "no-color"),
     });
   }
@@ -1579,6 +1582,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         sessionId: flagString(parsed, "session"),
         continueLatest: flagBool(parsed, "continue"),
         auto: flagBool(parsed, "auto"),
+        allowIrreversible: flagBool(parsed, "allow-irreversible"),
         color: !flagBool(parsed, "no-color"),
       });
     }

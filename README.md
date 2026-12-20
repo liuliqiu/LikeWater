@@ -9,7 +9,7 @@
 已实现：
 
 - **核心闭环**：Estimator、Router v0、Runtime 执行循环（预算/升级/不可逆 human）、Verifier、模型 Reporter + 确定性回退、scoring/calibration、`replay`、`eval` 矩阵、harness 库（含 100 轮长任务 `execute-opencode@2`）。
-- **交互式 TUI / REPL**：`likewater` / `likewater tui` / `likewater repl`，命令面板（`/help`、`/status`、`/btw`、`/bg`、`/sessions`、`/fork`、`/theme`、`/quit`）、工具时间线/diff、状态栏、`--auto`/`--no-color`、管道输入。审批是 TUI 层在整次运行前的一次确认（不是 runtime 逐工具拦截）。
+- **交互式 TUI / REPL**：`likewater` / `likewater tui` / `likewater repl`，命令面板（`/help`、`/status`、`/btw`、`/bg`、`/sessions`、`/fork`、`/theme`、`/quit`）、工具时间线/diff、状态栏、`--auto`/`--no-color`、管道输入。审批支持 runtime 逐工具回调：TTY 下 `edit_file`/`write_file`/`run_command`（及其它非只读工具）逐个等待 y/N，拒绝会记录 `tool.rejected`（`reason: "user-denied"`）并让 agent 继续；`--auto` / `--allow-irreversible` / `LW_TUI_AUTO_APPROVE=1` 自动放行。
 - **会话与后台**：持久化会话（`LW_HOME`，默认 `~/.likewater`）、`sessions list/show/resume`、`show`、`--bg` 后台运行、`ps`/`status`/`attach`/`stop`、`fork` 分叉、`btw` 旁路问答。
 - **ACP agent（Phase A）**：`likewater acp` 作为 ACP agent 运行在 stdio 上（initialize / session/new / load / prompt / cancel / request_permission），可被 Zed / Neovim 等 ACP client 驱动。
 - **个人配置目录**：`config init` 创建 `$XDG_CONFIG_HOME/likewater/`（Windows 为 `%APPDATA%\likewater\`）下的 `config.yaml` + `credentials.env`（0600），凭据合并优先级与 `--config`、`models list` 来源列。
@@ -23,7 +23,7 @@
 - 容器/namespace 级别的执行隔离（当前 `run_command` 不是安全沙箱）；
 - 小模型打分路由 / harness 动态生成（P2/P3 方向）；
 - Web UI；
-- runtime 级逐工具审批回调（仅 TUI 层整次运行确认与 ACP `session/request_permission` 的不可逆任务确认）。
+- 普通 `likewater run` / ACP 的逐工具交互审批（当前逐工具回调仅在 TUI/REPL 中接线；ACP 仍只在不可逆任务前发 `session/request_permission`）。
 
 详细规格见 [`docs/p1-plan.md`](docs/p1-plan.md)，P1 实际运行记录与已知限制见 [`docs/p1-report.md`](docs/p1-report.md)，全部 harness 说明与执行模板（原有模板 + opencode/pi/freehand 风格模板 + `execute-opencode@2` 100 轮版本）见 [`docs/harnesses.md`](docs/harnesses.md)。
 
@@ -339,9 +339,10 @@ TUI 支持管道输入（不需要真实 TTY），提示符为 `likewater> `。�
 ### 审批流与边界
 
 - TUI 对普通输入（可能编辑文件/执行命令）和 `/fork` 默认请求确认：TTY 下提示 `Approve ...? [y/N]` 并从 stdin 读取；`n`/空行拒绝，`y`/`yes` 接受。
-- 非交互管道默认不弹确认（保持脚本/测试可用）；设置 `LW_TUI_AUTO_APPROVE=1` 或 `--auto` 自动批准，`--auto` 同时映射为 `--allow-irreversible`；设置 `LW_TUI_APPROVAL=1` 可在管道中强制弹出确认（用于测试拒绝/接受路径）。
+- **逐工具审批**：TUI/REPL 通过 runtime 的 `onToolApproval` 回调在每次执行 `edit_file`、`write_file`、`run_command`（以及其它非只读工具）前逐个提示 `Approve tool <name> ...? [y/N]`；`read_file`/`list_dir`/`glob`/`grep` 等只读工具不询问。拒绝时工具不执行，trace 记录 `tool.rejected`（`reason: "user-denied"`），并把拒绝结果作为 tool 消息返回给模型，agent 循环继续。
+- 非交互管道默认不弹确认（保持脚本/测试可用）；设置 `LW_TUI_AUTO_APPROVE=1` 或 `--auto` / `--allow-irreversible` 自动批准所有工具（`--auto` / `--allow-irreversible` 同时映射为 `--allow-irreversible` 任务许可）；设置 `LW_TUI_APPROVAL=1` 可在管道中强制弹出任务与逐工具确认（用于测试拒绝/接受路径）。
 - 输出会按终端列宽（`columns`）截断（CJK 按 2 列计），非 TTY 不截断、不崩溃。
-- 边界说明：审批确认在 TUI 层于执行前完成（整次运行粒度），不会拦截单次 `run` 内部的每个工具调用；如需逐工具审批仍需在 runtime 层增加审批回调。
+- 边界说明：普通 `likewater run --task/--text` 默认不传审批回调，行为与之前一致（不弹确认）；逐工具确认只在 TUI/REPL 中接线，任务级 `--allow-irreversible` 仍控制不可逆任务是否运行。
 
 ## 会话：后台、fork 与 btw
 
@@ -610,7 +611,7 @@ pnpm typecheck                   # 全部包 + 根 tsconfig 类型检查
 pnpm verify                      # build + test + typecheck + biome check 一条龙
 ```
 
-当前共 346 个 vitest 测试，覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、自定义工具加载、context_tool 压缩/检索/驱逐、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter（OpenAI-compatible 与 Anthropic）本地 mock 服务与 cassette 回放、taskset 参考解、eval 矩阵、CLI init/REPL/会话/后台/fork/btw/stats、ACP agent（stdio JSON-RPC、帧解析、session 生命周期/取消/权限）、个人配置 `config init`/凭据优先级/`--config` 与 `models list`。
+当前共 359 个 vitest 测试，覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、自定义工具加载、runtime 逐工具审批允许/拒绝、context_tool 压缩/检索/驱逐、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter（OpenAI-compatible 与 Anthropic）本地 mock 服务与 cassette 回放、taskset 参考解、eval 矩阵、CLI init/REPL/会话/后台/fork/btw/stats、ACP agent（stdio JSON-RPC、帧解析、session 生命周期/取消/权限）、个人配置 `config init`/凭据优先级/`--config` 与 `models list`。
 
 ## 已知限制
 
@@ -620,5 +621,5 @@ pnpm verify                      # build + test + typecheck + biome check 一条
 
 - ACP Phase B（作为 client 委派给外部 agent）未实现；当前仅支持作为 ACP agent（Phase A）。
 - 容器/namespace 级沙箱隔离、小模型打分路由、harness 动态生成、Web UI 未做。
-- TUI 的审批确认是 TUI 层的整次运行确认，不是 runtime 逐工具拦截；逐工具审批回调尚未实现。
+- TUI 已支持 runtime 逐工具审批（`onToolApproval`，`edit_file`/`write_file`/`run_command` 等逐个 y/N，拒绝记 `tool.rejected` reason `user-denied`）；普通 `run` 命令默认不传该回调，ACP 仍只在不可逆任务前确认。
 - FakeModel 矩阵数据不是真实模型效果。

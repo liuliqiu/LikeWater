@@ -2,8 +2,12 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Readable, Writable } from "node:stream";
+import { Pipeline, ruleEstimate } from "@likewater/meta";
+import { FakeAdapter } from "@likewater/models";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanupTempRoot, createTempRoot, REPO_ROOT } from "../../../tests/helpers/temp-root.js";
+import { runRepl } from "../src/repl.js";
 import {
   matchCommands,
   renderToolDiff,
@@ -250,6 +254,92 @@ describe("likewater TUI (piped stdin)", () => {
     expect(res.status, res.stderr).toBe(0);
     expect(res.stdout).not.toContain("Approve");
     expect(res.stdout).toContain("assistant> ");
+  }, 60000);
+
+  it("per-tool approval prompts reject or accept edit/command calls in the TUI pipeline", async () => {
+    const capture = (): { stream: Writable; text: () => string } => {
+      const chunks: string[] = [];
+      const stream = new Writable({
+        write(chunk, _encoding, callback) {
+          chunks.push(String(chunk));
+          callback();
+        },
+      });
+      return { stream, text: () => chunks.join("") };
+    };
+    const run = async (input: string, options: { requireApproval?: boolean; auto?: boolean }) => {
+      const output = capture();
+      const errorOutput = capture();
+      const env: NodeJS.ProcessEnv = { LW_HOME: lwHome, LW_FAKE_MODEL: "1" };
+      const status = await runRepl({
+        rootDir: root,
+        env,
+        input: Readable.from([input]),
+        output: output.stream,
+        errorOutput: errorOutput.stream,
+        color: false,
+        requireApproval: options.requireApproval,
+        auto: options.auto,
+        pipelineFactory: (rootDir, pipelineEnv) =>
+          new Pipeline({
+            rootDir,
+            env: pipelineEnv,
+            fake: true,
+            rng: () => 1,
+            adapterFactory: (modelId, { stage, task }) => {
+              if (stage === "estimate") {
+                const step = { object: ruleEstimate(task) };
+                return new FakeAdapter({ id: modelId, script: [step, step] });
+              }
+              if (stage === "execute") {
+                return new FakeAdapter({
+                  id: modelId,
+                  script: [
+                    {
+                      toolCalls: [
+                        { name: "write_file", arguments: { path: "approved.txt", content: "ok" } },
+                      ],
+                    },
+                    { text: "Done." },
+                  ],
+                });
+              }
+              return new FakeAdapter({ id: modelId, script: [] });
+            },
+          }),
+      });
+      return { status, stdout: output.text(), stderr: errorOutput.text() };
+    };
+
+    // Interactive pipeline: task approval y, then per-tool denial n.
+    const denied = await run("do something\ny\nn\n/quit\n", { requireApproval: true });
+    expect(denied.status, denied.stderr).toBe(0);
+    expect(denied.stdout).toContain("Approve run");
+    expect(denied.stdout).toContain("Approve tool write_file");
+    expect(denied.stdout).toContain("rejected: user-denied");
+    expect(denied.stdout).toContain("outcome success");
+    const deniedSession = fs.readdirSync(path.join(lwHome, "sessions"))[0]!;
+    expect(
+      fs.existsSync(path.join(lwHome, "sessions", deniedSession, "workspace", "approved.txt")),
+    ).toBe(false);
+
+    // Interactive pipeline: task approval y, then per-tool approval y.
+    const accepted = await run("do something else\ny\ny\n/quit\n", { requireApproval: true });
+    expect(accepted.status, accepted.stderr).toBe(0);
+    expect(accepted.stdout).toContain("Approve tool write_file");
+    expect(accepted.stdout).not.toContain("user-denied");
+    expect(accepted.stdout).toContain("✓ write_file");
+    const sessions = fs.readdirSync(path.join(lwHome, "sessions"));
+    const acceptedSession = sessions.find((id) => id !== deniedSession)!;
+    expect(
+      fs.existsSync(path.join(lwHome, "sessions", acceptedSession, "workspace", "approved.txt")),
+    ).toBe(true);
+
+    // --auto / LW_TUI_AUTO_APPROVE auto-approves without any prompt.
+    const auto = await run("auto approved\n/quit\n", { requireApproval: true, auto: true });
+    expect(auto.status, auto.stderr).toBe(0);
+    expect(auto.stdout).not.toContain("Approve ");
+    expect(auto.stdout).toContain("✓ write_file");
   }, 60000);
 
   it("/sessions lists stored sessions and /theme toggles color", () => {
