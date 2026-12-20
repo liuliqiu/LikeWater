@@ -1,0 +1,21 @@
+{
+  "task": "I11",
+  "traceId": "run-20261220163105-27b403",
+  "outcome": "success",
+  "turns": 41,
+  "tokens": {
+    "input": 2637191,
+    "output": 36172
+  },
+  "costUsd": 0.787236,
+  "latencyMs": 575375,
+  "preEstimate": {
+    "source": "rules",
+    "difficulty": 4,
+    "expectedTurns": 45,
+    "expectedCostUsd": 0.980674,
+    "expectedLatencyMs": 729369
+  },
+  "verification": "pnpm build && pnpm -r test (352 passed); biome check clean",
+  "accepted": true
+}

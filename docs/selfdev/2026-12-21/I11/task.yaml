@@ -1,0 +1,37 @@
+id: selfdev-20261221-eval-live-smoke
+kind: feature
+difficulty: 3
+input: |
+  在 LikeWater 仓库实现 GitHub issue #11：eval live smoke 档 + 成本护栏。最多 100 轮；**读必要文件后尽快动手**；不要全仓 grep、不要读 docs/selfdev 大文件；grep 限定 path；最后统一验证。**不要运行真实模型评测**，测试只用 LW_FAKE_MODEL=1/模拟。预算上限 $1.5。
+
+  关键文件：`packages/eval/src/runner.ts`（runMatrix/formatMatrixConsole/MatrixReport）、`packages/eval/src/`（matrix loader/report 类型等）、`packages/cli/src/index.ts` 的 cmdEvalRun（约 1130-1175 行；已读）与 help/命令参考、`packages/meta/src/config.ts` 或 matrix 类型、`matrix.yaml` / `matrix-harnesses.yaml`、`packages/eval/test` 与 `tests/e2e` 相关 eval 测试。
+
+  要求：
+  1. `likewater eval run --matrix <matrix.yaml> --out <dir> [--max-usd N]`：新增 `--max-usd <number>` 成本护栏：
+     - 解析并校验（非负数/清晰错误）。
+     - 运行前/运行中对累计成本（实际已花 + 预估本次/下一次成本，或每次 run 后累计 costUsd）检查：达到/超过预算时停止继续跑剩余 run（或拒绝启动若已超），**总花费不得超过 cap**（若单次 run 本身可能超，可先估/或按已有 task estimate 拒绝/停止并记录 skipped/budget_exceeded）。行为确定可测，报告/控制台明确说明停止原因和 `maxUsd`。
+     - 报告 JSON/MD 记录 cost guard 信息（maxUsd、花费、是否 truncated/budgetExceeded）与 `source: "fake" | "live"`（根据 fakeEnv/实际模式；不要把 fake 报告标 live）。
+     - 无 `--max-usd` 时保持现有行为兼容。
+  2. 新增仓库根 `matrix-smoke-live.yaml`：小矩阵（例如 taskset: core-v0（可指定 3 个任务或小 taskset；若 matrix schema 不支持按任务过滤可用现有字段合理实现或选小 taskset）、models: [strong-a, cheap-b] 或 1-2 个、harnesses: [execute-opencode@2] 或 medium、repeats 1、reporter deterministic）；确保 `loadMatrix` 能加载（无需真实运行；可用 `--dry-run`? 如无则不调真实模型）。
+  3. README / eval 文档：说明 live smoke 如何运行（`likewater eval run --matrix matrix-smoke-live.yaml --out results/live-smoke --max-usd 1`）、实际会用真实模型花钱需注意、`source: fake|live` 与成本护栏。
+  4. 测试（packages/eval/test 或 packages/cli/test；LW_FAKE_MODEL=1，临时 outDir/temp root）：`--max-usd` 解析/校验；fake 矩阵带 --max-usd 能完成并报告 source fake + cost guard 字段；设很小 --max-usd（如 0 或低于假设成本）触发停止/拒绝且后续 run 不执行、总 cost<=cap；不带 max-usd 兼容旧测试；matrix-smoke-live.yaml 可被 loadMatrix 解析。现有 346 tests 全绿。
+  5. 最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.5
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

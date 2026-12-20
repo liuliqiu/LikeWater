@@ -1,0 +1,15 @@
+# Live smoke matrix for issue #11: a small real-model sanity run with a cost guard.
+# Usage:
+#   likewater eval run --matrix matrix-smoke-live.yaml --out results/live-smoke --max-usd 1
+#
+# WARNING: without LW_FAKE_MODEL=1 this calls real models and spends real money.
+# The --max-usd guard stops before/after runs so total cost stays under the cap
+# (estimated from per-task rule estimates; one run can still exceed its estimate).
+taskset: core-v0
+# Small 3-task subset covering code-fix / data-extract / refactor.
+tasks: [cf-sum-range, de-invoice, rf-extract-helper]
+models: [strong-a, cheap-b]
+harnesses: [execute-opencode@2]
+repeats: 1
+reporter: deterministic
+contextModes: [off]

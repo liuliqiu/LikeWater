@@ -1,9 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
-import { Pipeline } from "@likewater/meta";
+import { Pipeline, ruleEstimate } from "@likewater/meta";
+import { loadModelsConfig } from "@likewater/models";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { cleanupTempRoot, createTempRoot } from "../../../tests/helpers/temp-root.js";
-import { loadTaskset, renderMatrixMarkdown, runMatrix, summarizeRows } from "../src/index.js";
+import { cleanupTempRoot, createTempRoot, REPO_ROOT } from "../../../tests/helpers/temp-root.js";
+import {
+  loadMatrix,
+  loadTaskset,
+  renderMatrixMarkdown,
+  runMatrix,
+  summarizeRows,
+} from "../src/index.js";
 
 let root: string;
 
@@ -154,4 +161,147 @@ describe("eval matrix runner", () => {
     expect(result.report.summary).toHaveLength(1);
     expect(result.report.summary[0]?.contextMode).toBe("off");
   }, 60000);
+});
+
+describe("eval matrix cost guard and live smoke", () => {
+  const smallMatrix = {
+    taskset: "core-v0",
+    models: ["strong-a", "cheap-b"],
+    harnesses: ["execute-medium@1"],
+    repeats: 1,
+    reporter: "deterministic" as const,
+    tasks: ["cf-sum-range", "de-invoice"],
+  };
+
+  it("reports source=fake and cost guard fields when under budget", async () => {
+    const outDir = path.join(root, "results", "cost-ok");
+    const result = await runMatrix({
+      rootDir: root,
+      matrix: smallMatrix,
+      outDir,
+      fake: true,
+      env: {},
+      maxUsd: 100,
+    });
+    expect(result.report.source).toBe("fake");
+    expect(result.report.costGuard.maxUsd).toBe(100);
+    expect(result.report.costGuard.budgetExceeded).toBe(false);
+    expect(result.report.costGuard.truncated).toBe(false);
+    expect(result.report.costGuard.skippedRuns).toBe(0);
+    expect(result.report.rows).toHaveLength(4);
+    expect(result.report.costGuard.spentUsd).toBeLessThanOrEqual(100);
+    const md = fs.readFileSync(result.reportMdPath, "utf8");
+    expect(md).toContain("- Source: fake");
+    expect(md).toContain("Cost guard: maxUsd=$100");
+    const parsed = JSON.parse(fs.readFileSync(result.reportJsonPath, "utf8"));
+    expect(parsed.source).toBe("fake");
+    expect(parsed.costGuard.maxUsd).toBe(100);
+    expect(parsed.costGuard.budgetExceeded).toBe(false);
+  }, 120000);
+
+  it("refuses to start and executes no runs when maxUsd is below the first estimate", async () => {
+    const outDir = path.join(root, "results", "cost-zero");
+    const result = await runMatrix({
+      rootDir: root,
+      matrix: smallMatrix,
+      outDir,
+      fake: true,
+      env: {},
+      maxUsd: 0,
+    });
+    expect(result.report.rows).toHaveLength(0);
+    expect(result.report.costGuard.maxUsd).toBe(0);
+    expect(result.report.costGuard.spentUsd).toBe(0);
+    expect(result.report.costGuard.budgetExceeded).toBe(true);
+    expect(result.report.costGuard.truncated).toBe(true);
+    expect(result.report.costGuard.skippedRuns).toBe(4);
+    expect(result.report.costGuard.reason).toMatch(/budget/i);
+    expect(result.report.source).toBe("fake");
+    const parsed = JSON.parse(fs.readFileSync(result.reportJsonPath, "utf8"));
+    expect(parsed.rows).toHaveLength(0);
+    expect(parsed.costGuard.budgetExceeded).toBe(true);
+    const md = fs.readFileSync(result.reportMdPath, "utf8");
+    expect(md).toContain("- Cost guard: maxUsd=$0");
+    expect(md).toContain("budgetExceeded=true");
+  }, 60000);
+
+  it("truncates remaining runs when the cap is reached and total cost stays <= cap", async () => {
+    // Put cheap-b first; a cap equal to its rule estimate allows the first run,
+    // but the next (strong-a) estimate no longer fits and truncates the rest.
+    const truncMatrix = {
+      taskset: "core-v0",
+      models: ["cheap-b", "strong-a"],
+      harnesses: ["execute-medium@1"],
+      repeats: 1,
+      reporter: "deterministic" as const,
+      tasks: ["cf-sum-range", "de-invoice"],
+    };
+    const taskset = loadTaskset(root, "core-v0", { tasks: ["cf-sum-range"] });
+    const models = loadModelsConfig(path.join(root, "models", "models.yaml"));
+    const cheapConfig = models.models.find((m) => m.id === "cheap-b");
+    expect(cheapConfig).toBeDefined();
+    const cap = ruleEstimate(taskset.tasks[0]!.task, {
+      ...(cheapConfig ? { modelConfig: cheapConfig } : {}),
+    }).expectedCostUsd;
+    expect(cap).toBeGreaterThan(0);
+    const outDir = path.join(root, "results", "cost-truncated");
+    const result = await runMatrix({
+      rootDir: root,
+      matrix: truncMatrix,
+      outDir,
+      fake: true,
+      env: {},
+      maxUsd: cap,
+    });
+    expect(result.report.costGuard.budgetExceeded).toBe(true);
+    expect(result.report.costGuard.truncated).toBe(true);
+    expect(result.report.costGuard.skippedRuns).toBeGreaterThan(0);
+    expect(result.report.rows.length).toBeGreaterThan(0);
+    expect(result.report.rows.length).toBeLessThan(4);
+    expect(result.report.costGuard.spentUsd).toBeLessThanOrEqual(cap);
+    expect(result.report.costGuard.estimatedNextRunUsd).toBeGreaterThan(0);
+    const md = fs.readFileSync(result.reportMdPath, "utf8");
+    expect(md).toContain(`- Cost guard: maxUsd=$${cap}`);
+    expect(md).toContain("budgetExceeded=true");
+  }, 120000);
+
+  it("rejects an invalid maxUsd value", async () => {
+    await expect(
+      runMatrix({
+        rootDir: root,
+        matrix: smallMatrix,
+        outDir: path.join(root, "results", "bad"),
+        fake: true,
+        env: {},
+        maxUsd: -1,
+      }),
+    ).rejects.toThrow(/Invalid maxUsd/);
+    await expect(
+      runMatrix({
+        rootDir: root,
+        matrix: smallMatrix,
+        outDir: path.join(root, "results", "bad"),
+        fake: true,
+        env: {},
+        maxUsd: Number.NaN,
+      }),
+    ).rejects.toThrow(/Invalid maxUsd/);
+  });
+
+  it("loads the repository root matrix-smoke-live.yaml", () => {
+    const smokePath = path.join(REPO_ROOT, "matrix-smoke-live.yaml");
+    const matrix = loadMatrix(smokePath);
+    expect(matrix.taskset).toBe("core-v0");
+    expect(matrix.models).toEqual(["strong-a", "cheap-b"]);
+    expect(matrix.harnesses).toEqual(["execute-opencode@2"]);
+    expect(matrix.repeats).toBe(1);
+    expect(matrix.reporter).toBe("deterministic");
+    expect(matrix.tasks).toHaveLength(3);
+    expect(matrix.contextModes).toEqual(["off"]);
+    const taskset = loadTaskset(root, matrix.taskset, {
+      tasks: matrix.tasks,
+      taskKinds: matrix.taskKinds,
+    });
+    expect(taskset.tasks).toHaveLength(3);
+  });
 });

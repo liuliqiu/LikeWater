@@ -187,6 +187,7 @@ const VALUE_FLAGS = new Set([
   "kind",
   "matrix",
   "out",
+  "max-usd",
   "trace",
   "root",
   "context-mode",
@@ -1142,9 +1143,18 @@ async function cmdEvalRun(parsed: ParsedArgs): Promise<void> {
     configPath: flagString(parsed, "config"),
   });
   const fakeEnv = ["1", "true", "yes"].includes((env.LW_FAKE_MODEL ?? "").trim().toLowerCase());
+  const maxUsdFlag = flagString(parsed, "max-usd");
+  let maxUsd: number | undefined;
+  if (maxUsdFlag !== undefined) {
+    const parsedMaxUsd = Number(maxUsdFlag);
+    if (maxUsdFlag.trim() === "" || !Number.isFinite(parsedMaxUsd) || parsedMaxUsd < 0) {
+      throw new Error(`Invalid --max-usd: ${maxUsdFlag} (expected non-negative number)`);
+    }
+    maxUsd = parsedMaxUsd;
+  }
   const matrix = loadMatrix(path.resolve(matrixPath));
   console.log(
-    `Running matrix: taskset=${matrix.taskset} models=[${matrix.models.join(", ")}] harnesses=[${matrix.harnesses.join(", ")}] repeats=${matrix.repeats} mode=${fakeEnv ? "fake" : "live"}`,
+    `Running matrix: taskset=${matrix.taskset} models=[${matrix.models.join(", ")}] harnesses=[${matrix.harnesses.join(", ")}] repeats=${matrix.repeats} mode=${fakeEnv ? "fake" : "live"}${maxUsd !== undefined ? ` maxUsd=$${maxUsd}` : ""}`,
   );
   const result = await runMatrix({
     rootDir,
@@ -1152,6 +1162,7 @@ async function cmdEvalRun(parsed: ParsedArgs): Promise<void> {
     outDir: path.resolve(outDir),
     env,
     fake: fakeEnv,
+    ...(maxUsd !== undefined ? { maxUsd } : {}),
     onRun: (row) => {
       console.log(
         `  ${row.taskId} ${row.modelId}×${row.harnessId} r${row.repeat}: ${row.outcome} turns=${row.turns} cost=$${row.costUsd.toFixed(6)}`,
@@ -1161,6 +1172,16 @@ async function cmdEvalRun(parsed: ParsedArgs): Promise<void> {
   console.log("");
   console.log(formatMatrixConsole(result.report));
   console.log("");
+  console.log(`source: ${result.report.source}`);
+  if (result.report.costGuard.budgetExceeded) {
+    console.log(
+      `cost guard: budget exceeded (maxUsd=$${result.report.costGuard.maxUsd}, spent=$${result.report.costGuard.spentUsd.toFixed(6)}, skippedRuns=${result.report.costGuard.skippedRuns})${result.report.costGuard.reason ? ` — ${result.report.costGuard.reason}` : ""}`,
+    );
+  } else if (result.report.costGuard.maxUsd !== null) {
+    console.log(
+      `cost guard: within budget (maxUsd=$${result.report.costGuard.maxUsd}, spent=$${result.report.costGuard.spentUsd.toFixed(6)})`,
+    );
+  }
   console.log(`report.json: ${result.reportJsonPath}`);
   console.log(`report.md:   ${result.reportMdPath}`);
 }
@@ -1471,7 +1492,7 @@ Usage:
   likewater harness show <id[@version]>
   likewater harness tune <harnessId>
   likewater tools list
-  likewater eval run --matrix <yaml> --out <dir>
+  likewater eval run --matrix <yaml> --out <dir> [--max-usd n]
   likewater replay --trace <jsonl>
   likewater sessions list
   likewater sessions show <id>

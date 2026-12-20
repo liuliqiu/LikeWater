@@ -117,6 +117,9 @@ reporter: deterministic
 ```sh
 pnpm build
 LW_FAKE_MODEL=1 pnpm exec likewater eval run --matrix matrix-harnesses.yaml --out results/fake-harnesses
+
+# Live smoke（真实模型会花钱）：小矩阵 + 成本护栏 --max-usd
+pnpm exec likewater eval run --matrix matrix-smoke-live.yaml --out results/live-smoke --max-usd 1
 ```
 
 真实模型就绪（`LW_BASE_URL` / `LW_API_KEY` 与 `models/models.yaml` 配好）后去掉 `LW_FAKE_MODEL=1`，建议输出到 `results/live-harnesses-<date>`。单任务试跑：
