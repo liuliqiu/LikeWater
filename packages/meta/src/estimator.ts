@@ -8,8 +8,9 @@ import {
   type TaskSpec,
 } from "@likewater/core";
 import type { CompiledHarness } from "@likewater/harness";
-import type { ModelConfig } from "@likewater/models";
+import { type ModelConfig, resolveEffectivePricing } from "@likewater/models";
 import type { RouterConfig } from "./config.js";
+import { type ObservedLatencyFile, resolveModelLatency } from "./latency.js";
 import { callJsonWithRetry } from "./llm.js";
 import { type CalibrationFile, calibrationNote } from "./scoring.js";
 
@@ -48,7 +49,12 @@ const UNKNOWN_MODEL_REASON =
 
 export function ruleEstimate(
   task: TaskSpec,
-  options: { modelConfig?: ModelConfig; routerConfig?: RouterConfig } = {},
+  options: {
+    modelConfig?: ModelConfig;
+    routerConfig?: RouterConfig;
+    observedLatency?: ObservedLatencyFile;
+    now?: Date;
+  } = {},
 ): TaskEstimate {
   const baseline = KIND_BASELINES[task.kind] ?? {
     difficulty: 3 as const,
@@ -67,12 +73,16 @@ export function ruleEstimate(
   if (task.verifiers.some((v) => v.type !== "command"))
     neededCapabilities.push("structured-output");
   const router = options.routerConfig ?? DEFAULT_ROUTER_CONFIG;
-  const pricing = options.modelConfig
-    ? {
-        costPerMTok: options.modelConfig.costPerMTok,
-        latencyP95Ms: options.modelConfig.latencyP95Ms ?? 5000,
-      }
-    : DEFAULT_MODEL_BASELINE;
+  const latencyResolution = options.modelConfig
+    ? resolveModelLatency(options.modelConfig, options.observedLatency)
+    : { latencyP95Ms: DEFAULT_MODEL_BASELINE.latencyP95Ms, source: "default" as const };
+  const effectivePricing = options.modelConfig
+    ? resolveEffectivePricing(options.modelConfig, options.now ? { now: options.now } : {})
+    : undefined;
+  const pricing = {
+    costPerMTok: effectivePricing?.costPerMTok ?? DEFAULT_MODEL_BASELINE.costPerMTok,
+    latencyP95Ms: latencyResolution.latencyP95Ms,
+  };
   const perTurn =
     (router.contextTokensPerTurn / 1_000_000) * pricing.costPerMTok.in +
     (router.outputTokensPerTurn / 1_000_000) * pricing.costPerMTok.out;
@@ -81,6 +91,11 @@ export function ruleEstimate(
   const reasons = [`rule-baseline:${task.kind}`, "cold-start kind average"];
   if (!options.modelConfig) {
     reasons.push(UNKNOWN_MODEL_REASON);
+  }
+  if (latencyResolution.source === "observed") {
+    reasons.push(
+      `latency-source:observed(p95=${latencyResolution.latencyP95Ms}ms,n=${latencyResolution.samples ?? 0})`,
+    );
   }
   return {
     difficulty: baseline.difficulty,
@@ -236,6 +251,10 @@ export interface EstimatorOptions {
   modelConfig?: ModelConfig;
   routerConfig?: RouterConfig;
   calibration?: CalibrationFile;
+  /** Observed per-model latency p95 from traces (preferred when enough samples). */
+  observedLatency?: ObservedLatencyFile;
+  /** Injectable clock for pricing/night-discount evaluation (tests). */
+  now?: () => Date;
   mode?: "fast" | "thorough";
   estimatesFile?: string;
   /** Probability (0..1) of forcing a thorough LLM estimate while in fast mode. */
@@ -278,6 +297,8 @@ export class Estimator {
     const base = ruleEstimate(ctx.task, {
       modelConfig: this.options.modelConfig,
       routerConfig: this.options.routerConfig,
+      observedLatency: this.options.observedLatency,
+      ...(this.options.now ? { now: this.options.now() } : {}),
     });
     if (!this.options.estimatesFile) return base;
     try {

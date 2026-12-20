@@ -8,6 +8,7 @@ import {
 } from "./cassette.js";
 import type { ModelConfig } from "./config.js";
 import { FakeAdapter, type FakeAdapterOptions } from "./fake.js";
+import { pricingMetadata, resolveEffectivePricing } from "./pricing.js";
 import type { CircuitBreakerRegistry } from "./reliability.js";
 
 export interface CreateAdapterOptions {
@@ -25,6 +26,8 @@ export interface CreateAdapterOptions {
   /** Injectable AI SDK generators for the real AiSdkAdapter (tests). */
   generateText?: AiSdkAdapterOptions["generateText"];
   generateObject?: AiSdkAdapterOptions["generateObject"];
+  /** Injectable clock for night-discount pricing evaluation (tests). */
+  now?: () => Date;
 }
 
 export function isFakeModelEnv(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -68,11 +71,13 @@ export function createModelAdapter(
   const fake = options.fake ?? isFakeModelEnv(env) ?? false;
   let inner: ModelAdapter;
   if (fake || config.provider === "fake") {
+    const pricing = resolveEffectivePricing(config, options.now ? { now: options.now() } : {});
     inner = new FakeAdapter({
       id: config.id,
       capabilities: capabilitiesForConfig(config),
       script: options.fakeScript ?? [],
-      costPerMTok: config.costPerMTok,
+      costPerMTok: pricing.costPerMTok,
+      pricing: pricingMetadata(pricing),
     });
   } else {
     inner = new AiSdkAdapter(config, env, {
@@ -82,6 +87,7 @@ export function createModelAdapter(
       circuitBreakerRegistry: options.circuitBreakerRegistry,
       generateText: options.generateText,
       generateObject: options.generateObject,
+      ...(options.now ? { now: options.now } : {}),
     });
   }
   if (cassetteMode === "record") {

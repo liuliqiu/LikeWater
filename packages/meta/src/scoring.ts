@@ -14,6 +14,11 @@ import {
 } from "@likewater/core";
 import { loadPublicBenchmarks, type StaticScore } from "./benchmarks.js";
 import { loadScoringConfig } from "./config.js";
+import {
+  loadObservedLatency,
+  type ObservedLatencyFile,
+  refreshObservedLatency,
+} from "./latency.js";
 
 export interface MeasuredMetrics {
   samples: number;
@@ -88,13 +93,15 @@ export function summarizeMeasured(reports: ExecutionReport[]): MeasuredMetrics {
 export interface RecomputeResult {
   scores: ModelScoresFile;
   calibration: CalibrationFile;
+  observedLatency: ObservedLatencyFile;
   scoresPath: string;
   calibrationPath: string;
+  observedLatencyPath: string;
 }
 
 export function recomputeScores(
   rootDir: string,
-  options: { reportsPath?: string; generatedAt?: string } = {},
+  options: { reportsPath?: string; generatedAt?: string; fromTraces?: boolean } = {},
 ): RecomputeResult {
   const paths = repoPaths(rootDir);
   const config = loadScoringConfig(rootDir);
@@ -104,6 +111,10 @@ export function recomputeScores(
     (r) => r.modelId !== "unassigned" && r.outcome !== "human",
   );
   const generatedAt = options.generatedAt ?? nowIso();
+  const observedLatency =
+    options.fromTraces === false
+      ? loadObservedLatency(rootDir)
+      : refreshObservedLatency(rootDir, { generatedAt }).file;
 
   // Group reports by modelId × taskClass
   const byModelClass = new Map<string, Map<string, ExecutionReport[]>>();
@@ -201,8 +212,10 @@ export function recomputeScores(
   return {
     scores,
     calibration,
+    observedLatency: observedLatency ?? refreshObservedLatency(rootDir, { generatedAt }).file,
     scoresPath: paths.modelsScoresPath,
     calibrationPath: paths.calibrationPath,
+    observedLatencyPath: paths.observedLatencyPath,
   };
 }
 

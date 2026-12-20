@@ -6,12 +6,13 @@ import {
   type TaskEstimate,
   type TaskSpec,
 } from "@likewater/core";
-import type { ModelConfig } from "@likewater/models";
+import { type ModelConfig, resolveEffectivePricing } from "@likewater/models";
 import {
   DEFAULT_UTILITY_COST_WEIGHT,
   DEFAULT_UTILITY_LATENCY_WEIGHT,
   type RouterConfig,
 } from "./config.js";
+import { type ObservedLatencyFile, resolveModelLatency } from "./latency.js";
 
 export class RouterError extends Error {
   constructor(message: string) {
@@ -29,6 +30,10 @@ export interface RouterInput {
   harnesses: HarnessSpec[];
   modelOverride?: string;
   harnessOverride?: string;
+  /** Observed per-model latency p95 from traces (preferred when enough samples). */
+  observedLatency?: ObservedLatencyFile;
+  /** Injectable clock for pricing/night-discount evaluation (tests). */
+  now?: Date;
 }
 
 export function harnessLevelFit(
@@ -94,15 +99,26 @@ export function findStrongerFallback(
   };
 }
 
-function estimateCost(model: ModelConfig, estimate: TaskEstimate, router: RouterConfig): number {
-  const inputCost = (router.contextTokensPerTurn / 1_000_000) * model.costPerMTok.in;
-  const outputCost = (router.outputTokensPerTurn / 1_000_000) * model.costPerMTok.out;
+function estimateCost(
+  model: ModelConfig,
+  estimate: TaskEstimate,
+  router: RouterConfig,
+  now?: Date,
+): number {
+  const pricing = resolveEffectivePricing(model, now ? { now } : {});
+  const inputCost = (router.contextTokensPerTurn / 1_000_000) * pricing.costPerMTok.in;
+  const outputCost = (router.outputTokensPerTurn / 1_000_000) * pricing.costPerMTok.out;
   return (inputCost + outputCost) * estimate.expectedTurns;
 }
 
-function estimateLatency(model: ModelConfig, estimate: TaskEstimate, router: RouterConfig): number {
-  const perTurn = model.latencyP95Ms ?? 5000;
-  return perTurn * estimate.expectedTurns + router.toolLatencyMs;
+function estimateLatency(
+  model: ModelConfig,
+  estimate: TaskEstimate,
+  router: RouterConfig,
+  observedLatency?: ObservedLatencyFile,
+): number {
+  const resolution = resolveModelLatency(model, observedLatency);
+  return resolution.latencyP95Ms * estimate.expectedTurns + router.toolLatencyMs;
 }
 
 /**
@@ -184,8 +200,11 @@ export function routeTask(input: RouterInput, routerConfig: RouterConfig): Dispa
         estimate.verifiability,
       );
       const pSuccess = round(score * fit, 4);
-      const costEst = round(estimateCost(model, estimate, routerConfig), 6);
-      const latencyEst = round(estimateLatency(model, estimate, routerConfig), 2);
+      const costEst = round(estimateCost(model, estimate, routerConfig, input.now), 6);
+      const latencyEst = round(
+        estimateLatency(model, estimate, routerConfig, input.observedLatency),
+        2,
+      );
       const composite = round(costEst + routerConfig.timeWeight * (latencyEst / 1000), 6);
       const utility = round(
         pSuccess - utilityCostWeight * costEst - utilityLatencyWeight * (latencyEst / 1000),

@@ -382,12 +382,16 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
     const turns = extra.turns ?? sessionState.turns;
     sessionState.turns = turns;
     sessionState.estimate = estimate;
+    const modelCalled = [...trace.events].reverse().find((e) => e.type === "model.called");
+    const pricingVersion =
+      modelCalled && modelCalled.type === "model.called" ? modelCalled.pricing?.version : undefined;
     trace.emit({
       type: "run.finished",
       outcome,
       costUsd,
       latencyMs,
       turns,
+      ...(pricingVersion ? { pricingVersion } : {}),
     });
     writeSession(status, status === "finished" ? outcome : undefined);
     return {
@@ -645,12 +649,16 @@ export async function resumeTask(
     const turns = extra.turns ?? sessionState.turns;
     sessionState.turns = turns;
     sessionState.estimate = finalEstimate;
+    const modelCalled = [...trace.events].reverse().find((e) => e.type === "model.called");
+    const pricingVersion =
+      modelCalled && modelCalled.type === "model.called" ? modelCalled.pricing?.version : undefined;
     trace.emit({
       type: "run.finished",
       outcome,
       costUsd,
       latencyMs,
       turns,
+      ...(pricingVersion ? { pricingVersion } : {}),
     });
     writeSession(status, status === "finished" ? outcome : undefined);
     return {
@@ -987,6 +995,7 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
       stage: "execute",
       attempts: response.attempts,
       retries: response.attempts !== undefined ? Math.max(0, response.attempts - 1) : undefined,
+      ...(response.usage.pricing ? { pricing: response.usage.pricing } : {}),
     });
 
     if (task.budget?.maxUsd !== undefined && segmentCost() > task.budget.maxUsd) {
@@ -1263,6 +1272,11 @@ async function finalizeRun(
         error: lastError,
       });
     }
+    const reportModelCalled = [...trace.events].reverse().find((e) => e.type === "model.called");
+    const reportPricing =
+      reportModelCalled && reportModelCalled.type === "model.called"
+        ? reportModelCalled.pricing
+        : undefined;
     report = ExecutionReportSchema.parse({
       ...report,
       traceId: setup.sessionState.traceId,
@@ -1273,6 +1287,7 @@ async function finalizeRun(
       estimate,
       actual,
       taskClass: task.kind,
+      ...(reportPricing ? { pricing: reportPricing } : {}),
     });
     const review = evaluateThoroughReview({
       outcome: report.outcome,

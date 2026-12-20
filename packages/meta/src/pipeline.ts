@@ -25,14 +25,16 @@ import {
   findModelConfig,
   isCircuitBreakerOpen,
   isFakeModelEnv,
-  loadModelsConfig,
+  loadModelsConfigWithOverrides,
   type ModelConfig,
   type ModelPartition,
+  type PricingOverrideFile,
   partitionAvailableModels,
 } from "@likewater/models";
 import { loadModelBlendedScores } from "./benchmarks.js";
 import { loadScoringConfig, type ScoringConfig } from "./config.js";
 import { Estimator, ruleEstimate } from "./estimator.js";
+import { loadObservedLatency, refreshObservedLatency } from "./latency.js";
 import { Reporter } from "./reporter.js";
 import { routeTask } from "./router.js";
 import { loadCalibration, recomputeScores } from "./scoring.js";
@@ -52,6 +54,10 @@ export interface PipelineOptions {
   solutionDirName?: string;
   /** Optional random source for estimator exploration (tests / determinism). */
   rng?: () => number;
+  /** Optional clock injected into pricing/night-discount evaluation. */
+  now?: () => Date;
+  /** Explicit external pricing override file (defaults to data/pricing-override.yaml). */
+  pricingOverridePath?: string;
 }
 
 export interface PipelineRunOptions extends Omit<RunTaskOptions, "rootDir" | "task" | "taskDir"> {
@@ -101,10 +107,14 @@ export function fakeEstimateStep(
   task: TaskSpec,
   config: ModelConfig,
   scoring: ScoringConfig,
+  observedLatency?: import("./latency.js").ObservedLatencyFile,
+  now?: Date,
 ): FakeStep {
   const estimate = ruleEstimate(task, {
     modelConfig: config,
     routerConfig: scoring.router,
+    ...(observedLatency ? { observedLatency } : {}),
+    ...(now ? { now } : {}),
   });
   return { object: estimate, usage: { inputTokens: 180, outputTokens: 120 } };
 }
@@ -134,11 +144,13 @@ export class Pipeline {
   readonly env: NodeJS.ProcessEnv;
   readonly fake: boolean;
   readonly scoring: ScoringConfig;
-  readonly models: ReturnType<typeof loadModelsConfig>;
+  readonly models: ReturnType<typeof loadModelsConfigWithOverrides>["config"];
+  readonly pricingOverride?: PricingOverrideFile;
   readonly library: HarnessLibrary;
   private readonly adapterFactory?: AdapterFactory;
   private readonly solutionDirName: string;
   private readonly rng?: () => number;
+  private readonly now?: () => Date;
   private readonly warnedUnavailable = new Set<string>();
 
   constructor(options: PipelineOptions) {
@@ -146,7 +158,15 @@ export class Pipeline {
     this.env = options.env ?? process.env;
     this.fake = options.fake ?? isFakeModelEnv(this.env);
     this.scoring = loadScoringConfig(this.rootDir);
-    this.models = loadModelsConfig(path.join(this.rootDir, "models", "models.yaml"));
+    const loadedModels = loadModelsConfigWithOverrides(
+      path.join(this.rootDir, "models", "models.yaml"),
+      {
+        rootDir: this.rootDir,
+        ...(options.pricingOverridePath ? { overridePath: options.pricingOverridePath } : {}),
+      },
+    );
+    this.models = loadedModels.config;
+    this.pricingOverride = loadedModels.override;
     this.library = new HarnessLibrary({
       dir: path.join(this.rootDir, "harnesses"),
       extraToolNames: loadCustomTools(this.rootDir).map((def) => def.name),
@@ -154,6 +174,7 @@ export class Pipeline {
     this.adapterFactory = options.adapterFactory;
     this.solutionDirName = options.solutionDirName ?? "solution";
     this.rng = options.rng;
+    this.now = options.now;
   }
 
   modelConfig(modelId: string): ModelConfig {
@@ -259,7 +280,13 @@ export class Pipeline {
     let fakeScript: FakeStep[] | undefined;
     if (this.fake || config.provider === "fake") {
       if (stage === "estimate") {
-        const step = fakeEstimateStep(task, config, this.scoring);
+        const step = fakeEstimateStep(
+          task,
+          config,
+          this.scoring,
+          loadObservedLatency(this.rootDir),
+          this.now?.(),
+        );
         fakeScript = [step, step];
       } else if (stage === "execute") {
         fakeScript = fakeExecutionScript(taskDir, this.solutionDirName);
@@ -272,6 +299,7 @@ export class Pipeline {
       fake: this.fake,
       fakeScript,
       env: this.env,
+      ...(this.now ? { now: this.now } : {}),
     });
   }
 
@@ -289,6 +317,8 @@ export class Pipeline {
       modelConfig: config,
       routerConfig: this.scoring.router,
       calibration: loadCalibration(this.rootDir),
+      observedLatency: loadObservedLatency(this.rootDir),
+      ...(this.now ? { now: this.now } : {}),
       mode: this.scoring.meta.mode,
       explorationRate: this.scoring.meta.explorationRate,
       rng: this.rng,
@@ -337,6 +367,8 @@ export class Pipeline {
           modelConfig: config,
           routerConfig: this.scoring.router,
           calibration: loadCalibration(this.rootDir),
+          observedLatency: loadObservedLatency(this.rootDir),
+          ...(this.now ? { now: this.now } : {}),
           mode: this.scoring.meta.mode,
           explorationRate: this.scoring.meta.explorationRate,
           rng: this.rng,
@@ -366,6 +398,8 @@ export class Pipeline {
             harnesses,
             modelOverride: options.modelId,
             harnessOverride: options.harnessId,
+            observedLatency: loadObservedLatency(this.rootDir),
+            ...(this.now ? { now: this.now() } : {}),
           },
           this.scoring.router,
         );
@@ -453,6 +487,9 @@ export class Pipeline {
 
     if (options.recompute !== false && !options.dryRun && result.report) {
       recomputeScores(this.rootDir);
+    } else if (!options.dryRun && result.events.some((event) => event.type === "model.called")) {
+      // Keep observed latency fresh even when score recomputation is deferred (e.g. eval batches).
+      refreshObservedLatency(this.rootDir);
     }
     return result;
   }

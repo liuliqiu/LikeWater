@@ -1,0 +1,28 @@
+id: selfdev-20261221-pricing-feedback-fix
+kind: code-fix
+difficulty: 3
+input: |
+  继续完成 GitHub issue #10（价格/延迟反馈）的收尾：上个尝试实现大部分但 `pnpm -r test` 有 1 个失败 + biome 格式问题，且到预算上限中止。最多 100 轮；**直接修失败测试与格式，不要全仓 grep、不要读 docs/selfdev 大文件**；预算上限 $0.5。
+
+  当前 `pnpm build` 通过；packages/core 105 tests、harness 19 pass；`packages/models/test/pricing.test.ts > model pricing resolution > external override file wins over models.yaml override and records version` 失败：`AssertionError: expected undefined to be 'external-2026-12-20'`。请读 `packages/models/src/pricing.ts`、`packages/models/src/config.ts`、`packages/models/test/pricing.test.ts` 相关片段，修复外部 override 文件优先级/版本记录（external override 应赢过 models.yaml override，并记录其 version/source）。
+  另外 biome check 有若干格式/lint 问题，请修完后运行 `pnpm exec biome check --write .` 自动整理（unused import、format、organize imports 等），再确认 `pnpm exec biome check .` 干净。
+  最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿（预期 380+ tests）。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 0.5
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

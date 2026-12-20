@@ -37,6 +37,7 @@ function logModelCalled(
     stage,
     attempts: response.attempts,
     retries: response.attempts !== undefined ? Math.max(0, response.attempts - 1) : undefined,
+    ...(response.usage.pricing ? { pricing: response.usage.pricing } : {}),
   });
 }
 

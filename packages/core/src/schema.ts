@@ -194,6 +194,11 @@ export const ActualMetricsSchema = z.object({
 });
 export type ActualMetrics = z.infer<typeof ActualMetricsSchema>;
 
+const CostPerMTokLikeSchema = z.object({
+  in: z.number().nonnegative(),
+  out: z.number().nonnegative(),
+});
+
 export const ReportCalibrationSchema = z.object({
   difficultyError: z.number(),
   /** Omitted when the expected cost was 0/missing (ratio would be meaningless). */
@@ -201,6 +206,18 @@ export const ReportCalibrationSchema = z.object({
   /** Omitted when the expected latency was 0/missing (ratio would be meaningless). */
   latencyRatio: z.number().nonnegative().optional(),
 });
+
+/** Effective pricing provenance recorded on model calls, traces and reports. */
+export const PricingMetadataSchema = z.object({
+  source: z.string(),
+  version: z.string(),
+  costPerMTok: CostPerMTokLikeSchema,
+  baseCostPerMTok: CostPerMTokLikeSchema.optional(),
+  overrideApplied: z.boolean(),
+  nightDiscountApplied: z.boolean(),
+  nightDiscountFactor: z.number().nonnegative(),
+});
+export type PricingMetadata = z.infer<typeof PricingMetadataSchema>;
 
 export const ExecutionReportSchema = z.object({
   traceId: z.string(),
@@ -219,6 +236,8 @@ export const ExecutionReportSchema = z.object({
   // Optional: true when estimate-vs-actual deviation should trigger a thorough review.
   needsThoroughReview: z.boolean().optional(),
   thoroughReasons: z.array(z.string()).optional(),
+  /** Effective pricing provenance used for this run's cost accounting. */
+  pricing: PricingMetadataSchema.optional(),
 });
 export type ExecutionReport = z.infer<typeof ExecutionReportSchema>;
 
@@ -296,6 +315,8 @@ export const TraceEventSchema = z.discriminatedUnion("type", [
     attempts: z.number().int().positive().optional(),
     /** Number of retries before the successful call (attempts - 1). */
     retries: z.number().int().nonnegative().optional(),
+    /** Effective pricing provenance used for this call (optional for legacy traces). */
+    pricing: PricingMetadataSchema.optional(),
   }),
   z.object({
     ...traceBase,
@@ -406,6 +427,8 @@ export const TraceEventSchema = z.discriminatedUnion("type", [
     costUsd: z.number().nonnegative(),
     latencyMs: z.number().nonnegative(),
     turns: z.number().int().nonnegative().optional(),
+    /** Effective pricing version of the last model call in this run (optional). */
+    pricingVersion: z.string().optional(),
   }),
 ]);
 export type TraceEvent = z.infer<typeof TraceEventSchema>;

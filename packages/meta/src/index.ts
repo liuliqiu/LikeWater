@@ -2,6 +2,7 @@ export * from "./benchmarks.js";
 export * from "./config.js";
 export * from "./estimator.js";
 export * from "./harness-tuning.js";
+export * from "./latency.js";
 export * from "./llm.js";
 export * from "./pipeline.js";
 export * from "./reporter.js";
