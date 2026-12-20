@@ -262,8 +262,14 @@ export class AiSdkAdapter implements ModelAdapter {
     this.timeoutMs =
       config.timeoutMs ?? envInt(env, "LW_MODEL_TIMEOUT_MS", 1) ?? DEFAULT_TIMEOUT_MS;
     const connectEnv = envInt(env, "LW_MODEL_CONNECT_TIMEOUT_MS", 1);
-    this.connectTimeoutMs =
-      config.connectTimeoutMs ?? connectEnv ?? Math.min(this.timeoutMs, DEFAULT_TIMEOUT_MS);
+    // Default the connect timeout (time until response headers arrive) to the
+    // overall per-attempt timeout instead of capping it at 60s. The AI SDK uses
+    // non-streaming generateText/generateObject, where response headers may not
+    // arrive until the model finishes generating, so a shorter connect timer
+    // would abort legitimate long generations well before timeoutMs.
+    // config.connectTimeoutMs / LW_MODEL_CONNECT_TIMEOUT_MS still override it,
+    // and timeoutMs remains the hard upper bound for the whole attempt.
+    this.connectTimeoutMs = config.connectTimeoutMs ?? connectEnv ?? this.timeoutMs;
     this.now = options.now ?? (() => new Date());
     this.breakerKey = circuitBreakerKey(config);
     const registry = options.circuitBreakerRegistry ?? defaultCircuitBreakerRegistry;

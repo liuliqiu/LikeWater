@@ -242,6 +242,82 @@ describe("AiSdkAdapter timeout and abort", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("defaults connectTimeoutMs to timeoutMs instead of capping at 60s", async () => {
+    vi.useFakeTimers();
+    try {
+      const hanging: FetchImpl = (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
+      const { adapter, fetchMock } = makeAdapter([hanging], {
+        config: { timeoutMs: 300_000, retryMaxAttempts: 1 },
+      });
+      let settled = false;
+      const call = adapter.call(REQ).finally(() => {
+        settled = true;
+      });
+      const expectation = expect(call).rejects.toMatchObject({
+        code: "timeout",
+        message: expect.stringMatching(/timed out after 300000ms/i),
+      });
+      await vi.advanceTimersByTimeAsync(60_001);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(300_000);
+      await expectation;
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("defaults connectTimeoutMs to a shorter timeoutMs", async () => {
+    vi.useFakeTimers();
+    try {
+      const hanging: FetchImpl = (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
+      const { adapter } = makeAdapter([hanging], {
+        config: { timeoutMs: 5000, retryMaxAttempts: 1 },
+      });
+      let settled = false;
+      const call = adapter.call(REQ).finally(() => {
+        settled = true;
+      });
+      const expectation = expect(call).rejects.toMatchObject({
+        code: "timeout",
+        message: expect.stringMatching(/timed out after 5000ms/i),
+      });
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1001);
+      await expectation;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("allows LW_MODEL_CONNECT_TIMEOUT_MS to explicitly override the default", async () => {
+    const hanging: FetchImpl = (_input, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          reject(new DOMException("Aborted", "AbortError"));
+        });
+      });
+    const { adapter } = makeAdapter([hanging], {
+      config: { timeoutMs: 300_000, retryMaxAttempts: 1 },
+      env: { ...ENV, LW_MODEL_CONNECT_TIMEOUT_MS: "25" },
+    });
+    await expect(adapter.call(REQ)).rejects.toMatchObject({
+      code: "timeout",
+      message: expect.stringMatching(/timed out after 25ms/i),
+    });
+  });
+
   it("honors an already-aborted caller signal without calling fetch", async () => {
     const { adapter, fetchMock } = makeAdapter([okResponse()]);
     const controller = new AbortController();
