@@ -8,7 +8,7 @@ import {
   writeJsonFile,
   writeTextFile,
 } from "@likewater/core";
-import { type AdapterFactory, Pipeline, recomputeScores } from "@likewater/meta";
+import { type AdapterFactory, Pipeline, recomputeScores, ruleEstimate } from "@likewater/meta";
 import { allModelsUnavailableMessage } from "@likewater/models";
 import {
   type ContextMode,
@@ -58,12 +58,32 @@ export interface MatrixSummaryRow {
   meanDifficultyError: number;
 }
 
+export interface MatrixCostGuard {
+  /** Budget cap in USD; null when no cap was requested. */
+  maxUsd: number | null;
+  /** Actual cost of executed runs, summed from row.costUsd. */
+  spentUsd: number;
+  /** True when the guard stopped execution or refused to start. */
+  budgetExceeded: boolean;
+  /** True when some planned runs were skipped because of the cost guard. */
+  truncated: boolean;
+  /** Number of planned runs that were not executed. */
+  skippedRuns: number;
+  /** Deterministic explanation for why execution stopped. */
+  reason?: string;
+  /** Estimated cost of the run that would have executed next (if known). */
+  estimatedNextRunUsd?: number;
+}
+
 export interface MatrixReport {
   generatedAt: string;
   mode: "fake" | "live";
+  /** Same as mode: whether the report came from FakeModel or live models. */
+  source: "fake" | "live";
   matrix: MatrixConfig;
   rows: MatrixRow[];
   summary: MatrixSummaryRow[];
+  costGuard: MatrixCostGuard;
 }
 
 export interface RunMatrixOptions {
@@ -73,6 +93,8 @@ export interface RunMatrixOptions {
   outDir: string;
   env?: NodeJS.ProcessEnv;
   fake?: boolean;
+  /** Optional cost cap in USD for the whole matrix run (must be >= 0). */
+  maxUsd?: number;
   adapterFactory?: AdapterFactory;
   /** Optional callback for progress display. */
   onRun?: (row: MatrixRow) => void;
@@ -124,6 +146,13 @@ export function renderMatrixMarkdown(report: MatrixReport): string {
   lines.push(`- Repeats: ${report.matrix.repeats}`);
   lines.push(`- Reporter: ${report.matrix.reporter}`);
   lines.push(`- Context Modes: ${matrixContextModes(report.matrix).join(", ")}`);
+  lines.push(`- Source: ${report.source}`);
+  lines.push(
+    `- Cost guard: maxUsd=${report.costGuard.maxUsd === null ? "none" : `$${report.costGuard.maxUsd}`}, spent=$${report.costGuard.spentUsd.toFixed(6)}, budgetExceeded=${report.costGuard.budgetExceeded}, truncated=${report.costGuard.truncated}, skippedRuns=${report.costGuard.skippedRuns}`,
+  );
+  if (report.costGuard.reason) {
+    lines.push(`- Cost guard reason: ${report.costGuard.reason}`);
+  }
   if (report.mode === "fake") {
     lines.push("");
     lines.push(
@@ -180,6 +209,18 @@ export function formatMatrixConsole(report: MatrixReport): string {
       ].join("  "),
     );
   }
+  if (report.costGuard.maxUsd !== null) {
+    lines.push("");
+    if (report.costGuard.budgetExceeded) {
+      lines.push(
+        `Cost guard: stopped at maxUsd=$${report.costGuard.maxUsd} (spent=$${report.costGuard.spentUsd.toFixed(6)}, skippedRuns=${report.costGuard.skippedRuns})${report.costGuard.reason ? ` — ${report.costGuard.reason}` : ""}`,
+      );
+    } else {
+      lines.push(
+        `Cost guard: maxUsd=$${report.costGuard.maxUsd}, spent=$${report.costGuard.spentUsd.toFixed(6)} (within budget)`,
+      );
+    }
+  }
   return lines.join("\n");
 }
 
@@ -189,6 +230,13 @@ export async function runMatrix(options: RunMatrixOptions): Promise<{
   reportMdPath: string;
   markdown: string;
 }> {
+  const maxUsd = options.maxUsd;
+  if (
+    maxUsd !== undefined &&
+    (typeof maxUsd !== "number" || !Number.isFinite(maxUsd) || maxUsd < 0)
+  ) {
+    throw new Error(`Invalid maxUsd: ${String(maxUsd)} (expected a non-negative finite number)`);
+  }
   let matrix =
     options.matrix ?? loadMatrix(options.matrixPath ?? path.join(options.rootDir, "matrix.yaml"));
   const taskset = loadTaskset(options.rootDir, matrix.taskset, {
@@ -227,11 +275,45 @@ export async function runMatrix(options: RunMatrixOptions): Promise<{
   }
   const rows: MatrixRow[] = [];
   const contextModes = matrixContextModes(matrix);
-  for (let repeat = 1; repeat <= matrix.repeats; repeat += 1) {
+  const totalPlanned =
+    taskset.tasks.length *
+    matrix.models.length *
+    matrix.harnesses.length *
+    contextModes.length *
+    matrix.repeats;
+  let spentUsd = 0;
+  let budgetExceeded = false;
+  let reason: string | undefined;
+  let estimatedNextRunUsd: number | undefined;
+  const estimateRunCost = (entry: (typeof taskset.tasks)[number], modelId: string): number => {
+    const modelConfig = pipeline.models.models.find((model) => model.id === modelId);
+    return ruleEstimate(entry.task, {
+      ...(modelConfig ? { modelConfig } : {}),
+      routerConfig: pipeline.scoring.router,
+    }).expectedCostUsd;
+  };
+  const shouldStopBeforeRun = (entry: (typeof taskset.tasks)[number], modelId: string): boolean => {
+    if (maxUsd === undefined) return false;
+    if (spentUsd >= maxUsd) {
+      budgetExceeded = true;
+      reason = `budget exhausted: spent $${spentUsd.toFixed(6)} >= maxUsd $${maxUsd}`;
+      return true;
+    }
+    const estimate = estimateRunCost(entry, modelId);
+    estimatedNextRunUsd = estimate;
+    if (spentUsd + estimate > maxUsd) {
+      budgetExceeded = true;
+      reason = `next run estimated $${estimate.toFixed(6)} would exceed remaining budget $${(maxUsd - spentUsd).toFixed(6)} (spent $${spentUsd.toFixed(6)}, maxUsd $${maxUsd})`;
+      return true;
+    }
+    return false;
+  };
+  outer: for (let repeat = 1; repeat <= matrix.repeats; repeat += 1) {
     for (const entry of taskset.tasks) {
       for (const modelId of matrix.models) {
         for (const harnessId of matrix.harnesses) {
           for (const contextMode of contextModes) {
+            if (shouldStopBeforeRun(entry, modelId)) break outer;
             const result = await pipeline.run({
               task: entry.task,
               taskDir: entry.taskDir,
@@ -269,19 +351,38 @@ export async function runMatrix(options: RunMatrixOptions): Promise<{
               attribution: report?.attribution ?? [],
             };
             rows.push(row);
+            spentUsd += row.costUsd;
+            if (maxUsd !== undefined && spentUsd >= maxUsd) {
+              budgetExceeded = true;
+              reason = `budget reached: spent $${spentUsd.toFixed(6)} >= maxUsd $${maxUsd}`;
+            }
             options.onRun?.(row);
+            if (budgetExceeded) break outer;
           }
         }
       }
     }
   }
+  const skippedRuns = Math.max(0, totalPlanned - rows.length);
+  const costGuard: MatrixCostGuard = {
+    maxUsd: maxUsd ?? null,
+    spentUsd: round(spentUsd, 6),
+    budgetExceeded,
+    truncated: skippedRuns > 0,
+    skippedRuns,
+    ...(reason ? { reason } : {}),
+    ...(estimatedNextRunUsd !== undefined ? { estimatedNextRunUsd } : {}),
+  };
   recomputeScores(options.rootDir);
+  const source = pipeline.fake ? "fake" : "live";
   const report: MatrixReport = {
     generatedAt: nowIso(),
-    mode: pipeline.fake ? "fake" : "live",
+    mode: source,
+    source,
     matrix,
     rows,
     summary: summarizeRows(rows, matrix),
+    costGuard,
   };
   const markdown = renderMatrixMarkdown(report);
   const outDir = path.resolve(options.outDir);

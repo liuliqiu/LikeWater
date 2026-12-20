@@ -265,7 +265,7 @@ turns: 3
 | `likewater btw <sessionId> "<question>" [--model m] [--json]`                                                                                                                                        | 对已有会话提旁路问题（追加到 `btw.jsonl`，不污染 trace）                                                                                                                      |
 | `likewater acp [--root dir]`                                                                                                                                                                         | 作为 ACP（Agent Client Protocol）agent 运行在 stdio 上：newline-delimited JSON-RPC 2.0，支持 initialize / session/new / load / prompt / cancel / request_permission           |
 | `likewater repl`（或无参数 `likewater`）                                                                                                                                                             | 进入交互式 REPL                                                                                                                                                               |
-| `likewater eval run --matrix <yaml> --out <dir>`                                                                                                                                                     | 按矩阵（taskset × models × harnesses × repeats × contextModes）评测，输出 `report.json`/`report.md`                                                                           |
+| `likewater eval run --matrix <yaml> --out <dir> [--max-usd n]`                                                                                                                                       | 按矩阵（taskset × models × harnesses × repeats × contextModes）评测，输出 `report.json`/`report.md`；`--max-usd` 成本护栏会在达到/将超预算时停止并报告 source/costGuard       |
 | `likewater replay --trace <jsonl>`                                                                                                                                                                   | 回放 trace：摘要、总模型成本、outcome、observedDifficulty、attribution                                                                                                        |
 | `likewater init [dir] [--force]`                                                                                                                                                                     | 初始化 `.likewater/` 项目（含 hello 任务与最小配置）                                                                                                                          |
 
@@ -534,6 +534,26 @@ maxOutputBytes: 4000 # 可选，默认 4000
 ```sh
 LW_FAKE_MODEL=1 likewater eval run --matrix matrix.yaml --out results/fake-v0
 ```
+
+#### Live smoke 与成本护栏（issue #11）
+
+仓库根提供小矩阵 `matrix-smoke-live.yaml`（3 个任务 × `strong-a`/`cheap-b` × `execute-opencode@2`、`repeats: 1`、确定性 reporter）。**不设置 `LW_FAKE_MODEL=1` 时会调用真实模型并产生真实费用**，请先用 `likewater models list` 确认凭据，并用 `--max-usd` 限制总花费：
+
+```sh
+# 真实模型冒烟（会花钱；预算上限 $1）
+likewater eval run --matrix matrix-smoke-live.yaml --out results/live-smoke --max-usd 1
+
+# 离线检查同一矩阵（不花钱，报告 source=fake）
+LW_FAKE_MODEL=1 likewater eval run --matrix matrix-smoke-live.yaml --out results/live-smoke-fake --max-usd 1
+```
+
+`--max-usd <n>`（非负数，非法值报 `Invalid --max-usd`）是矩阵级成本护栏：
+
+- 每个 run 开始前，用任务规则估计（`ruleEstimate` 的 `expectedCostUsd`，按该 run 的模型定价）做检查：若 `spent >= n` 或 `spent + estimate > n`，则不再执行该 run 及其后续 run，标记为 budget exceeded/truncated 并记录 skippedRuns；每个 run 结束后累计实际 `costUsd`，一旦达到/超过上限就停止剩余 run。
+- 报告 JSON（`report.json`）新增 `source: "fake" | "live"`（按实际运行模式，FakeModel 报告不会标为 live）与 `costGuard`：`maxUsd`、`spentUsd`、`budgetExceeded`、`truncated`、`skippedRuns`、`reason`（以及触发停止时的 `estimatedNextRunUsd`）。
+- `report.md` 与控制台也会显示 `Source` 与成本护栏的停止原因、`maxUsd`、花费与跳过数量。
+- 不传 `--max-usd` 时行为与旧版一致（`costGuard.maxUsd = null`，`budgetExceeded = false`）。
+- 护栏基于预估 + 实际累计；单次 run 本身仍可能超出其预估，因此 `--max-usd` 不是模型侧的硬实时限额，真实跑请在预算内留余量。
 
 ## 架构与包结构
 

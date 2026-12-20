@@ -170,4 +170,59 @@ describe("likewater CLI e2e (FakeModel, offline)", () => {
     expect(parsed.rows).toHaveLength(6);
     expect(parsed.summary).toHaveLength(2);
   }, 60000);
+
+  it("eval run --max-usd validates input, records source/cost guard, and can refuse/truncate", () => {
+    const matrixPath = path.join(root, "matrix-cost.yaml");
+    fs.writeFileSync(
+      matrixPath,
+      [
+        "taskset: core-v0",
+        "models: [strong-a, cheap-b]",
+        "harnesses: [execute-medium@1]",
+        "repeats: 1",
+        "reporter: deterministic",
+        "tasks: [cf-sum-range, de-invoice]",
+      ].join("\n"),
+    );
+
+    // Invalid values are rejected with a clear error.
+    const badOut = path.join(root, "results", "bad-cost");
+    for (const bad of ["abc", "-1", ""]) {
+      const res = runCli(
+        ["eval", "run", "--root", root, "--matrix", matrixPath, "--out", badOut, "--max-usd", bad],
+        { LW_FAKE_MODEL: "1" },
+      );
+      expect(res.status).not.toBe(0);
+      expect(res.stderr).toMatch(/Invalid --max-usd/);
+    }
+
+    // Generous cap completes and reports fake source + cost guard.
+    const okOut = path.join(root, "results", "cost-ok");
+    const ok = runCli(
+      ["eval", "run", "--root", root, "--matrix", matrixPath, "--out", okOut, "--max-usd", "100"],
+      { LW_FAKE_MODEL: "1" },
+    );
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(ok.stdout).toContain("source: fake");
+    expect(ok.stdout).toContain("cost guard: within budget");
+    const okParsed = JSON.parse(fs.readFileSync(path.join(okOut, "report.json"), "utf8"));
+    expect(okParsed.source).toBe("fake");
+    expect(okParsed.costGuard.maxUsd).toBe(100);
+    expect(okParsed.costGuard.budgetExceeded).toBe(false);
+    expect(okParsed.rows).toHaveLength(4);
+
+    // Zero cap refuses to start any run.
+    const zeroOut = path.join(root, "results", "cost-zero");
+    const zero = runCli(
+      ["eval", "run", "--root", root, "--matrix", matrixPath, "--out", zeroOut, "--max-usd", "0"],
+      { LW_FAKE_MODEL: "1" },
+    );
+    expect(zero.status, zero.stderr).toBe(0);
+    expect(zero.stdout).toContain("cost guard: budget exceeded");
+    const zeroParsed = JSON.parse(fs.readFileSync(path.join(zeroOut, "report.json"), "utf8"));
+    expect(zeroParsed.rows).toHaveLength(0);
+    expect(zeroParsed.costGuard.budgetExceeded).toBe(true);
+    expect(zeroParsed.costGuard.spentUsd).toBe(0);
+    expect(zeroParsed.costGuard.skippedRuns).toBe(4);
+  }, 120000);
 });
