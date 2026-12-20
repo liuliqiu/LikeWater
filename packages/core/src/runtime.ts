@@ -13,6 +13,12 @@ import {
   toSchedulerConfig,
 } from "./context/index.js";
 import { loadCustomTools } from "./custom-tools.js";
+import {
+  type IsolationConfig,
+  type IsolationMode,
+  type PartialIsolationConfig,
+  resolveIsolationConfig,
+} from "./isolation.js";
 import type { ModelAdapter, ModelMessage, ModelResponse, ModelToolCall } from "./model.js";
 import {
   buildDeterministicReport,
@@ -154,6 +160,10 @@ export interface RunTaskOptions {
   date?: string;
   // Thresholds for the deviation-triggered thorough review (defaults to scoring defaults).
   thoroughTrigger?: ThoroughTriggerConfig;
+  /** Root run_command isolation config (isolation.yaml); task.isolation / isolationMode override it. */
+  isolation?: PartialIsolationConfig;
+  /** Highest-priority isolation mode override (CLI --isolation or env LW_ISOLATION). */
+  isolationMode?: IsolationMode | string;
   /** Optional context_tool integration (default "off" preserves legacy behavior). */
   contextMode?: "off" | "on";
   /** Optional context_tool configuration (already merged; task.context still applies). */
@@ -177,6 +187,10 @@ export interface ResumeTaskOptions {
   date?: string;
   // Thresholds for the deviation-triggered thorough review (defaults to scoring defaults).
   thoroughTrigger?: ThoroughTriggerConfig;
+  /** Root run_command isolation config (isolation.yaml); task.isolation / isolationMode override it. */
+  isolation?: PartialIsolationConfig;
+  /** Highest-priority isolation mode override (CLI --isolation or env LW_ISOLATION). */
+  isolationMode?: IsolationMode | string;
   /** Optional per-tool approval callback invoked before edit/command tools execute. */
   onToolApproval?: ToolApprovalHandler;
   /** Optional synchronous observer invoked after each trace event is persisted. */
@@ -270,6 +284,8 @@ interface ExecutionSetup {
   thoroughTrigger: ThoroughTriggerConfig;
   contextManager?: ContextManager;
   contextWindow: number;
+  /** Resolved run_command isolation config for this run. */
+  isolation: IsolationConfig;
   onToolApproval?: ToolApprovalHandler;
 }
 
@@ -534,6 +550,11 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
     reporterMode: options.reporterMode ?? "auto",
     signal: options.signal,
     thoroughTrigger: options.thoroughTrigger ?? DEFAULT_THOROUGH_TRIGGER,
+    isolation: resolveIsolationConfig({
+      root: options.isolation ?? {},
+      task: task.isolation,
+      modeOverride: options.isolationMode,
+    }),
     onToolApproval: options.onToolApproval,
     contextManager:
       options.contextMode === "on"
@@ -697,6 +718,11 @@ export async function resumeTask(
     reporterMode: options.reporterMode ?? "auto",
     signal: options.signal,
     thoroughTrigger: options.thoroughTrigger ?? DEFAULT_THOROUGH_TRIGGER,
+    isolation: resolveIsolationConfig({
+      root: options.isolation ?? {},
+      task: task.isolation,
+      modeOverride: options.isolationMode,
+    }),
     contextWindow: 200_000,
     onToolApproval: options.onToolApproval,
   };
@@ -730,7 +756,7 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
   } = setup;
   const taskVerifiersDir = path.join(setup.taskDir, "verifiers");
 
-  const registry = new ToolRegistry();
+  const registry = new ToolRegistry({ isolation: setup.isolation });
   const customTools = loadCustomTools(setup.rootDir);
   for (const def of customTools) registry.registerCustomTool(def);
   const customNames = customTools.map((def) => def.name);
@@ -1111,9 +1137,16 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
           const result = await registry.execute(call.name, call.arguments, {
             workspaceDir,
             allowedTools,
+            isolation: setup.isolation,
           });
           toolCalls += 1;
           if (!result.ok) toolFailures += 1;
+          const isolation = result.meta?.isolation as
+            | "none"
+            | "container"
+            | "fallback"
+            | "unavailable"
+            | undefined;
           trace.emit({
             type: "tool.called",
             name: call.name,
@@ -1123,6 +1156,7 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
             error: result.ok ? undefined : result.error,
             toolCallId: call.id,
             sideEffect,
+            ...(isolation ? { isolation } : {}),
           });
           messages.push({
             role: "tool",

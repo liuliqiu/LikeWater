@@ -16,11 +16,11 @@
 - **个人配置目录**：`config init` 创建 `$XDG_CONFIG_HOME/likewater/`（Windows 为 `%APPDATA%\likewater\`）下的 `config.yaml` + `credentials.env`（0600），凭据合并优先级与 `--config`、`models list` 来源列。
 - **模型调用可靠性**：重试/指数退避/超时/错误翻译/按 provider 熔断、`LW_MODEL_*` 环境变量、trace 中的 `model.retry` 事件。
 - **可观测性与上下文**：`likewater stats` 本地 trace 统计、估算器非零基线（未提供 modelConfig 时使用 kind 基线 + 默认价格/延迟）、`context_tool` 上下文压缩/检索/驱逐（`--context-mode on`）。
+- **命令执行隔离**：`run_command` 支持 Docker 容器后端（`isolation: container`，`--isolation none|container` / `LW_ISOLATION` / 根 `isolation.yaml` / 任务级 `isolation`），默认 `none` 保持原有本地执行；容器挂载 workspace、禁用网络、非 root、只读约束清理、超时销毁容器，并在 `tool.called` trace 中记录实际 `isolation`（`none|container|fallback`）。
 - **测试**：331 个 vitest 测试（单测 + FakeModel 集成 + cassette 回放 + e2e）。
 
 尚未实现：
 
-- 容器/namespace 级别的执行隔离（当前 `run_command` 不是安全沙箱）；
 - 小模型打分路由 / harness 动态生成（P2/P3 方向）；
 - Web UI；
 - 普通 `likewater run` / ACP 的逐工具交互审批（当前逐工具回调仅在 TUI/REPL 中接线；ACP 仍只在不可逆任务前发 `session/request_permission`）。
@@ -37,6 +37,7 @@
 - [会话：后台、fork 与 btw](#会话后台fork-与-btw)
 - [ACP（Agent Client Protocol）](#acpagent-client-protocol)
 - [context_tool](#context_tool)
+- [run_command 隔离（Docker 容器后端）](#run_command-隔离docker-容器后端)
 - [自定义工具、harness 与评测](#自定义工具harness-与评测)
 - [架构与包结构](#架构与包结构)
 - [开发与测试](#开发与测试)
@@ -222,7 +223,7 @@ likewater run --task <task.yaml> --model fake:strong-a   # 仅本次走 FakeMode
 LW_FAKE_MODEL=1 likewater run --task tasksets/core-v0/cf-sum-range/task.yaml
 ```
 
-常用 `run` 参数：`--task <task.yaml>`（与 `--text` 互斥）、`--text "<描述>"`、`--kind k`、`--workspace dir`、`--resume <session.json>`、`--max-turns n`、`--model m`、`--harness h`、`--dry-run`（只估计+分派不执行）、`--no-report`、`--no-score`、`--allow-irreversible`、`--reporter auto|deterministic`、`--context-mode on|off`、`--json`、`--bg`、`--root <dir>`。
+常用 `run` 参数：`--task <task.yaml>`（与 `--text` 互斥）、`--text "<描述>"`、`--kind k`、`--workspace dir`、`--resume <session.json>`、`--max-turns n`、`--model m`、`--harness h`、`--dry-run`（只估计+分派不执行）、`--no-report`、`--no-score`、`--allow-irreversible`、`--reporter auto|deterministic`、`--context-mode on|off`、`--isolation none|container`、`--json`、`--bg`、`--root <dir>`。
 
 默认流程：先 `cheap-b` + `estimate-tight@1` 估计，Router v0 分派执行模型与 harness；执行失败按 `escalationPolicy` 升级一次；复盘默认 `strong-a` + `report-medium@1`，失败自动回退确定性 Reporter。状态行打印到 stderr，stdout 可被脚本解析（`--json` 时 stdout 只有 JSON）。FakeModel 是脚本化、无网络、确定性的适配器：执行阶段读取任务目录下 `solution/` 作为参考解（仅用于演示/测试，真实模型不会读取 `solution/`）。
 
@@ -534,6 +535,85 @@ trace 中会记录 5 种 context 事件：
 
 eval 矩阵可按模式对比：在 `matrix.yaml` 里设置 `contextModes: [off, on]`（缺省 `["off"]`），`report.md` / `report.json` / 控制台汇总都会带 `Context Mode` 列并分模式汇总。
 
+## run_command 隔离（Docker 容器后端）
+
+`run_command` 默认 **不隔离**（`isolation: none`）：仍在 workspace cwd 下以 `sh -c` 运行，清理环境变量，并尽力拒绝 `../`、`..\` 和指向工作区外的绝对路径（记 `tool.rejected`），但 **shell 不是安全沙箱**。需要真正隔离时启用 Docker 容器后端：
+
+### 配置与优先级
+
+模式取值 `none | container`（默认 `none`）。优先级从高到低：
+
+1. **CLI `--isolation <none|container>`**（`likewater run ... --isolation container`）
+2. **环境变量 `LW_ISOLATION`**（`none|container`；Pipeline 读取，CLI 传入的 flag 覆盖它）
+3. **任务级 `task.yaml` 的 `isolation`**：可写裸模式字符串，或部分配置对象
+
+   ```yaml
+   isolation: container          # 或
+   isolation:
+     mode: container
+     image: node:22
+     fallback: local
+   ```
+4. **根配置 `<root>/isolation.yaml`**（可选文件；缺失时用内置默认值，zod 严格校验拒绝未知字段）
+
+   ```yaml
+   mode: container      # none | container（默认 none）
+   image: node:22       # 默认 node:22（需本地已存在或可拉取）
+   network: none        # none（默认，禁用全部网络）| bridge | host
+   memory: 1g           # 默认 1g
+   cpus: 1              # 默认 1
+   pidsLimit: 256       # 默认 256
+   user: node           # 默认 node（非 root）；设为 "" 使用镜像默认用户
+   probeTimeoutMs: 5000 # Docker 探测超时
+   fallback: error      # error（默认，更安全）| local（回退本地执行并记录原因）
+   ```
+5. 内置默认值（`mode: none`, `image: node:22`, `network: none`, `memory: 1g`, `cpus: 1`, `pidsLimit: 256`, `user: node`, `fallback: error`）
+
+各层按字段合并（高优先级层覆盖同名字段）；模式层（flag/env/task 字符串/root `mode`）最后统一校验。
+
+### Docker 后端行为
+
+启用 `container` 后，`run_command` 通过以下 argv 执行（等价）：
+
+```sh
+docker run --rm --name likewater-<pid>-<rand> \
+  --network none \
+  -v <workspace>:/workspace -w /workspace \
+  --memory 1g --cpus 1 --pids-limit 256 \
+  --cap-drop ALL --security-opt no-new-privileges --user node \
+  -e HOME=/tmp -e LANG=C.UTF-8 \
+  node:22 sh -c '<cmd>'
+```
+
+- **workspace 落盘**：宿主 workspace 绝对路径挂载到容器 `/workspace`（cwd）；容器内写入 `/workspace` 的文件直接落盘回宿主 workspace。
+- **不泄漏宿主环境变量/密钥**：使用独立最小环境（仅 `-e HOME=/tmp -e LANG=C.UTF-8`），不传任何宿主 secrets；宿主 `.env`/凭据不可见。
+- **网络默认禁用**：`--network none`；显式 `network: bridge|host` 才放开。
+- **最小权限**：非 root（`--user node`）、`--cap-drop ALL`、`--security-opt no-new-privileges`、`--pids-limit`、内存/CPU 上限。
+- **超时/截断**：沿用现有 `run_command` 限制（60s 超时、8KB 输出截断、`stdout`/`stderr`/`exitCode` 语义不变）。容器超时后除杀掉 docker CLI 进程组外，还会执行 `docker rm -f <containerName>` 清理容器。
+- **启动前探测**：先执行 `docker version --format '{{.Server.Version}}'` 再 `docker image inspect --format '{{.Id}}' <image>`；失败时不启动容器。
+- **不可用时的行为**：
+  - `fallback: error`（默认，更安全）：`run_command` 返回 `ok=false`，输出 `ERROR: container isolation unavailable: <原因>`，`meta.isolation="unavailable"`、`meta.isolationReason=<原因>`，trace 的 `tool.called` 记录 `isolation: "unavailable"`。
+  - `fallback: local`：回退原有本地执行，输出首行 `[isolation fallback to local: <原因>]`，`meta.isolation="fallback"`、`meta.isolationReason=<原因>`，trace 的 `tool.called` 记录 `isolation: "fallback"`。
+- **trace 记录**：`tool.called` 事件新增可选字段 `isolation: "none" | "container" | "fallback" | "unavailable"`（旧 trace 仍可解析）；工具结果的 `meta.isolation` 与之对应。
+- **路径守卫**：`assertShellCommandAllowed` 在启动容器前仍先执行（拒绝 `../` 和指向工作区外的绝对路径）；容器挂载边界是第二层隔离。
+
+### Docker 环境要求
+
+- 已安装 Docker 且 daemon 可访问；当前用户需在 `docker` 组，或以 `sg docker -c 'likewater run ...'` 启动（`docker version` 必须成功）。
+- 默认镜像 **`node:22`** 需事先在本地存在（镜像内有 node/bash/coreutils）。测试与默认配置不会主动从 docker.io 拉取新镜像；缺失时按上面的 fallback 行为处理。
+- 无需 Docker 时保持默认 `isolation: none`，行为与之前完全一致。
+
+### 真实 Docker 集成测试
+
+`packages/core/test/isolation-docker.test.ts` 在检测到 Docker 与本地 `node:22` 镜像时**真实运行**（否则自动 skip；`LW_SKIP_DOCKER_TESTS=1` 可显式跳过；`LW_ISOLATION_TEST_IMAGE` 可换用其他已拉取镜像）：
+
+```sh
+pnpm build
+pnpm exec vitest run packages/core/test/isolation-docker.test.ts
+```
+
+覆盖：容器内可见/写入 workspace 并落盘回宿主、非零退出码与 stdout/stderr 语义、`--network none` 下 `node fetch` 失败（`net-fail`, exit 42）、宿主机 workspace 外路径（临时目录外的 secret 文件）在容器内不可见、容器内 `/etc/passwd` 为容器自有、以非 root（uid 1000）运行、宿主 secret 环境变量不泄漏。
+
 ## 自定义工具、harness 与评测
 
 ### 自定义工具 `tools/`
@@ -661,14 +741,14 @@ pnpm typecheck                   # 全部包 + 根 tsconfig 类型检查
 pnpm verify                      # build + test + typecheck + biome check 一条龙
 ```
 
-当前共 371 个 vitest 测试，覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、自定义工具加载、runtime 逐工具审批允许/拒绝、context_tool 压缩/检索/驱逐、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter（OpenAI-compatible 与 Anthropic）本地 mock 服务与 cassette 回放、taskset 参考解、eval 矩阵、CLI init/REPL/会话/后台/fork/btw/stats、ACP agent（stdio JSON-RPC、帧解析、session 生命周期/取消/权限）、ACP client/delegate（外部 mock agent 的 answer/工具 diff/权限 allow/deny/超时/取消/协议错误）、个人配置 `config init`/凭据优先级/`--config` 与 `models list`。
+当前共 400+ 个 vitest 测试（含真实 Docker 容器隔离集成测试，Docker/镜像缺失时自动 skip），覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、run_command 隔离（none/container/fallback、Docker argv、探测、超时清理、trace isolation）、自定义工具加载、runtime 逐工具审批允许/拒绝、context_tool 压缩/检索/驱逐、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter（OpenAI-compatible 与 Anthropic）本地 mock 服务与 cassette 回放、taskset 参考解、eval 矩阵、CLI init/REPL/会话/后台/fork/btw/stats、ACP agent（stdio JSON-RPC、帧解析、session 生命周期/取消/权限）、ACP client/delegate（外部 mock agent 的 answer/工具 diff/权限 allow/deny/超时/取消/协议错误）、个人配置 `config init`/凭据优先级/`--config` 与 `models list`。
 
 ## 已知限制
 
-见 [`docs/p1-report.md`](docs/p1-report.md) 的“已知限制”一节；要点：`run_command` 只在工作区 cwd 运行并清理环境变量，会尽力拒绝 `../`、`..\` 和指向工作区外的绝对路径（记 `tool.rejected`），但 **shell 不是安全沙箱**，绕过方式仍存在，真正隔离靠「工作区内没有秘密（key/隐藏测试等不放进模型可达路径）」以及后续容器/namespace 隔离。
+见 [`docs/p1-report.md`](docs/p1-report.md) 的“已知限制”一节；要点：默认（`isolation: none`）下 `run_command` 只在工作区 cwd 运行并清理环境变量，会尽力拒绝 `../`、`..\` 和指向工作区外的绝对路径（记 `tool.rejected`），但 **shell 不是安全沙箱**。启用 `isolation: container` 后命令在 Docker 容器内运行（workspace 挂载 `/workspace`、默认 `--network none`、非 root、cap-drop ALL、不传宿主环境变量），是真正的隔离边界；但它仍**不是完美沙箱**：容器内可读镜像自带的系统文件（如容器自己的 `/etc/passwd`）、workspace 内的一切文件仍然可见/可写（不要把 secrets 放进 workspace）、Docker daemon 本身是高权限服务、且为 opt-in（默认 `none` 保持兼容）。容器模式需要 Docker 与本地 `node:22` 镜像，缺失时默认报错或按 `fallback: local` 回退并记录原因。
 
 其它尚未实现/边界：
 
-- 容器/namespace 级沙箱隔离、小模型打分路由、harness 动态生成、Web UI 未做。
+- 小模型打分路由、harness 动态生成、Web UI 未做；run_command 隔离仅支持 Docker 容器后端（无 bwrap/namespace 后端）。
 - TUI 已支持 runtime 逐工具审批（`onToolApproval`，`edit_file`/`write_file`/`run_command` 等逐个 y/N，拒绝记 `tool.rejected` reason `user-denied`）；普通 `run` 命令默认不传该回调，ACP 仍只在不可逆任务前确认。
 - FakeModel 矩阵数据不是真实模型效果。
