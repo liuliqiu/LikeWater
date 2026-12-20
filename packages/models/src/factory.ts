@@ -1,5 +1,5 @@
 import type { ModelAdapter, ModelCapabilities } from "@likewater/core";
-import { AiSdkAdapter } from "./ai-sdk.js";
+import { AiSdkAdapter, type AiSdkAdapterOptions } from "./ai-sdk.js";
 import {
   type CassetteMode,
   cassetteModeFromEnv,
@@ -22,6 +22,9 @@ export interface CreateAdapterOptions {
   fetch?: typeof globalThis.fetch;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   random?: () => number;
+  /** Injectable AI SDK generators for the real AiSdkAdapter (tests). */
+  generateText?: AiSdkAdapterOptions["generateText"];
+  generateObject?: AiSdkAdapterOptions["generateObject"];
 }
 
 export function isFakeModelEnv(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -77,6 +80,8 @@ export function createModelAdapter(
       sleep: options.sleep,
       random: options.random,
       circuitBreakerRegistry: options.circuitBreakerRegistry,
+      generateText: options.generateText,
+      generateObject: options.generateObject,
     });
   }
   if (cassetteMode === "record") {

@@ -23,6 +23,12 @@ providers:
   deepseek-direct:
     baseUrlEnv: DEEPSEEK_BASE_URL
     apiKeyEnv: DEEPSEEK_API_KEY
+  # Anthropic Claude (native Messages API via @ai-sdk/anthropic). Only the API
+  # key env var is required; baseUrlEnv is optional (defaults to the official
+  # endpoint https://api.anthropic.com/v1, override via ANTHROPIC_BASE_URL).
+  # anthropic:
+  #   apiKeyEnv: ANTHROPIC_API_KEY
+  #   # baseUrlEnv: ANTHROPIC_BASE_URL   # optional proxy/custom endpoint
 
 models:
   # Primary strong model. Pricing source: Alibaba Cloud Bailian Token Plan
@@ -72,6 +78,16 @@ models:
     latencyP95Ms: 12000
     tier: strong
     notes: DeepSeek official direct comparison model (same pricing as the original deepseek-flash entry).
+  # Example only (disabled): Anthropic Claude model via the native API.
+  # - id: claude-sonnet-example
+  #   provider: anthropic
+  #   model: claude-sonnet-4-5
+  #   contextWindow: 200000
+  #   maxOutputTokens: 64000
+  #   costPerMTok: { in: 3.0, out: 15.0 }
+  #   cacheHitRatio: 0.1
+  #   capabilities: { tools: true, structuredOutput: true, streaming: false }
+  #   tier: strong
   # Example only (disabled): optional middle-tier model.
   # - id: mid-c-example
   #   provider: aliyun-token-plan

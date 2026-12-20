@@ -17,6 +17,7 @@
     "test": "vitest run --config ../../vitest.config.ts --passWithNoTests"
   },
   "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.125",
     "@ai-sdk/openai-compatible": "^3.0.105",
     "@likewater/core": "workspace:*",
     "ai": "^7.1.5",

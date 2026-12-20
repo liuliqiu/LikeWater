@@ -139,7 +139,28 @@ LW_HOME=/path/to/likewater-home
 
 - `aliyun-token-plan`（`ALIYUN_TP_BASE_URL` / `ALIYUN_TP_API_KEY`）：阿里云百炼 Token Plan，OpenAI 兼容。`strong-a`（`deepseek-v4.1-flash-1214`，tier strong）与 `cheap-b`（`qwen3.8-flash`，tier cheap）是估计/执行/复盘的主力。
 - `deepseek-direct`（`DEEPSEEK_BASE_URL` / `DEEPSEEK_API_KEY`）：DeepSeek 官方直连，`deepseek-flash-direct`（`deepseek-flash`，tier strong）保留作对比。
-- 旧写法仍兼容：`provider: openai-compatible` + 模型条目自带 `baseUrlEnv` / `apiKeyEnv`（不写 provider 时默认 `LW_BASE_URL` / `LW_API_KEY`）。`provider: anthropic` 目前会被明确拒绝。
+- 旧写法仍兼容：`provider: openai-compatible` + 模型条目自带 `baseUrlEnv` / `apiKeyEnv`（不写 provider 时默认 `LW_BASE_URL` / `LW_API_KEY`）。
+- Anthropic 原生 provider：`provider: anthropic` 走官方 `@ai-sdk/anthropic`（Messages API）。只需 `apiKeyEnv`（缺省 `ANTHROPIC_API_KEY`），`baseUrlEnv` 可选（缺省官方 endpoint `https://api.anthropic.com/v1`，也可用 `ANTHROPIC_BASE_URL` 覆盖）。示例：
+
+```yaml
+providers:
+  anthropic:
+    apiKeyEnv: ANTHROPIC_API_KEY
+    # baseUrlEnv: ANTHROPIC_BASE_URL   # 可选：代理/自定义 endpoint
+models:
+  - id: claude-sonnet
+    provider: anthropic
+    model: claude-sonnet-4-5
+    costPerMTok: { in: 3.0, out: 15.0 }
+    capabilities: { tools: true, structuredOutput: true, streaming: false }
+```
+
+```sh
+export ANTHROPIC_API_KEY=sk-ant-...
+likewater models list
+```
+
+`models.yaml` 中已注释的 `anthropic` provider / Claude 模型示例可直接取消注释启用；引用未在 `providers:` 中定义且非内置（`openai-compatible` / `anthropic` / `fake`）的 provider 会被 zod 校验报清晰错误。
 
 每个模型还可配 `contextWindow`、`maxOutputTokens`、`costPerMTok{in,out}`、`capabilities{tools,structuredOutput}`、`latencyP95Ms`、`tier`、`notes`。查看模型与凭据状态：
 
@@ -569,7 +590,7 @@ pnpm typecheck                   # 全部包 + 根 tsconfig 类型检查
 pnpm verify                      # build + test + typecheck + biome check 一条龙
 ```
 
-当前共 340 个 vitest 测试，覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、自定义工具加载、context_tool 压缩/检索/驱逐、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter 本地 mock 服务与 cassette 回放、taskset 参考解、eval 矩阵、CLI init/REPL/会话/后台/fork/btw/stats、ACP agent（stdio JSON-RPC、帧解析、session 生命周期/取消/权限）、个人配置 `config init`/凭据优先级/`--config` 与 `models list`。
+当前共 346 个 vitest 测试，覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、自定义工具加载、context_tool 压缩/检索/驱逐、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter（OpenAI-compatible 与 Anthropic）本地 mock 服务与 cassette 回放、taskset 参考解、eval 矩阵、CLI init/REPL/会话/后台/fork/btw/stats、ACP agent（stdio JSON-RPC、帧解析、session 生命周期/取消/权限）、个人配置 `config init`/凭据优先级/`--config` 与 `models list`。
 
 ## 已知限制
 
