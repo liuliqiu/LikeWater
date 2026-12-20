@@ -1,0 +1,33 @@
+id: selfdev-20261221-anthropic-provider
+kind: feature
+difficulty: 3
+input: |
+  在 LikeWater 仓库实现 GitHub issue #8：Anthropic provider 支持。最多 100 轮；**读必要文件后尽快动手**；不要全仓 grep、不要读 docs/selfdev 大文件；grep 限定 path；最后统一验证。预算上限 $1.8。
+
+  现状：`packages/models/src/ai-sdk.ts` 的 `AiSdkAdapter` 只支持 OpenAI-compatible 且显式拒绝 provider === "anthropic"；`packages/models/src/config.ts` 的 BUILTIN_PROVIDERS 已有 ["openai-compatible","anthropic","fake"] 但未实现；`packages/models/src/factory.ts` 创建 adapter；`models/models.yaml` 有 providers/models 配置；测试在 `packages/models/test/`（ai-sdk.test.ts / providers.test.ts）。
+
+  要求：
+  1. `pnpm add @ai-sdk/anthropic`（在 packages/models 或合适 workspace；用本地 pnpm，版本与现有 ai ^7.1.5 兼容的最新 4.x；更新 lockfile）。若安装/兼容性有问题，记录原因并给出可工作的替代（例如可注入 generate 函数的轻量适配器），但优先官方 @ai-sdk/anthropic。
+  2. 在 `packages/models/src/ai-sdk.ts` 接入 Anthropic：`createAnthropic({ apiKey, baseURL? })`；config.provider === "anthropic" 时走 Anthropic adapter（同名 AiSdkAdapter 或独立 AnthropicAdapter）；把 generateText/generateObject 结果（text/toolCalls/usage）、structured output、tools、system/messages 映射到现有 ModelResponse/StructuredResult；API key 仅从 env var（apiKeyEnv，必填；Anthropic 不需要 baseUrlEnv 或可选，缺省用官方 endpoint）；credentials 仍只通过 env 名配置，不写死密钥。
+  3. Provider 类型/校验：明确 openai-compatible | anthropic | fake（及自定义 providers 名字）；未知 provider 报清晰错误；`models.yaml` 增加 Anthropic provider/model 示例（可用注释/示例条目，不破坏现有模型与测试）；README 多 provider 章节补充 Anthropic 配置示例（如 `ANTHROPIC_API_KEY`、models.yaml provider: anthropic）。
+  4. 测试（mock/注入方式，不发真实网络请求）：mock @ai-sdk/anthropic 或注入 generate 函数，验证 provider anthropic 能创建 adapter、call/generateObject 响应映射、缺 apiKey env 报清晰错误、未知 provider 报错、现有 openai-compatible 行为不变。
+  5. 更新 README/文档；最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿（当前 341 tests）。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.8
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

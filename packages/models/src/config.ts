@@ -35,13 +35,24 @@ export const ModelCapabilitiesConfigSchema = z.object({
  * secrets stay in the environment (or a gitignored .env).
  */
 export const ProviderConfigSchema = z.object({
-  baseUrlEnv: z.string().min(1),
+  /** Optional for providers with a fixed official endpoint (e.g. anthropic). */
+  baseUrlEnv: z.string().min(1).optional(),
   apiKeyEnv: z.string().min(1),
 });
 export type ProviderConfig = z.infer<typeof ProviderConfigSchema>;
 
 /** Built-in provider identifiers kept for backward compatibility. */
 export const BUILTIN_PROVIDERS = ["openai-compatible", "anthropic", "fake"] as const;
+
+/** Default API key env var name per built-in provider protocol. */
+export function defaultApiKeyEnv(provider: string): string {
+  return provider === "anthropic" ? "ANTHROPIC_API_KEY" : "LW_API_KEY";
+}
+
+/** Default base URL env var name per built-in provider protocol (anthropic has an official default endpoint). */
+export function defaultBaseUrlEnv(provider: string): string | undefined {
+  return provider === "anthropic" ? undefined : "LW_BASE_URL";
+}
 
 export const ModelConfigSchema = z.object({
   id: z.string().min(1),
@@ -105,7 +116,7 @@ export const ModelsConfigSchema = ModelsConfigObjectSchema.superRefine((config, 
     if (!provider) return model;
     return {
       ...model,
-      baseUrlEnv: provider.baseUrlEnv,
+      ...(provider.baseUrlEnv !== undefined ? { baseUrlEnv: provider.baseUrlEnv } : {}),
       apiKeyEnv: provider.apiKeyEnv,
     };
   }),
@@ -149,24 +160,24 @@ export function getModelAvailability(
   env: NodeJS.ProcessEnv = process.env,
   options: AvailabilityOptions = {},
 ): ModelAvailability {
-  const baseUrlEnv = model.baseUrlEnv ?? "LW_BASE_URL";
-  const apiKeyEnv = model.apiKeyEnv ?? "LW_API_KEY";
+  const baseUrlEnv = model.baseUrlEnv ?? defaultBaseUrlEnv(model.provider);
+  const apiKeyEnv = model.apiKeyEnv ?? defaultApiKeyEnv(model.provider);
   if (options.fake || model.provider === "fake" || options.cassetteMode === "replay") {
     return {
       available: true,
       provider: model.provider,
-      baseUrlEnv,
+      ...(baseUrlEnv !== undefined ? { baseUrlEnv } : {}),
       apiKeyEnv,
       missingEnv: [],
     };
   }
   const missingEnv: string[] = [];
-  if (!env[baseUrlEnv]?.trim()) missingEnv.push(baseUrlEnv);
+  if (baseUrlEnv !== undefined && !env[baseUrlEnv]?.trim()) missingEnv.push(baseUrlEnv);
   if (!env[apiKeyEnv]?.trim()) missingEnv.push(apiKeyEnv);
   return {
     available: missingEnv.length === 0,
     provider: model.provider,
-    baseUrlEnv,
+    ...(baseUrlEnv !== undefined ? { baseUrlEnv } : {}),
     apiKeyEnv,
     missingEnv,
   };

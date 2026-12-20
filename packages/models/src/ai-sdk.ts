@@ -1,3 +1,4 @@
+import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type {
   ModelAdapter,
@@ -18,6 +19,7 @@ import {
 } from "ai";
 import type { ZodType } from "zod";
 import type { ModelConfig } from "./config.js";
+import { defaultApiKeyEnv } from "./config.js";
 import {
   abortableSleep,
   type CircuitBreakerRegistry,
@@ -47,7 +49,14 @@ export interface AiSdkAdapterOptions {
   random?: () => number;
   /** Shared circuit breaker registry. Defaults to the process-wide singleton. */
   circuitBreakerRegistry?: CircuitBreakerRegistry;
+  /** Injectable AI SDK generateText implementation (tests). Defaults to ai.generateText. */
+  generateText?: typeof generateText;
+  /** Injectable AI SDK generateObject implementation (tests). Defaults to ai.generateObject. */
+  generateObject?: typeof generateObject;
 }
+
+/** Minimal language model shape accepted by generateText/generateObject. */
+type AiLanguageModel = Parameters<typeof generateText>[0]["model"];
 
 interface AttemptState {
   connectTimeoutMs: number;
@@ -181,8 +190,9 @@ export class AiSdkAdapter implements ModelAdapter {
   readonly capabilities: ModelCapabilities;
   readonly modelId: string;
   private readonly config: ModelConfig;
-  private readonly provider: ReturnType<typeof createOpenAICompatible>;
-  private readonly aiModel: ReturnType<ReturnType<typeof createOpenAICompatible>>;
+  private readonly aiModel: AiLanguageModel;
+  private readonly generateTextFn: typeof generateText;
+  private readonly generateObjectFn: typeof generateObject;
   private readonly baseFetch: FetchFn;
   private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
   private readonly random: () => number;
@@ -200,16 +210,23 @@ export class AiSdkAdapter implements ModelAdapter {
     env: NodeJS.ProcessEnv = process.env,
     options: AiSdkAdapterOptions = {},
   ) {
-    if (config.provider === "anthropic" || config.provider === "fake") {
+    if (config.provider === "fake") {
       throw new Error(
-        `AiSdkAdapter only supports OpenAI-compatible providers in P1 (got "${config.provider}" for ${config.id})`,
+        `AiSdkAdapter does not handle the fake provider (use FakeAdapter for ${config.id})`,
       );
     }
-    const baseUrlEnv = config.baseUrlEnv ?? "LW_BASE_URL";
-    const apiKeyEnv = config.apiKeyEnv ?? "LW_API_KEY";
-    const baseURL = env[baseUrlEnv] ?? env.LW_BASE_URL;
+    if (!config.provider.trim()) {
+      throw new Error(
+        `Unknown provider "" for model ${config.id}. Use "openai-compatible", "anthropic", "fake", or a provider defined under providers: in models.yaml.`,
+      );
+    }
+    const isAnthropic = config.provider === "anthropic";
+    const baseUrlEnv = config.baseUrlEnv ?? (isAnthropic ? undefined : "LW_BASE_URL");
+    const apiKeyEnv = config.apiKeyEnv ?? defaultApiKeyEnv(config.provider);
+    const baseURL =
+      (baseUrlEnv ? env[baseUrlEnv] : undefined) ?? (isAnthropic ? undefined : env.LW_BASE_URL);
     const apiKey = env[apiKeyEnv];
-    if (!baseURL) {
+    if (!isAnthropic && !baseURL) {
       throw new Error(`Missing base URL env var ${baseUrlEnv} for model ${config.id}`);
     }
     if (!apiKey) {
@@ -227,6 +244,8 @@ export class AiSdkAdapter implements ModelAdapter {
       modalities: config.capabilities.modalities ?? ["text"],
     };
     this.baseFetch = options.fetch ?? globalThis.fetch.bind(globalThis);
+    this.generateTextFn = options.generateText ?? generateText;
+    this.generateObjectFn = options.generateObject ?? generateObject;
     this.sleep = options.sleep ?? abortableSleep;
     this.random = options.random ?? Math.random;
     this.retryMaxAttempts =
@@ -253,14 +272,24 @@ export class AiSdkAdapter implements ModelAdapter {
         envInt(env, "LW_CIRCUIT_BREAKER_COOLDOWN_MS", 0) ??
         DEFAULT_CIRCUIT_COOLDOWN_MS,
     });
-    this.provider = createOpenAICompatible({
-      name: config.id,
-      baseURL,
-      apiKey,
-      supportsStructuredOutputs: config.capabilities.structuredOutput,
-      fetch: this.createReliableFetch(),
-    });
-    this.aiModel = this.provider(config.model);
+    if (isAnthropic) {
+      const anthropicBaseURL = baseURL ?? (env.ANTHROPIC_BASE_URL?.trim() || undefined);
+      const provider = createAnthropic({
+        apiKey,
+        ...(anthropicBaseURL ? { baseURL: anthropicBaseURL } : {}),
+        fetch: this.createReliableFetch(),
+      });
+      this.aiModel = provider(config.model) as unknown as AiLanguageModel;
+    } else {
+      const provider = createOpenAICompatible({
+        name: config.id,
+        baseURL: baseURL as string,
+        apiKey,
+        supportsStructuredOutputs: config.capabilities.structuredOutput,
+        fetch: this.createReliableFetch(),
+      });
+      this.aiModel = provider(config.model) as unknown as AiLanguageModel;
+    }
   }
 
   /** Current circuit breaker state for this provider/config key. */
@@ -514,7 +543,7 @@ export class AiSdkAdapter implements ModelAdapter {
     const started = Date.now();
     const { value: response, attempts } = await this.withReliability(
       async (attemptSignal) => {
-        const result = await generateText({
+        const result = await this.generateTextFn({
           model: this.aiModel,
           instructions: req.system,
           messages: toAiMessages(req.messages),
@@ -553,7 +582,7 @@ export class AiSdkAdapter implements ModelAdapter {
     const started = Date.now();
     const { value, attempts } = await this.withReliability(
       async (attemptSignal) => {
-        const result = await generateObject({
+        const result = await this.generateObjectFn({
           model: this.aiModel,
           instructions: req.system,
           messages: toAiMessages(req.messages),
