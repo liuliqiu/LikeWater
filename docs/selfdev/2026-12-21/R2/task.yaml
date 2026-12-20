@@ -1,0 +1,41 @@
+id: selfdev-20261221-readme-sync
+kind: docs
+difficulty: 2
+input: |
+  最后同步更新 LikeWater 的 README.md 以反映 2026-12-21 夜间全部新增/修改功能（**只改 README.md，不要改代码；不要逐条运行/验证 CLI 命令**；控制在 15-20 轮内完成，最多 50 轮）。预算上限 $0.8。
+
+  今晚改动（已提交在 main）：
+  - #14/#15/#16 context 调度：models.yaml 支持 cacheHitRatio (d，默认 1/50) 与 cacheWritePremium；paybackTurns 公式按 d 缩放 + write premium；payback guard 优先于 forceAt（forceAt 不满足 payback 不压缩，只有 hardAt 无条件压缩）；无 user 消息会话不压缩并在 context.checked 记录 reason:"no-user-turn-groups"。
+  - #8 Anthropic provider：@ai-sdk/anthropic，provider: anthropic，ANTHROPIC_API_KEY，models.yaml 示例。
+  - #11 eval live smoke：matrix-smoke-live.yaml、`likewater eval run --matrix ... --out ... --max-usd N` 成本护栏、报告 source: fake|live。
+  - #4 逐工具审批：runtime onToolApproval 回调，TUI 逐工具 y/N、--auto/--allow-irreversible/LW_TUI_AUTO_APPROVE、LW_TUI_APPROVAL（不再只是整次运行前确认）。
+  - #5 Phase B ACP client：`likewater run --text ... --acp "<agent command>"` / delegate，外部 ACP agent 委派、权限 allow/deny、超时取消、映射 trace/result；Phase A `likewater acp` 仍在。
+  - #10 价格/延迟反馈：价格 override/夜间折扣配置、pricing version/source 记录、观测延迟 p95 回填与使用；相关 CLI 命令按实际 README/代码写（可 grep packages/cli/src/index.ts 的 help/命令名确认，不要猜）。
+  - #12 tasksets：新增 tasksets/extended-v1（5 个更大任务）与 docs/tasksets.md 编写规范。
+  - #9 run_command 隔离：isolation none|container（Docker 后端、挂载 workspace 到 /workspace、默认 --network none、探测/回退、trace tool.called.isolation）；Docker 需要用户有 docker 权限（本机用 sg docker），本地镜像 node:22，Docker Hub 直连不可用；README 写清环境要求/配置示例/安全边界。
+  - 可靠性后续：默认 connect timeout 不再封顶 60s（默认与 timeoutMs 一致，LW_MODEL_CONNECT_TIMEOUT_MS 仍可显式设置），README 对应说明更新。
+  - 当前测试数：约 412 passed（另有 5 个 Docker 集成测试在无 Docker 权限的环境会 skip；有 Docker 时运行通过）。README 中测试数/覆盖描述更新一致。
+
+  步骤：
+  1. 先读当前 README.md 和 `git log --oneline -15` 了解今晚变更；可用 grep 查 packages/cli/src/index.ts 的新命令/参数名称（如 --acp、--max-usd、--isolation 等）确保文档命令准确；不要读 docs/selfdev 大文件、不要全仓 grep、不要逐条运行验证命令。
+  2. 用 edit_file/write_file 更新 README.md：补充/修正上述章节（配置/models.yaml、context、provider、eval、TUI 审批、ACP client、pricing/latency、tasksets、isolation/Docker、可靠性 timeout、测试数、已知限制），保持现有结构、安装与运行指导仍然完整可行；不要删掉已有正确内容或编造不存在参数。
+  3. 只运行一次 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 确认全绿（约 412 tests；Docker 测试在无权限时可能 skip 属正常）。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 0.8
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

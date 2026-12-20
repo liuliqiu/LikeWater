@@ -15,9 +15,10 @@
 - **ACP client（Phase B）**：`likewater run --text "<任务>" --acp "<外部 agent 命令>"`（或 `likewater delegate --acp ... --text ...`，亦可用 `LW_ACP_COMMAND`）作为 ACP client 启动外部 agent 子进程，走 initialize / session/new / session/prompt，接收 `session/update` 流（答案 + 工具调用/diff 摘要），自动应答 `session/request_permission`（默认 allow_once，`--acp-deny-permission` 拒绝），并产出 LikeWater trace + 报告 + `runs/<traceId>/result.json`。
 - **个人配置目录**：`config init` 创建 `$XDG_CONFIG_HOME/likewater/`（Windows 为 `%APPDATA%\likewater\`）下的 `config.yaml` + `credentials.env`（0600），凭据合并优先级与 `--config`、`models list` 来源列。
 - **模型调用可靠性**：重试/指数退避/超时/错误翻译/按 provider 熔断、`LW_MODEL_*` 环境变量、trace 中的 `model.retry` 事件。
-- **可观测性与上下文**：`likewater stats` 本地 trace 统计、估算器非零基线（未提供 modelConfig 时使用 kind 基线 + 默认价格/延迟）、`context_tool` 上下文压缩/检索/驱逐（`--context-mode on`）。
+- **可观测性与上下文**：`likewater stats` 本地 trace 统计、估算器非零基线（未提供 modelConfig 时使用 kind 基线 + 默认价格/延迟）、`context_tool` 上下文压缩/检索/驱逐（`--context-mode on`，支持模型级 `cacheHitRatio`/`cacheWritePremium` 回本调度）。
+- **价格与延迟反馈**：`data/pricing-override.yaml`（或 `--pricing-override <file>`）价格覆盖/夜间折扣配置，`models.yaml` 支持 `pricing.override`/`costOverride`/`nightDiscount`/`pricingVersion`；实际生效价格来源/版本记录到 `model.called`/报告/`run.finished`；从 trace 回填观测延迟 p95（`data/observed-latency.json`）并在路由/估计/`models list` 中使用（`likewater models refresh`、`likewater calibration refresh`）。
 - **命令执行隔离**：`run_command` 支持 Docker 容器后端（`isolation: container`，`--isolation none|container` / `LW_ISOLATION` / 根 `isolation.yaml` / 任务级 `isolation`），默认 `none` 保持原有本地执行；容器挂载 workspace、禁用网络、非 root、只读约束清理、超时销毁容器，并在 `tool.called` trace 中记录实际 `isolation`（`none|container|fallback`）。
-- **测试**：331 个 vitest 测试（单测 + FakeModel 集成 + cassette 回放 + e2e）。
+- **测试**：约 412 个 vitest 测试（单测 + FakeModel 集成 + cassette 回放 + e2e）；另有 5 个 Docker 容器隔离集成测试，在无 Docker 权限或缺少本地镜像的环境自动 skip，有 Docker 时运行通过。
 
 尚未实现：
 
@@ -38,6 +39,7 @@
 - [ACP（Agent Client Protocol）](#acpagent-client-protocol)
 - [context_tool](#context_tool)
 - [run_command 隔离（Docker 容器后端）](#run_command-隔离docker-容器后端)
+- [价格与延迟反馈](#价格与延迟反馈)
 - [自定义工具、harness 与评测](#自定义工具harness-与评测)
 - [架构与包结构](#架构与包结构)
 - [开发与测试](#开发与测试)
@@ -163,13 +165,19 @@ likewater models list
 
 `models.yaml` 中已注释的 `anthropic` provider / Claude 模型示例可直接取消注释启用；引用未在 `providers:` 中定义且非内置（`openai-compatible` / `anthropic` / `fake`）的 provider 会被 zod 校验报清晰错误。
 
-每个模型还可配 `contextWindow`、`maxOutputTokens`、`costPerMTok{in,out}`、`capabilities{tools,structuredOutput}`、`latencyP95Ms`、`tier`、`notes`。查看模型与凭据状态：
+每个模型还可配 `contextWindow`、`maxOutputTokens`、`costPerMTok{in,out}`、`capabilities{tools,structuredOutput}`、`latencyP95Ms`、`tier`、`notes`，以及：
+
+- 上下文缓存定价（供 context 调度回本计算）：`cacheHitRatio`（d，缓存命中价/未命中价，默认 `1/50`）、`cacheWritePremium`（w，显式缓存写入溢价，默认 `0`）；示例见 `models/models.yaml` 中 `strong-a`（0.02/0）与 `cheap-b`（0.2/0）。
+- 价格覆盖与反馈：`costOverride{in,out}`、`pricing: { override{in,out}, nightDiscount{start,end,factor,timezone?}, version }`、`pricingVersion`、`nightDiscount{start,end,factor,timezone?}`（详见下文“价格与延迟反馈”）。
+- 模型调用可靠性：`retryMaxAttempts`、`timeoutMs`、`connectTimeoutMs`、`circuitBreakerFailureThreshold`、`circuitBreakerCooldownMs`。
+
+查看模型与凭据状态：
 
 ```sh
 likewater models list
 ```
 
-输出每个模型的 id、tier、provider、服务商模型名、凭据是否齐全（`ready`/`missing`）、缺失的 env 名以及 `source` 凭据来源列（`flag/--config`、`project .likewater/.env`、`root .env`、`personal config`、`process env`，不打印 key；多个来源都用 `+` 连接）。缺凭据不会崩溃：路由与评测自动剔除不可用模型并向 stderr 打警告；只有全部模型都不可用时才报错。`LW_FAKE_MODEL=1` 演示模式不需要任何凭据。
+输出每个模型的 id、tier、provider、服务商模型名、凭据是否齐全（`ready`/`missing`）、缺失的 env 名、`source` 凭据来源列（`flag/--config`、`project .likewater/.env`、`root .env`、`personal config`、`process env`，不打印 key；多个来源都用 `+` 连接）、`latencyP95Ms`、`observedP95Ms`（来自 trace 的观测样本数与 p95，样本不足时标注 `static fallback`）与 `pricing` 列（如 `2026-12 override night×0.5 $0.5/$1`，显示生效价格版本、来源 `override`/`base`、夜间折扣与最终单价）。`likewater models list [--pricing-override <file>]` 可指定临时 override 文件。缺凭据不会崩溃：路由与评测自动剔除不可用模型并向 stderr 打警告；只有全部模型都不可用时才报错。`LW_FAKE_MODEL=1` 演示模式不需要任何凭据。
 
 ### 模型调用可靠性（重试 / 超时 / 熔断）
 
@@ -191,6 +199,70 @@ likewater models list
 - 单次尝试超过 `timeoutMs` 会中止底层请求并抛出 `code: "timeout"` 的 `ModelHttpError`（消息含 `timed out after <timeoutMs>ms`）；调用方 `AbortSignal` 取消会立即中止且不计入熔断失败。
 - 非流式 `generateText`/`generateObject` 可能直到模型生成结束才收到响应头，因此 `connectTimeoutMs` 默认等于 `timeoutMs`（不再封顶 60s）。长生成任务通常只需提高 `LW_MODEL_TIMEOUT_MS`（或模型配置 `timeoutMs`）；`timeoutMs` 仍是单次尝试的总上限，除非确实需要更短的连接超时，再显式设置 `LW_MODEL_CONNECT_TIMEOUT_MS`（或 `connectTimeoutMs`）。
 - 熔断按 provider（`provider:baseUrlEnv`）共享：连续失败达到阈值后快速失败，错误 `code` 为 `circuit_open`，不发请求；冷却后进入半开态放行单个探测请求，成功则复位，失败则重新计时。
+
+## 价格与延迟反馈
+
+LikeWater 支持在不改代码的前提下修正模型价格（含分时夜间折扣），记录价格来源/版本，并用本地 trace 的观测延迟 p95 回填模型延迟用于路由、估计与展示。
+
+### 价格覆盖与夜间折扣
+
+有效单价解析优先级（高 → 低）：
+
+1. **外部价格覆盖文件**（默认 `<root>/data/pricing-override.yaml`，可用 `likewater models list --pricing-override <file>` 或全局/相关命令传入 `--pricing-override <file>` 指定）；
+2. `models.yaml` 中的 `pricing.override` 或简写 `costOverride`；
+3. `models.yaml` 中的 `costPerMTok`。
+
+在生效的基础价上再应用夜间折扣（`nightDiscount`），优先级为：外部覆盖条目 → 模型顶层 `nightDiscount` → `model.pricing.nightDiscount`。`factor` 同时乘输入/输出价（如 `0.5` = 半价）；时间窗 `start`/`end` 为 `HH:MM`（24 小时制，可跨午夜如 `22:00`–`08:00`，`start === end` 表示全天生效），按 `timezone`（IANA 名称，缺省 UTC）判断；边界为左闭右开 `[start, end)`。
+
+`models.yaml` 示例：
+
+```yaml
+models:
+  - id: strong-a
+    # ... provider/model/costPerMTok ...
+    pricingVersion: "2026-12" # 记录到 trace/报告，便于审计
+    nightDiscount: { start: "22:00", end: "08:00", factor: 0.5, timezone: Asia/Shanghai }
+    # 或等价的结构化写法：
+    # pricing:
+    #   override: { in: 0.25, out: 1.0 }
+    #   nightDiscount: { start: "22:00", end: "08:00", factor: 0.5 }
+    #   version: "2026-12"
+```
+
+外部覆盖文件 `<root>/data/pricing-override.yaml`（缺失时不生效；已 gitignore）：
+
+```yaml
+version: "override-2026-12" # 省略时用文件内容短哈希 sha256:<12位> 作为版本
+updatedAt: "2026-12-21T00:00:00Z" # 可选
+source: manual # 可选
+models:
+  strong-a:
+    costPerMTok: { in: 0.25, out: 1.0 } # 也接受 costOverride / override / 扁平 { in, out }
+    nightDiscount: { start: "22:00", end: "08:00", factor: 0.5, timezone: UTC }
+    version: "override-strong-a-v2" # 可选，单模型版本标签
+```
+
+**价格来源/版本记录**：每次真实/假模型调用的 `model.called` 事件带 `pricing`（`{ source: "models.yaml" | "override-file", version, costPerMTok, baseCostPerMTok, overrideApplied, nightDiscountApplied, nightDiscountFactor }`，旧 trace 可缺省）；`report.pricing` 与 `data/reports.jsonl` 记录本次成本核算所用的生效价格元数据；`run.finished` 带 `pricingVersion`（本次运行最后一次模型调用的价格版本）。
+
+相关命令：
+
+```sh
+# 查看生效价格（版本/来源/夜间折扣/最终单价）与延迟
+likewater models list [--pricing-override <file>]
+
+# 从 trace 回填观测延迟，并把当前 models.yaml 价格镜像为 data/pricing-override.yaml 快照
+likewater models refresh [--pricing-version "2026-12"]
+# 校验指定的覆盖文件并打印生效版本（不生成新文件）
+likewater models refresh --pricing-override data/pricing-override.yaml
+```
+
+说明：不传 `--pricing-override` 时 `models refresh` 总是先刷新观测延迟，再从 `models.yaml` 生成默认路径 `data/pricing-override.yaml`，版本默认为 `manual-<ISO 时间>`（可用 `--pricing-version <label>` 指定；`--from-traces` 只刷新延迟，价格快照仍镜像 `models.yaml`）。传了 `--pricing-override <file>` 时只校验该文件并打印生效版本映射，不会写文件；文件不存在会报错。
+
+### 观测延迟 p95 回填与使用
+
+- 采样来源：本地 `traces/<date>/*.jsonl` 中每个 `model.called` 的 `latencyMs`（若有 trace 存在 `model` 信息但无 `model.called` 样本，则用 `run.finished.latencyMs` 兜底），按模型聚合样本数、平均与 p95，写入 `<root>/data/observed-latency.json`（`generatedAt`、`minSamples`、`models[modelId] = { samples, p95LatencyMs, meanLatencyMs, updatedAt, source: "traces" }`）。
+- 使用门槛：`minSamples` 默认 **3**（`MIN_OBSERVED_LATENCY_SAMPLES`）。样本数 ≥ 门槛时，路由与估算使用观测 p95（估计器 reasons 会追加 `latency-source:observed(p95=...,n=...)`），`models list` 的 `latencyP95Ms` 后带 `*` 标记；不足门槛时回退到模型静态 `latencyP95Ms`（再缺省为 5000ms），`models list` 的 `observedP95Ms` 列会显示样本数与 `static fallback`。
+- 刷新时机：每次非 dry-run 运行结束（`Pipeline` 在重算评分或延迟运行后都会调用 `refreshObservedLatency`）；`score recompute`、`likewater calibration refresh` 与 `likewater models refresh` 也会刷新并落盘 `data/observed-latency.json`。`calibration refresh` 只做延迟回填并打印各模型 `samples/p95/mean`（无 trace 样本时提示 `No model.called latency samples found in traces yet.`）。
 
 ## 快速开始
 
@@ -248,8 +320,10 @@ turns: 3
 | `likewater score recompute [--from data/reports.jsonl]`                                                                                                                                              | 从报告聚合重算 `data/scores/models.json` 与 `data/calibration.json`                                                                                                           |
 | `likewater score show [--task-class k]`                                                                                                                                                              | 查看模型评分表（static/measured/blended）                                                                                                                                     |
 | `likewater calibration show [--kind k]`                                                                                                                                                              | 查看按任务 kind 的难度/成本/延迟校准误差                                                                                                                                      |
+| `likewater calibration refresh`                                                                                                                                                                      | 从本地 trace 回填观测延迟 p95 到 `data/observed-latency.json` 并打印各模型 samples/p95/mean                                                                                   |
 | `likewater stats [--since <7d\|24h\|ISO date>] [--by model\|kind\|day] [--json]`                                                                                                                     | 本地 trace 统计：runs/成功失败中止/成功率、tokens、costUsd、latency 平均与 p95；`--by` 分组；`--json` 纯 JSON；无数据友好提示（不发起任何模型调用）                           |
-| `likewater models list`                                                                                                                                                                              | 列出模型及其凭据状态、缺失 env、凭据来源（source）                                                                                                                            |
+| `likewater models list [--pricing-override <file>]`                                                                                                                                                  | 列出模型及其凭据状态、缺失 env、凭据来源（source）、静态/观测延迟 p95 与生效价格（版本/来源/夜间折扣/单价）                                                                   |
+| `likewater models refresh [--from-traces] [--pricing-override <file>] [--pricing-version <label>]`                                                                                                   | 刷新观测延迟并生成/校验 `data/pricing-override.yaml` 价格覆盖快照（`--pricing-override <file>` 时只校验该文件）                                                               |
 | `likewater config init`                                                                                                                                                                              | 创建个人配置目录（`$XDG_CONFIG_HOME/likewater/` 或 `%APPDATA%\likewater\`）：`config.yaml` + `credentials.env`（0600），可重复运行                                            |
 | `likewater harness list`                                                                                                                                                                             | 列出 harness 库（id、version、level、createdBy、target）                                                                                                                      |
 | `likewater harness show <id[@version]>`                                                                                                                                                              | 查看编译后的 harness spec、slots 与允许的工具                                                                                                                                 |
@@ -711,12 +785,12 @@ data/ traces/ runs/ results/         # 运行产物（gitignore）
 关键落点：
 
 - 契约：`packages/core/src/schema.ts`；trace 读写：`packages/core/src/trace.ts`
-- 工具与路径越界拒绝：`packages/core/src/tools.ts`；verifier：`packages/core/src/verifier.ts`
-- Runtime（预算、升级、不可逆 human、trace/落盘）：`packages/core/src/runtime.ts`
-- 上下文压缩：`packages/core/src/context/`
-- 模型适配：`packages/models/src/{ai-sdk.ts,fake.ts,cassette.ts,config.ts,factory.ts}`
+- 工具与路径越界拒绝：`packages/core/src/tools.ts`；隔离：`packages/core/src/isolation.ts`；verifier：`packages/core/src/verifier.ts`
+- Runtime（预算、升级、不可逆 human、逐工具审批、trace/落盘）：`packages/core/src/runtime.ts`
+- 上下文压缩与调度：`packages/core/src/context/`
+- 模型适配：`packages/models/src/{ai-sdk.ts,fake.ts,cassette.ts,config.ts,factory.ts}`；价格解析/覆盖/夜间折扣：`packages/models/src/pricing.ts`
 - Harness 编译/库：`packages/harness/src/{compiler.ts,library.ts}`；模板在 `harnesses/`
-- Estimator/Router/Reporter：`packages/meta/src/{estimator.ts,router.ts,reporter.ts}`
+- Estimator/Router/Reporter：`packages/meta/src/{estimator.ts,router.ts,reporter.ts}`；观测延迟回填：`packages/meta/src/latency.ts`
 - 评分与校准：`packages/meta/src/scoring.ts`；静态分：`packages/meta/src/benchmarks.ts`
 - 矩阵评测：`packages/eval/src/{taskset.ts,runner.ts}`
 - CLI：`packages/cli/src/index.ts`；会话存储：`packages/cli/src/sessions.ts`；后台：`packages/cli/src/background.ts`；REPL：`packages/cli/src/repl.ts`；fork/btw：`packages/cli/src/{fork.ts,btw.ts}`；ACP：`packages/cli/src/acp.ts`（Phase A agent）与 `packages/cli/src/acp-client.ts`（Phase B client）
@@ -728,7 +802,8 @@ data/ traces/ runs/ results/         # 运行产物（gitignore）
 - 会话：`<LW_HOME or ~/.likewater>/sessions/<id>/`（`session.json`、`trace.jsonl`、`summary.md`、`report.json`、`workspace/`、后台 `status.json`/`result.json`/`run.log`、`btw.jsonl`）
 - 复盘/估计对照：`data/reports.jsonl`、`data/estimates.jsonl`
 - 评分/校准缓存：`data/scores/models.json`、`data/calibration.json`（均可从 reports.jsonl 重算）
-- 评测报告：`results/<name>/report.md`、`results/<name>/report.json`
+- 价格与延迟反馈：`data/pricing-override.yaml`（价格覆盖/夜间折扣，可由 `models refresh` 生成）、`data/observed-latency.json`（从 trace 回填的观测延迟 p95，均 gitignore）
+- 评测报告：`results/<name>/report.md`、`results/<name>/report.json`（含 `source: fake|live` 与 `costGuard`）
 
 ## 开发与测试
 
@@ -742,7 +817,7 @@ pnpm typecheck                   # 全部包 + 根 tsconfig 类型检查
 pnpm verify                      # build + test + typecheck + biome check 一条龙
 ```
 
-当前共 400+ 个 vitest 测试（含真实 Docker 容器隔离集成测试，Docker/镜像缺失时自动 skip），覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、run_command 隔离（none/container/fallback、Docker argv、探测、超时清理、trace isolation）、自定义工具加载、runtime 逐工具审批允许/拒绝、context_tool 压缩/检索/驱逐、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter（OpenAI-compatible 与 Anthropic）本地 mock 服务与 cassette 回放、taskset 参考解、eval 矩阵、CLI init/REPL/会话/后台/fork/btw/stats、ACP agent（stdio JSON-RPC、帧解析、session 生命周期/取消/权限）、ACP client/delegate（外部 mock agent 的 answer/工具 diff/权限 allow/deny/超时/取消/协议错误）、个人配置 `config init`/凭据优先级/`--config` 与 `models list`。
+当前共约 **412** 个 vitest 测试（另有 5 个真实 Docker 容器隔离集成测试：无 Docker 权限或缺少本地 `node:22` 镜像时自动 skip，有 Docker 时运行通过），覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、run_command 隔离（none/container/fallback、Docker argv、探测、超时清理、trace isolation，真实 Docker 集成测试）、自定义工具加载、runtime 逐工具审批允许/拒绝、context_tool 压缩/检索/驱逐（cacheHitRatio/cacheWritePremium、payback 优先于 forceAt、无 user 消息 `no-user-turn-groups`）、价格覆盖/夜间折扣与价格来源版本记录、观测延迟 p95 回填与使用、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter（OpenAI-compatible 与 Anthropic）本地 mock 服务与 cassette 回放、taskset 参考解（core-v0 与 extended-v1）、eval 矩阵与 `--max-usd` 成本护栏、CLI init/REPL/会话/后台/fork/btw/stats、ACP agent（stdio JSON-RPC、帧解析、session 生命周期/取消/权限）、ACP client/delegate（外部 mock agent 的 answer/工具 diff/权限 allow/deny/超时/取消/协议错误）、个人配置 `config init`/凭据优先级/`--config` 与 `models list`。
 
 ## 已知限制
 
@@ -752,4 +827,5 @@ pnpm verify                      # build + test + typecheck + biome check 一条
 
 - 小模型打分路由、harness 动态生成、Web UI 未做；run_command 隔离仅支持 Docker 容器后端（无 bwrap/namespace 后端）。
 - TUI 已支持 runtime 逐工具审批（`onToolApproval`，`edit_file`/`write_file`/`run_command` 等逐个 y/N，拒绝记 `tool.rejected` reason `user-denied`）；普通 `run` 命令默认不传该回调，ACP 仍只在不可逆任务前确认。
+- 价格/延迟反馈基于配置与本地 trace 估算：`pricing-override.yaml` 与 `nightDiscount` 需手工维护（`models refresh` 仅镜像 `models.yaml` 当前价格），观测延迟 p95 仅来自本地 trace、样本 ≥ 3 才覆盖静态值；`--max-usd` 护栏基于预估 + 实际累计，单次 run 仍可能超出预估。
 - FakeModel 矩阵数据不是真实模型效果。
