@@ -128,7 +128,7 @@ export function summarizeTrace(events: TraceEvent[]): string {
         case "budget.exceeded":
           return `${base} ${event.kind} actual=${event.actual} limit=${event.limit}`;
         case "context.checked":
-          return `${base} ratio=${event.ratio} threshold=${event.threshold} probability=${event.probability} rolled=${event.rolled} paybackOk=${event.paybackOk}`;
+          return `${base} ratio=${event.ratio} threshold=${event.threshold} probability=${event.probability} rolled=${event.rolled} paybackOk=${event.paybackOk}${event.cacheHitRatio !== undefined ? ` d=${event.cacheHitRatio}` : ""}${event.cacheWritePremium !== undefined ? ` w=${event.cacheWritePremium}` : ""}${event.reason ? ` reason=${event.reason}` : ""}`;
         case "context.compacted":
           return `${base} groups=${event.groups.join(",")} chunks=${event.chunks} ratio=${event.ratio} reason=${event.reason}`;
         case "context.queried":

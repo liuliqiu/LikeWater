@@ -4,7 +4,11 @@ import { z } from "zod";
 import { loadYamlFile } from "../config.js";
 import { DEFAULT_ENTITY_PATTERNS } from "./chunker.js";
 import type { ContextManagerConfig } from "./manager.js";
-import type { SchedulerConfig } from "./scheduler.js";
+import {
+  DEFAULT_CACHE_HIT_RATIO,
+  DEFAULT_CACHE_WRITE_PREMIUM,
+  type SchedulerConfig,
+} from "./scheduler.js";
 
 function isValidRegex(pattern: string): boolean {
   try {
@@ -109,6 +113,8 @@ export function toSchedulerConfig(config: ContextConfig): Partial<SchedulerConfi
     largeGroupThreshold: config.largeGroupThreshold,
     keepRecentTurnGroups: config.keepRecentTurnGroups,
     cooldownTurns: config.cooldownTurns,
+    cacheHitRatio: DEFAULT_CACHE_HIT_RATIO,
+    cacheWritePremium: DEFAULT_CACHE_WRITE_PREMIUM,
   };
 }
 

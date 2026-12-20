@@ -44,7 +44,56 @@ describe("payback", () => {
       keepRecentTurnGroups: 2,
       cooldownTurns: 3,
       paybackR: 1.5,
+      cacheHitRatio: 1 / 50,
+      cacheWritePremium: 0,
     });
+  });
+
+  it("scales payback turns by cache-hit ratio d (issue #14 formula)", () => {
+    // r * (1 - d) / (d * (1 - u)) with r = 1.5, u = 0.5.
+    const ratios: Array<[number, number]> = [
+      [1 / 50, 147],
+      [1 / 20, 57],
+      [1 / 10, 27],
+      [1 / 5, 12],
+      [1 / 2, 3],
+    ];
+    for (const [d, expected] of ratios) {
+      expect(paybackTurns(0.5, 1.5, d)).toBeCloseTo(expected);
+    }
+    // u >= 1 or invalid d still returns Infinity.
+    expect(paybackTurns(1, 1.5, 1 / 2)).toBe(Infinity);
+    expect(paybackTurns(0.5, 1.5, 0)).toBe(Infinity);
+    // Higher d pays back sooner: 50 remaining turns pass at d=1/2, fail at d=1/50.
+    expect(paybackOk(50, 0.5, 1.5, 1 / 2)).toBe(true);
+    expect(paybackOk(50, 0.5, 1.5, 1 / 50)).toBe(false);
+  });
+
+  it("folds the cache-write premium w into the payback guard", () => {
+    // u=0.5, d=1/50: base payback = 147 turns; with w=0.25 (effective r=1.75)
+    // payback = 171.5 turns. 160 remaining turns pass without w, fail with w.
+    const base = new ContextScheduler({}, () => 0).decide({
+      turn: 40,
+      estInputTokens: 50_000,
+      contextWindow: WINDOW,
+      expectedTurns: 200,
+      groups: [makeGroup(0, 1000), makeGroup(1, 1000), makeGroup(2, 1000), makeGroup(3, 1000)],
+      u: 0.5,
+    });
+    expect(base.paybackOk).toBe(true);
+
+    const withPremium = new ContextScheduler({ cacheWritePremium: 0.25 }, () => 0).decide({
+      turn: 40,
+      estInputTokens: 50_000,
+      contextWindow: WINDOW,
+      expectedTurns: 200,
+      groups: [makeGroup(0, 1000), makeGroup(1, 1000), makeGroup(2, 1000), makeGroup(3, 1000)],
+      u: 0.5,
+    });
+    expect(withPremium.paybackOk).toBe(false);
+    expect(withPremium.action).toBe("none");
+    expect(withPremium.probability).toBe(0);
+    expect(withPremium.cacheWritePremium).toBe(0.25);
   });
 });
 
@@ -95,7 +144,8 @@ describe("ContextScheduler", () => {
       turn: 1,
       estInputTokens: 81_000,
       contextWindow: WINDOW,
-      expectedTurns: 100,
+      // 199 remaining turns >= 147 payback turns, so forceAt is not blocked.
+      expectedTurns: 200,
       groups,
       u: 0.5,
     });
@@ -151,7 +201,7 @@ describe("ContextScheduler", () => {
       turn: 10,
       estInputTokens: 81_000,
       contextWindow: WINDOW,
-      expectedTurns: 100,
+      expectedTurns: 200,
       groups,
       u: 0.5,
     });
@@ -162,7 +212,7 @@ describe("ContextScheduler", () => {
         turn,
         estInputTokens: 50_000,
         contextWindow: WINDOW,
-        expectedTurns: 100,
+        expectedTurns: 200,
         groups,
         u: 0.5,
       });
@@ -175,11 +225,94 @@ describe("ContextScheduler", () => {
       turn: 13,
       estInputTokens: 65_000,
       contextWindow: WINDOW,
-      expectedTurns: 100,
+      expectedTurns: 200,
       groups,
       u: 0.5,
     });
     expect(afterCooldown.reason).not.toBe("cooldown");
+  });
+
+  it("uses cacheHitRatio to gate decisions and scale probability (issue #14)", () => {
+    const args = {
+      turn: 50,
+      estInputTokens: 50_000,
+      contextWindow: WINDOW,
+      expectedTurns: 100,
+      groups,
+      u: 0.5,
+    };
+    // nRemaining=50: payback fails at d=1/50 (needs 147) but passes at d=1/2 (needs 3).
+    const smallCache = new ContextScheduler({ cacheHitRatio: 1 / 50 }, () => 0).decide(args);
+    expect(smallCache.paybackOk).toBe(false);
+    expect(smallCache.action).toBe("none");
+    expect(smallCache.probability).toBe(0);
+    expect(smallCache.reason).toBe("payback");
+    expect(smallCache.cacheHitRatio).toBe(1 / 50);
+
+    const largeCache = new ContextScheduler({ cacheHitRatio: 1 / 2 }, () => 0).decide(args);
+    expect(largeCache.paybackOk).toBe(true);
+    expect(largeCache.action).toBe("compact");
+    expect(largeCache.cacheHitRatio).toBe(1 / 2);
+  });
+
+  it("raises the probabilistic benefit when cache hits are expensive (d)", () => {
+    const args = {
+      turn: 1,
+      estInputTokens: 50_000,
+      contextWindow: WINDOW,
+      // Payback satisfied at all d values (199 >= 147) so probability is non-zero.
+      expectedTurns: 200,
+      groups,
+      u: 0.5,
+    };
+    const lowD = new ContextScheduler({ cacheHitRatio: 1 / 50 }, () => 0.99).decide(args);
+    const midD = new ContextScheduler({ cacheHitRatio: 1 / 10 }, () => 0.99).decide(args);
+    const highD = new ContextScheduler({ cacheHitRatio: 1 / 2 }, () => 0.99).decide(args);
+    expect(lowD.probability).toBeGreaterThan(0);
+    expect(midD.probability).toBeGreaterThan(lowD.probability);
+    expect(highD.probability).toBeGreaterThanOrEqual(midD.probability);
+  });
+
+  it("lets payback guard override forceAt, but hardAt overrides payback (issue #15)", () => {
+    // ratio 0.82 >= forceAt(0.8) but < hardAt(0.95); nRemaining=2, u=0.9 -> payback fails.
+    const blocked = new ContextScheduler({}, () => 0).decide({
+      turn: 98,
+      estInputTokens: 82_000,
+      contextWindow: WINDOW,
+      expectedTurns: 100,
+      groups,
+      u: 0.9,
+    });
+    expect(blocked.action).toBe("none");
+    expect(blocked.probability).toBe(0);
+    expect(blocked.rolled).toBe(true);
+
+    // Same ratio but payback satisfied -> forced, p=1.
+    const allowed = new ContextScheduler({}, () => 0.99).decide({
+      turn: 1,
+      estInputTokens: 82_000,
+      contextWindow: WINDOW,
+      // 199 remaining turns >= 147 payback turns at u=0.5 / d=1/50.
+      expectedTurns: 200,
+      groups,
+      u: 0.5,
+    });
+    expect(allowed.action).toBe("compact");
+    expect(allowed.reason).toBe("forced");
+    expect(allowed.probability).toBe(1);
+
+    // ratio >= hardAt compacts even when payback fails.
+    const hard = new ContextScheduler({}, () => 0).decide({
+      turn: 98,
+      estInputTokens: 96_000,
+      contextWindow: WINDOW,
+      expectedTurns: 100,
+      groups,
+      u: 0.9,
+    });
+    expect(hard.action).toBe("compact");
+    expect(hard.reason).toBe("hard");
+    expect(hard.paybackOk).toBe(false);
   });
 
   it("compacts unconditionally above hardAt even when payback fails", () => {

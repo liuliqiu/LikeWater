@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { REPO_ROOT } from "../../../tests/helpers/temp-root.js";
 import {
   allModelsUnavailableMessage,
+  DEFAULT_CACHE_HIT_RATIO,
+  DEFAULT_CACHE_WRITE_PREMIUM,
   getModelAvailability,
   loadModelsConfig,
   ModelsConfigSchema,
@@ -59,6 +61,38 @@ models:
     model: legacy-chat
     costPerMTok: { in: 1, out: 2 }
 `;
+
+describe("model cache pricing config", () => {
+  it("defaults cacheHitRatio to 1/50 and cacheWritePremium to 0 when omitted", () => {
+    expect(DEFAULT_CACHE_HIT_RATIO).toBe(1 / 50);
+    expect(DEFAULT_CACHE_WRITE_PREMIUM).toBe(0);
+    const config = loadModelsConfig(writeYaml(LEGACY_YAML));
+    expect(config.models[0]?.cacheHitRatio).toBeUndefined();
+    expect(config.models[0]?.cacheWritePremium).toBeUndefined();
+    const picked = ModelsConfigSchema.parse({
+      models: [
+        {
+          id: "m",
+          model: "m",
+          costPerMTok: { in: 1, out: 2 },
+          cacheHitRatio: 0.1,
+          cacheWritePremium: 0.25,
+        },
+      ],
+    });
+    expect(picked.models[0]?.cacheHitRatio).toBe(0.1);
+    expect(picked.models[0]?.cacheWritePremium).toBe(0.25);
+  });
+
+  it("loads cacheHitRatio/cacheWritePremium from models/models.yaml", () => {
+    const config = loadModelsConfig(path.join(REPO_ROOT, "models", "models.yaml"));
+    const strong = config.models.find((model) => model.id === "strong-a")!;
+    expect(strong.cacheHitRatio).toBe(0.02);
+    expect(strong.cacheWritePremium).toBe(0);
+    const cheap = config.models.find((model) => model.id === "cheap-b")!;
+    expect(cheap.cacheHitRatio).toBe(0.2);
+  });
+});
 
 describe("models.yaml providers", () => {
   it("parses named providers, resolves model env vars, and rejects unknown provider refs", () => {

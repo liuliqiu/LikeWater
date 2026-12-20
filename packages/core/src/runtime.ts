@@ -91,12 +91,20 @@ function isEstimateOutput(result: EstimateResult): result is EstimateOutput {
   return typeof result === "object" && result !== null && "estimate" in result;
 }
 
+/** Cache pricing knobs resolved from the active model's ModelConfig. */
+export interface ModelCachePricing {
+  cacheHitRatio?: number;
+  cacheWritePremium?: number;
+}
+
 export interface RuntimeDeps {
   estimate: (ctx: EstimateContext) => Promise<EstimateResult> | EstimateResult;
   route: (ctx: RouteContext) => Promise<DispatchDecision> | DispatchDecision;
   loadHarness: (id: string) => CompiledHarnessView;
   report: (ctx: ReportContext) => Promise<ExecutionReport> | ExecutionReport;
   getAdapter: (modelId: string) => ModelAdapter;
+  /** Optional cache pricing lookup for the context scheduler (defaults to 1/50, 0). */
+  getModelCachePricing?: (modelId: string) => ModelCachePricing;
 }
 
 export interface RunTaskOptions {
@@ -490,10 +498,13 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
         ? (() => {
             const baseConfig = options.contextConfig ?? loadContextConfig(rootDir);
             const merged = mergeContextConfig(baseConfig, task.context ?? {});
+            const pricing = deps.getModelCachePricing?.(decision.modelId) ?? {};
             return new ContextManager({
               runDir,
               config: toContextManagerConfig(merged),
               schedulerConfig: toSchedulerConfig(merged),
+              cacheHitRatio: pricing.cacheHitRatio,
+              cacheWritePremium: pricing.cacheWritePremium,
               rng: undefined,
             });
           })()
@@ -712,6 +723,9 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
         groupCompressible: checked.groupCompressible,
         rolled: checked.rolled,
         paybackOk: checked.paybackOk,
+        cacheHitRatio: checked.cacheHitRatio,
+        cacheWritePremium: checked.cacheWritePremium,
+        reason: checked.reason,
       });
     }
     if (events.context_compacted) {

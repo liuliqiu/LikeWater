@@ -349,6 +349,12 @@ export const TraceEventSchema = z.discriminatedUnion("type", [
     groupCompressible: z.number(),
     rolled: z.boolean(),
     paybackOk: z.boolean(),
+    /** Cache-hit price ratio d = cache-hit price / miss price (default 1/50). */
+    cacheHitRatio: z.number().optional(),
+    /** Explicit cache-write premium w (relative to miss price; default 0). */
+    cacheWritePremium: z.number().optional(),
+    /** Scheduler reason when notable (e.g. "no-user-turn-groups", "payback"). */
+    reason: z.string().optional(),
   }),
   z.object({
     ...traceBase,

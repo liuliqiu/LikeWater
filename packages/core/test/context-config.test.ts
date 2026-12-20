@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanupTempRoot, createTempRoot } from "../../../tests/helpers/temp-root.js";
 import {
   ContextConfigSchema,
+  DEFAULT_CACHE_HIT_RATIO,
   DEFAULT_CONTEXT_CONFIG,
   DEFAULT_SCHEDULER_CONFIG,
   loadContextConfig,
@@ -48,6 +49,8 @@ describe("context config", () => {
       entityRegex: ["[A-Za-z_][A-Za-z0-9_]{2,}", "[\\w.]+\\.(?:ts|js|yaml|json)"],
     });
     expect(toSchedulerConfig(DEFAULT_CONTEXT_CONFIG)).toMatchObject({
+      cacheHitRatio: DEFAULT_SCHEDULER_CONFIG.cacheHitRatio,
+      cacheWritePremium: DEFAULT_SCHEDULER_CONFIG.cacheWritePremium,
       checkpoints: DEFAULT_SCHEDULER_CONFIG.checkpoints,
       forceAt: DEFAULT_SCHEDULER_CONFIG.forceAt,
       hardAt: DEFAULT_SCHEDULER_CONFIG.hardAt,
@@ -68,6 +71,12 @@ describe("context config", () => {
       queryTopK: 5,
       queryDefaultBudget: 1500,
     });
+  });
+
+  it("exposes the cache-hit ratio default (1/50)", () => {
+    expect(DEFAULT_CACHE_HIT_RATIO).toBe(1 / 50);
+    expect(DEFAULT_SCHEDULER_CONFIG.cacheHitRatio).toBe(1 / 50);
+    expect(DEFAULT_SCHEDULER_CONFIG.cacheWritePremium).toBe(0);
   });
 
   it("loads the repo-root context.yaml", () => {

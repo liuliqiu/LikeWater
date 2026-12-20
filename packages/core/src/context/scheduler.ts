@@ -1,12 +1,28 @@
 import type { TurnGroup } from "./types.js";
 
+/**
+ * Default cache-hit price ratio d = cache-hit price / miss price.
+ * 1/50 (0.02) matches DeepSeek and preserves the historical 49x payback factor.
+ * Typical values: DeepSeek ~1/50, OpenAI ~1/2, Claude ~1/10, Qwen implicit ~1/5.
+ */
+export const DEFAULT_CACHE_HIT_RATIO = 1 / 50;
+
+/**
+ * Default explicit cache-write premium w per cached token relative to the
+ * miss price. 0 means implicit caching / no write premium.
+ */
+export const DEFAULT_CACHE_WRITE_PREMIUM = 0;
+
 /** Tunable knobs for the context compression scheduler. */
 export interface SchedulerConfig {
   /** Ratios at which a probabilistic compression check happens. */
   checkpoints: number[];
-  /** Ratio at/above which compression is forced without rolling. */
+  /**
+   * Ratio at/above which, when a checkpoint is crossed, compression is
+   * strongly preferred. Still subject to the payback guard (see class docs).
+   */
   forceAt: number;
-  /** Ratio at/above which compression is unconditional. */
+  /** Ratio at/above which compression is unconditional (highest priority). */
   hardAt: number;
   /** Sigmoid scale on the context ratio. */
   sigmoidA: number;
@@ -24,6 +40,17 @@ export interface SchedulerConfig {
   cooldownTurns: number;
   /** Cache rebuild turns R used by the payback guard. */
   paybackR: number;
+  /**
+   * Cache-hit price ratio d = cache-hit price / miss price (0 < d <= 1).
+   * Defaults to 1/50. Populated from the active model's ModelConfig.
+   */
+  cacheHitRatio: number;
+  /**
+   * Explicit cache-write premium w (relative to the miss price per cached
+   * token). 5m TTL ~0.25, 1h TTL ~1.0, implicit caching 0.
+   * Populated from the active model's ModelConfig.
+   */
+  cacheWritePremium: number;
 }
 
 export type ContextSchedulerConfig = SchedulerConfig;
@@ -40,16 +67,33 @@ export const DEFAULT_SCHEDULER_CONFIG: SchedulerConfig = {
   keepRecentTurnGroups: 2,
   cooldownTurns: 3,
   paybackR: 1.5,
+  cacheHitRatio: DEFAULT_CACHE_HIT_RATIO,
+  cacheWritePremium: DEFAULT_CACHE_WRITE_PREMIUM,
 };
 
 /**
  * Turns needed to pay back a compression whose window has useful ratio `u`.
- * Returns Infinity when `u >= 1`.
+ *
+ * Formula: `r * (1 - d) / (d * (1 - u))` where `d` is the cache-hit price
+ * ratio (cache-hit price / miss price). At the default d = 1/50 this reduces
+ * to the historical `49 * r / (1 - u)`.
+ *
+ * Rationale: each turn saved costs `d` of a miss price, while compression
+ * removes `(1 - u)` of the prefix, so a higher `d` (expensive cache hits, e.g.
+ * OpenAI ~1/2) pays back much faster than a low `d` (DeepSeek ~1/50).
+ *
+ * Returns Infinity when `u >= 1` or when `d <= 0` (no cache discount).
  */
-export function paybackTurns(u: number, r: number = DEFAULT_SCHEDULER_CONFIG.paybackR): number {
+export function paybackTurns(
+  u: number,
+  r: number = DEFAULT_SCHEDULER_CONFIG.paybackR,
+  d: number = DEFAULT_SCHEDULER_CONFIG.cacheHitRatio,
+): number {
   if (u >= 1) return Infinity;
+  if (!(d > 0) || !Number.isFinite(d)) return Infinity;
+  if (d > 1) return 0;
   const useful = Math.max(0, u);
-  return (49 * r) / (1 - useful);
+  return (r * (1 - d)) / (d * (1 - useful));
 }
 
 /** True when `nRemaining` turns are enough to break even on compression. */
@@ -57,8 +101,9 @@ export function paybackOk(
   nRemaining: number,
   u: number,
   r: number = DEFAULT_SCHEDULER_CONFIG.paybackR,
+  d: number = DEFAULT_SCHEDULER_CONFIG.cacheHitRatio,
 ): boolean {
-  return nRemaining >= paybackTurns(u, r);
+  return nRemaining >= paybackTurns(u, r, d);
 }
 
 function sigmoid(x: number): number {
@@ -89,12 +134,34 @@ export interface SchedulerDecision {
   rolled: boolean;
   paybackOk: boolean;
   groupCompressible: number;
+  /** Cache-hit price ratio d used for this decision. */
+  cacheHitRatio: number;
+  /** Cache-write premium w used for this decision. */
+  cacheWritePremium: number;
   groupsToCompact?: TurnGroup[];
 }
 
 /**
  * Decides when context compression should run. Pure selection logic: it never
  * mutates turn groups and only returns which complete groups to compact.
+ *
+ * Decision priority (highest first):
+ *   1. Cooldown — no decision within `cooldownTurns` after the last one.
+ *   2. hardAt — `ratio >= hardAt` compacts unconditionally, even when the
+ *      payback guard is not satisfied (emergency).
+ *   3. Payback guard — even at/above `forceAt`, compression is skipped when
+ *      `paybackOk` is false (probability 0, reason "payback"). `forceAt` only
+ *      strengthens the decision (p = 1) once payback is satisfied.
+ *   4. forceAt — with a crossed checkpoint and satisfied payback, compacts
+ *      deterministically (p = 1, reason "forced").
+ *   5. Probabilistic sigmoid check — otherwise rolls `rng() < probability`.
+ *
+ * Cache pricing: the payback guard uses the active model's cache-hit ratio d
+ * and write premium w. The premium `w * P` (P = cached prefix price) is
+ * accounted for as `w` extra equivalent rebuild turns on top of `paybackR`,
+ * since both are proportional to the prefix size P. The sigmoid's benefit term
+ * is scaled by d relative to the 1/50 baseline so models with more expensive
+ * cache hits (higher d) favour compression more strongly.
  */
 export class ContextScheduler {
   readonly config: SchedulerConfig;
@@ -119,7 +186,13 @@ export class ContextScheduler {
     const nRemaining = Math.max(expectedTurns - turn, 1);
     const remainingFraction =
       expectedTurns > 0 ? clamp01(Math.max(expectedTurns - turn, 1) / expectedTurns) : 1;
-    const paybackSatisfied = paybackOk(nRemaining, u, cfg.paybackR);
+
+    const d = cfg.cacheHitRatio;
+    const w = cfg.cacheWritePremium;
+    // Explicit cache write premium w*P is proportional to the prefix price P;
+    // express it as w extra turns of cache rebuild cost on top of paybackR.
+    const effectiveRebuildTurns = cfg.paybackR + Math.max(0, w);
+    const paybackSatisfied = paybackOk(nRemaining, u, effectiveRebuildTurns, d);
 
     const compressibleGroups = this.selectCompressibleGroups(groups);
     const groupCompressible = compressibleGroups.reduce(
@@ -138,6 +211,8 @@ export class ContextScheduler {
       rolled: false,
       paybackOk: paybackSatisfied,
       groupCompressible,
+      cacheHitRatio: d,
+      cacheWritePremium: w,
     };
 
     // Cooldown after any previous decision.
@@ -145,7 +220,7 @@ export class ContextScheduler {
       return { ...baseDecision, action: "none", reason: "cooldown", probability: 0 };
     }
 
-    // Hard emergency threshold: compress unconditionally.
+    // Hard emergency threshold: compress unconditionally, ignoring payback.
     if (ratio >= cfg.hardAt) {
       this.lastDecisionTurn = turn;
       this.decided.add(cfg.hardAt);
@@ -184,7 +259,10 @@ export class ContextScheduler {
 
     const forced = threshold !== undefined && ratio >= cfg.forceAt;
 
-    if (forced) {
+    // Priority: hardAt (handled above) > payback > forceAt.
+    // forceAt only strengthens the decision to p=1 once payback is satisfied;
+    // when the payback guard fails, never compact here (probability stays 0).
+    if (forced && paybackSatisfied) {
       this.decided.add(threshold);
       this.lastDecisionTurn = turn;
       return {
@@ -197,10 +275,17 @@ export class ContextScheduler {
       };
     }
 
+    // Scale the compression benefit term by d relative to the 1/50 baseline:
+    // higher cache-hit prices mean keeping the cached prefix costs more, so
+    // compression is more attractive; lower d means cached tokens are cheap.
+    const baseline = DEFAULT_CACHE_HIT_RATIO;
+    const clampedD = Math.min(Math.max(d, 1e-6), 0.999999);
+    const benefitScale = (clampedD * (1 - baseline)) / (baseline * (1 - clampedD));
+
     const x =
       cfg.sigmoidA * (ratio - 0.5) -
       cfg.sigmoidB * remainingFraction +
-      cfg.sigmoidG * groupTerm +
+      cfg.sigmoidG * groupTerm * benefitScale +
       cfg.sigmoidC;
     let probability = clamp01(sigmoid(x));
     if (!paybackSatisfied) probability = 0;
@@ -229,7 +314,7 @@ export class ContextScheduler {
     return {
       ...baseDecision,
       action: "none",
-      reason: "not-rolled",
+      reason: paybackSatisfied ? "not-rolled" : "payback",
       threshold: effectiveThreshold,
       probability,
       rolled,
