@@ -1,0 +1,21 @@
+{
+  "task": "T1",
+  "traceId": "run-20261220181030-300e85",
+  "outcome": "success",
+  "turns": 19,
+  "tokens": {
+    "input": 588685,
+    "output": 5407
+  },
+  "costUsd": 0.172713,
+  "latencyMs": 558498,
+  "preEstimate": {
+    "source": "rules",
+    "difficulty": 4,
+    "expectedTurns": 23,
+    "expectedCostUsd": 0.174268,
+    "expectedLatencyMs": 230338
+  },
+  "verification": "pnpm build && pnpm -r test (412 passed); biome check clean",
+  "accepted": true
+}

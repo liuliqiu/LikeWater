@@ -1,0 +1,31 @@
+id: selfdev-20261221-connect-timeout-fix
+kind: code-fix
+difficulty: 2
+input: |
+  修复 LikeWater #7 留下的后续问题：非流式长生成时默认 connect timeout 60s 会误杀模型调用。最多 50 轮；**读必要文件后尽快动手**；不要全仓 grep、不要读 docs/selfdev 大文件；grep 限定 path；最后统一验证。预算上限 $0.8。
+
+  现状：`packages/models/src/ai-sdk.ts` 中 `connectTimeoutMs = config.connectTimeoutMs ?? connectEnv ?? Math.min(this.timeoutMs, 60_000)`。AI SDK 用非流式 generateText/generateObject（且 `generateText` 可能直到完整响应才返回/稳定收到响应），当模型生成超过 60s 时 reliableFetch 的连接计时器先触发，报 "timed out after 60000ms"；昨晚 2 次长任务因此失败（设置 LW_MODEL_TIMEOUT_MS=240000 仍被 connect 60s 卡住，还要设 LW_MODEL_CONNECT_TIMEOUT_MS）。同时 README 有说明需要同时提高两者。
+  要求：
+  1. 调整默认 connect timeout 语义/默认值：默认不再把 connectTimeoutMs 封顶在 60s；建议默认等于 timeoutMs（或仅在 timeoutMs 更小时取 timeoutMs；即 `config.connectTimeoutMs ?? connectEnv ?? this.timeoutMs`，必要时保留合理行为），并加注释说明非流式生成响应头可能很晚才到。`LW_MODEL_CONNECT_TIMEOUT_MS` 显式设置仍生效；单次 timeoutMs 仍总上限。
+  2. 更新/补充 `packages/models/test/reliability.test.ts` 等：默认 connectTimeoutMs 不再被 60s 封顶（例如 timeoutMs=300000 时默认 connect=300000，timeoutMs=5000 时 connect=5000）；显式 LW_MODEL_CONNECT_TIMEOUT_MS 仍可覆盖；原有超时/重试测试仍通过。
+  3. 更新 README 模型可靠性章节说明（通常只需设置 LW_MODEL_TIMEOUT_MS；除非显式需要更短连接超时再设 LW_MODEL_CONNECT_TIMEOUT_MS）。
+  4. 最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿（当前 409 tests + 5 skipped docker）。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 0.8
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace
