@@ -28,6 +28,7 @@ import {
 } from "@likewater/meta";
 import { getModelAvailability, loadModelsConfig } from "@likewater/models";
 import { runAcp } from "./acp.js";
+import { DEFAULT_ACP_TIMEOUT_MS, runAcpDelegate } from "./acp-client.js";
 import {
   type BackgroundResultPayload,
   elapsedMsFor,
@@ -156,6 +157,7 @@ function hasFirstRunConfig(
 function maybePrintFirstRunHint(parsed: ParsedArgs): void {
   if (envFlagEnabled("LW_NO_FIRST_RUN_CHECK")) return;
   const [cmd, sub] = parsed.positional;
+  if (parsed.flags.acp !== undefined || cmd === "delegate") return;
   if (!commandNeedsCredentials(cmd, sub)) return;
   if (envFlagEnabled("LW_FAKE_MODEL")) return;
   const effective = effectiveEnv(parsed);
@@ -196,6 +198,8 @@ const VALUE_FLAGS = new Set([
   "session",
   "since",
   "by",
+  "acp",
+  "acp-timeout-ms",
 ]);
 
 const _BOOLEAN_ONLY_FLAGS = new Set([
@@ -211,6 +215,7 @@ const _BOOLEAN_ONLY_FLAGS = new Set([
   "help",
   "version",
   "force",
+  "acp-deny-permission",
 ]);
 
 /** Remove `--bg` (and its `--bg=true` form) so the child runs the same command in the foreground. */
@@ -494,6 +499,111 @@ function reconstructRunArgv(parsed: ParsedArgs): string[] {
     }
   }
   return argv;
+}
+
+async function cmdAcpDelegate(
+  parsed: ParsedArgs,
+  options: { command?: string; text?: string } = {},
+): Promise<number> {
+  const command = options.command ?? flagString(parsed, "acp") ?? process.env.LW_ACP_COMMAND;
+  if (!command || command.trim().length === 0) {
+    throw new Error(
+      'ACP delegation requires a command: pass --acp "<agent command>" or set LW_ACP_COMMAND',
+    );
+  }
+  const text = options.text ?? flagString(parsed, "text");
+  if (text === undefined || text.trim().length === 0) {
+    throw new Error('ACP delegation requires --text "<task description>"');
+  }
+  const timeoutRaw = flagString(parsed, "acp-timeout-ms");
+  let timeoutMs = DEFAULT_ACP_TIMEOUT_MS;
+  if (timeoutRaw !== undefined) {
+    const parsedTimeout = Number(timeoutRaw);
+    if (!Number.isInteger(parsedTimeout) || parsedTimeout <= 0) {
+      throw new Error(
+        `Invalid --acp-timeout-ms: ${timeoutRaw} (expected positive integer milliseconds)`,
+      );
+    }
+    timeoutMs = parsedTimeout;
+  }
+  const rootDir = resolveRoot(parsed);
+  const workspaceFlag = flagString(parsed, "workspace");
+  const cwd = workspaceFlag ? path.resolve(workspaceFlag) : process.cwd();
+  const jsonOutput = flagBool(parsed, "json");
+  const controller = new AbortController();
+  let interruptCount = 0;
+  const onSigint = (): void => {
+    interruptCount += 1;
+    if (interruptCount === 1) {
+      if (!jsonOutput) console.error("[acp] received SIGINT, cancelling external agent…");
+      controller.abort();
+    } else {
+      process.exit(130);
+    }
+  };
+  process.on("SIGINT", onSigint);
+  let result: Awaited<ReturnType<typeof runAcpDelegate>>;
+  try {
+    result = await runAcpDelegate({
+      command,
+      text,
+      cwd,
+      rootDir,
+      env: process.env,
+      version: CLI_VERSION,
+      kind: flagString(parsed, "kind"),
+      denyPermission: flagBool(parsed, "acp-deny-permission"),
+      timeoutMs,
+      signal: controller.signal,
+      onStatus: jsonOutput ? undefined : (line) => console.error(line),
+      log: jsonOutput ? undefined : (line) => console.error(line),
+    });
+  } finally {
+    process.off("SIGINT", onSigint);
+  }
+  const payload = {
+    traceId: result.traceId,
+    outcome: result.outcome,
+    stopReason: result.stopReason,
+    answer: result.answer,
+    traceFile: result.traceFile,
+    resultFile: result.resultFile,
+    report: result.report,
+    costUsd: result.costUsd,
+    latencyMs: result.latencyMs,
+    turns: result.turns,
+    toolCalls: result.toolCalls,
+    permissions: result.permissions,
+    externalAgent: result.externalAgent,
+    ...(result.error ? { error: result.error } : {}),
+  };
+  if (jsonOutput) {
+    console.log(JSON.stringify(payload, null, 2));
+  } else {
+    const print = (): void => {
+      if (result.answer.trim().length > 0) console.log(result.answer.trimEnd());
+      console.log(`outcome: ${result.outcome}`);
+      console.log(`stopReason: ${result.stopReason}`);
+      console.log(`traceId: ${result.traceId}`);
+      console.log(`trace: ${result.traceFile}`);
+      console.log(`result: ${result.resultFile}`);
+      console.log(`externalAgent: ${result.externalAgent.command}`);
+      if (result.externalAgent.sessionId) {
+        console.log(`externalSessionId: ${result.externalAgent.sessionId}`);
+      }
+      console.log(`toolCalls: ${result.toolCalls.length}`);
+      console.log(`permissions: ${result.permissions.length}`);
+      console.log(`costUsd: ${result.costUsd}`);
+      console.log(`latencyMs: ${result.latencyMs}`);
+    };
+    if (result.error) {
+      console.error(`Error: ${result.error}`);
+      print();
+    } else {
+      print();
+    }
+  }
+  return result.outcome === "success" ? 0 : 1;
 }
 
 async function cmdRun(
@@ -1509,6 +1619,17 @@ Usage:
                                          logs on stderr. Supports initialize, session/new,
                                          session/load, session/prompt, session/cancel, and
                                          session/request_permission for irreversible tasks.
+  likewater run --text "<task>" --acp "<agent cmd>" [--acp-deny-permission]
+                     [--acp-timeout-ms n] [--workspace dir] [--kind k] [--json]
+                                         Act as an ACP client: spawn the external ACP agent,
+                                         initialize + session/new + session/prompt, stream
+                                         assistant/tool updates, auto-answer permission requests
+                                         (allow_once by default, reject with --acp-deny-permission),
+                                         and record a LikeWater trace + report + result.json.
+  likewater delegate --acp "<agent cmd>" --text "<task>" [--acp-deny-permission]
+                     [--acp-timeout-ms n] [--workspace dir] [--kind k] [--json]
+                                         Alias for: run --text ... --acp ... (also reads
+                                         LW_ACP_COMMAND when --acp is omitted).
   likewater run ... --bg                 Run in the background (prints session id)
   likewater ps                           List background/recent sessions
   likewater status <id>                  Show background session status/result
@@ -1605,8 +1726,19 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       await cmdEstimate(parsed);
       return 0;
     case "run":
+      if (flagString(parsed, "acp") !== undefined) {
+        if (
+          flagString(parsed, "task") !== undefined ||
+          flagString(parsed, "resume") !== undefined
+        ) {
+          throw new Error("--acp delegation only supports --text <description>");
+        }
+        return cmdAcpDelegate(parsed);
+      }
       await cmdRun(parsed, argv);
       return 0;
+    case "delegate":
+      return cmdAcpDelegate(parsed);
     case "ps":
       cmdPs();
       return 0;

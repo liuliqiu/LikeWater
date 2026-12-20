@@ -1,0 +1,42 @@
+id: selfdev-20261221-acp-client
+kind: feature
+difficulty: 5
+input: |
+  在 LikeWater 仓库实现 GitHub issue #5 Phase B：LikeWater 作为 ACP **client** 委派任务给外部 ACP agent。最多 100 轮；**读必要文件后尽快动手**；不要全仓 grep、不要读 docs/selfdev 大文件；grep 限定 path；最后统一验证。预算上限 $2.5。
+
+  现状：`packages/cli/src/acp.ts` 已实现 LikeWater 作为 ACP agent（Phase A，stdio JSON-RPC，initialize/session new/load/prompt/cancel/update/request_permission；测试 packages/cli/test/acp.test.ts）；`packages/cli/src/index.ts` 有 run --text/--json/--allow-irreversible、help 文本；`packages/core/src/schema.ts` TraceEvent/schema；`packages/meta/src/pipeline.ts` 运行任务/报告；CLI 测试模式在 packages/cli/test/（spawn CLI、LW_FAKE_MODEL=1、临时 LW_HOME）。先读 acp.ts 的协议处理/帧解析/测试模式与 index.ts 的 run cmd 相关片段。
+
+  要求（Phase B ACP client）：
+  1. CLI 新能力：支持作为 ACP client 驱动外部 ACP agent，例如：
+     `likewater run --text "<任务>" --acp "<agent 命令>"`（--acp 值可为命令字符串/路径，可含参数；需合理拆分或用 env 变量如 LW_ACP_COMMAND；也可另提供 `likewater delegate --acp <cmd> --text ...` 等价子命令；更新 help/README）。至少一种明确入口 + 测试。
+     流程：启动外部 agent 子进程（stdio pipes, stderr 转发/记录）；作为 client 发 JSON-RPC 2.0（newline-delimited，按 Phase A 同样格式）：
+     - `initialize`（带 clientInfo/clientCapabilities；校验返回 protocolVersion/agentCapabilities）
+     - `session/new`（params cwd=<当前 workspace/root 或 --workspace 指定目录>，mcpServers: []）
+     - `session/prompt`（params sessionId, prompt:[{type:"text",text:任务文本}]）
+     - 接收 `session/update` 通知：agent_message_chunk（累计/打印助手答案）、tool_call/tool_call_update（打印/记录工具调用/状态/diff 摘要）、可选 plan 等；忽略未知 update。
+     - 处理外部 agent 发来的 `session/request_permission` 请求：按策略自动应答（默认选择 allow_once 选项；支持 flag `--acp-deny-permission` 或每次拒绝/或简单策略；至少 allow 路径测试 + 可选 deny 测试），不得死锁。
+     - 等待 `session/prompt` 响应（stopReason end_turn/cancelled 等），收集最终答案文本；支持超时（可配/默认合理，如 120s）和 SIGINT/Abort 时发 `session/cancel` 并等待/终止子进程。
+  2. 映射回 LikeWater 结果：把外部 ACP run 变成一个 LikeWater 可报告的运行（至少：一个 trace（可新 traceId 或现有 run 结构：run.started/harness/模型等可选 + 外部 agent 事件如 acp.* 或 tool/agent_message 事件）与 ExecutionReport/或 session 存储/result.json；--json 输出包含 { outcome, stopReason, answer, traceId/traceFile, externalAgent?:..., costUsd: 0? }；人类输出打印助手答案 + 状态行/摘要；失败/非零退出/协议错误给出清晰错误和非 0 退出码；能在 `likewater stats` 中不破坏旧数据（可只写 trace 文件）。设计尽量复用现有 session/trace/report 结构，保持简单可测；若新事件类型需加 schema 并在 tests 覆盖。
+  3. 保留 Phase A `likewater acp`（LikeWater 作为 agent）与所有现有 358 tests 完全兼容。
+  4. 测试（packages/cli/test/acp-client.test.ts 等，不依赖真实外部 agent/编辑器）：创建 mock ACP agent 脚本（Node .mjs，最好在 test 里临时写文件；行为：initialize 返回能力、session/new 返回 id、session/prompt 发 session/update agent_message_chunk + tool_call/tool_call_update(diff) + 可选 session/request_permission 请求等 client 应答、返回 stopReason end_turn；另测 cancel/超时/错误/非 JSON 输出）；断言 CLI 输出包含最终答案/工具摘要、退出 0；--json 可 parse 含 outcome/answer/stopReason；deny permission 场景；外部命令不存在/协议错误时非 0 + 可读错误；mock agent 子进程被正确清理。现有 tests 全绿。
+  5. README 增加 ACP client / delegate 章节：用法、示例、策略（permission allow/deny、超时、cancel）、限制与 Phase A 区别。
+  6. 最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 2.5
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace
