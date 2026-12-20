@@ -1,0 +1,37 @@
+[
+  {
+    "id": "auth-api",
+    "name": "Auth API",
+    "tier": 1,
+    "ownerTeam": "identity",
+    "slaMinutes": 30
+  },
+  {
+    "id": "billing-worker",
+    "name": "Billing Worker",
+    "tier": 1,
+    "ownerTeam": "payments",
+    "slaMinutes": 60
+  },
+  {
+    "id": "search-index",
+    "name": "Search Index",
+    "tier": 2,
+    "ownerTeam": "discovery",
+    "slaMinutes": 120
+  },
+  {
+    "id": "notify-gateway",
+    "name": "Notify Gateway",
+    "tier": 2,
+    "ownerTeam": "messaging",
+    "slaMinutes": 90
+  },
+  {
+    "id": "media-transcoder",
+    "name": "Media Transcoder",
+    "tier": 3,
+    "ownerTeam": "media",
+    "slaMinutes": 240
+  }
+]

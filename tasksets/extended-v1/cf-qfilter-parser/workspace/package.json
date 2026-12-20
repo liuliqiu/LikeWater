@@ -1,0 +1,8 @@
+{
+  "name": "qfilter",
+  "private": true,
+  "type": "commonjs",
+  "bin": {
+    "qfilter": "bin/qfilter.js"
+  }
+}

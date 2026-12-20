@@ -1,0 +1,37 @@
+id: cf-qfilter-parser
+kind: code-fix
+difficulty: 3
+input: |
+  qfilter is a small CLI in this workspace that filters JSON records by a query expression
+  (see README.md for the grammar and semantics). Several visible tests in test/parser.test.js
+  fail because of bugs in the parser/evaluator:
+
+  - Query splitting must respect double-quoted strings: quoted values may contain spaces and the
+    words AND / OR (e.g. 'customer = "Grace AND Hopper"'). Currently the parser uses naive
+    whitespace splitting in some paths.
+  - Numeric comparisons must compare numbers numerically, not lexicographically.
+  - AND must bind tighter than OR, including when quoted strings contain spaces.
+
+  Fix src/parser.js and src/evaluate.js so that the README contract holds and all visible tests
+  pass. Keep bin/qfilter.js and src/cli.js behavior (JSON lines by default, JSON array with
+  --json-array, original field order). Hidden tests exercise quoted-string edge cases, decimal
+  and boolean comparisons, and CLI end-to-end output.
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 0.75
+  maxTurns: 20
+  maxLatencyMs: 180000
+workspace: workspace
+verifiers:
+  - type: command
+    cmd: |
+      cp ../verifiers/hidden.test.js .hidden.test.js && node --test test/parser.test.js .hidden.test.js; code=$?; rm -f .hidden.test.js; exit $code
+    timeoutMs: 60000

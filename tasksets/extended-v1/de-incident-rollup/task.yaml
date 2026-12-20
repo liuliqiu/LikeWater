@@ -1,0 +1,55 @@
+id: de-incident-rollup
+kind: data-extract
+difficulty: 3
+input: |
+  Build a quarterly incident rollup from the archive in this workspace:
+  - docs/incidents/*.md: one markdown document per incident (they contain a summary, timeline,
+    action items and notes; read all of them).
+  - data/services.json: service metadata including ownerTeam, tier and slaMinutes.
+
+  Write final.json in the workspace root with exactly these fields:
+    - incidentCount: number of incident documents
+    - totalDowntimeMinutes: sum of each incident's "Duration: N minutes" value
+    - slaBreaches: array of incident ids (sorted ascending) whose PRIMARY service duration is
+      strictly greater than that service's slaMinutes in data/services.json
+    - severityCounts: object with keys SEV1, SEV2, SEV3, SEV4 (integer counts of incidents)
+    - teamActionCounts: object with keys identity, payments, discovery, messaging, media, platform
+      mapping each team to the total number of action items it owns across all incidents
+      (action items are listed under "Action items" with "Owner: <team>")
+    - longestIncidentId: id of the incident with the largest duration (ties: smallest id)
+
+  Do not modify the source documents. Only final.json is graded.
+sideEffect: none
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 0.75
+  maxTurns: 20
+  maxLatencyMs: 180000
+workspace: workspace
+verifiers:
+  - type: json_schema
+    schema: |
+      {"type": "object", "properties": {"incidentCount": {"type": "integer"}, "totalDowntimeMinutes": {"type": "integer"}, "slaBreaches": {"type": "array", "items": {"type": "string"}}, "severityCounts": {"type": "object", "properties": {"SEV1": {"type": "integer"}, "SEV2": {"type": "integer"}, "SEV3": {"type": "integer"}, "SEV4": {"type": "integer"}}, "required": ["SEV1", "SEV2", "SEV3", "SEV4"], "additionalProperties": false}, "teamActionCounts": {"type": "object", "properties": {"identity": {"type": "integer"}, "payments": {"type": "integer"}, "discovery": {"type": "integer"}, "messaging": {"type": "integer"}, "media": {"type": "integer"}, "platform": {"type": "integer"}}, "required": ["identity", "payments", "discovery", "messaging", "media", "platform"], "additionalProperties": false}, "longestIncidentId": {"type": "string"}}, "required": ["incidentCount", "totalDowntimeMinutes", "slaBreaches", "severityCounts", "teamActionCounts", "longestIncidentId"], "additionalProperties": false}
+  - type: equals
+    field: incidentCount
+    value: 5
+  - type: equals
+    field: totalDowntimeMinutes
+    value: 393
+  - type: equals
+    field: slaBreaches
+    value: ["INC-1042", "INC-1043"]
+  - type: equals
+    field: longestIncidentId
+    value: "INC-1044"
+  - type: command
+    cmd: |
+      cp ../verifiers/hidden.test.js .hidden.test.js && node .hidden.test.js; code=$?; rm -f .hidden.test.js; exit $code
+    timeoutMs: 60000

@@ -1,0 +1,20 @@
+{
+  "incidentCount": 5,
+  "totalDowntimeMinutes": 393,
+  "slaBreaches": ["INC-1042", "INC-1043"],
+  "severityCounts": {
+    "SEV1": 1,
+    "SEV2": 2,
+    "SEV3": 1,
+    "SEV4": 1
+  },
+  "teamActionCounts": {
+    "identity": 3,
+    "payments": 3,
+    "discovery": 2,
+    "messaging": 2,
+    "media": 1,
+    "platform": 1
+  },
+  "longestIncidentId": "INC-1044"
+}
