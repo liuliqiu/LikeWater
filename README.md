@@ -12,6 +12,7 @@
 - **交互式 TUI / REPL**：`likewater` / `likewater tui` / `likewater repl`，命令面板（`/help`、`/status`、`/btw`、`/bg`、`/sessions`、`/fork`、`/theme`、`/quit`）、工具时间线/diff、状态栏、`--auto`/`--no-color`、管道输入。审批支持 runtime 逐工具回调：TTY 下 `edit_file`/`write_file`/`run_command`（及其它非只读工具）逐个等待 y/N，拒绝会记录 `tool.rejected`（`reason: "user-denied"`）并让 agent 继续；`--auto` / `--allow-irreversible` / `LW_TUI_AUTO_APPROVE=1` 自动放行。
 - **会话与后台**：持久化会话（`LW_HOME`，默认 `~/.likewater`）、`sessions list/show/resume`、`show`、`--bg` 后台运行、`ps`/`status`/`attach`/`stop`、`fork` 分叉、`btw` 旁路问答。
 - **ACP agent（Phase A）**：`likewater acp` 作为 ACP agent 运行在 stdio 上（initialize / session/new / load / prompt / cancel / request_permission），可被 Zed / Neovim 等 ACP client 驱动。
+- **ACP client（Phase B）**：`likewater run --text "<任务>" --acp "<外部 agent 命令>"`（或 `likewater delegate --acp ... --text ...`，亦可用 `LW_ACP_COMMAND`）作为 ACP client 启动外部 agent 子进程，走 initialize / session/new / session/prompt，接收 `session/update` 流（答案 + 工具调用/diff 摘要），自动应答 `session/request_permission`（默认 allow_once，`--acp-deny-permission` 拒绝），并产出 LikeWater trace + 报告 + `runs/<traceId>/result.json`。
 - **个人配置目录**：`config init` 创建 `$XDG_CONFIG_HOME/likewater/`（Windows 为 `%APPDATA%\likewater\`）下的 `config.yaml` + `credentials.env`（0600），凭据合并优先级与 `--config`、`models list` 来源列。
 - **模型调用可靠性**：重试/指数退避/超时/错误翻译/按 provider 熔断、`LW_MODEL_*` 环境变量、trace 中的 `model.retry` 事件。
 - **可观测性与上下文**：`likewater stats` 本地 trace 统计、估算器非零基线（未提供 modelConfig 时使用 kind 基线 + 默认价格/延迟）、`context_tool` 上下文压缩/检索/驱逐（`--context-mode on`）。
@@ -19,7 +20,6 @@
 
 尚未实现：
 
-- ACP **Phase B**（LikeWater 作为 ACP client 把任务委派给外部 agent）；
 - 容器/namespace 级别的执行隔离（当前 `run_command` 不是安全沙箱）；
 - 小模型打分路由 / harness 动态生成（P2/P3 方向）；
 - Web UI；
@@ -264,6 +264,8 @@ turns: 3
 | `likewater fork <sessionId> [--at n] [--model m] [--harness h] [--text "<新任务>"] [--json]`                                                                                                         | 从会话某轮分叉出新会话并继续执行                                                                                                                                              |
 | `likewater btw <sessionId> "<question>" [--model m] [--json]`                                                                                                                                        | 对已有会话提旁路问题（追加到 `btw.jsonl`，不污染 trace）                                                                                                                      |
 | `likewater acp [--root dir]`                                                                                                                                                                         | 作为 ACP（Agent Client Protocol）agent 运行在 stdio 上：newline-delimited JSON-RPC 2.0，支持 initialize / session/new / load / prompt / cancel / request_permission           |
+| `likewater run --text "<任务>" --acp "<agent cmd>" [--acp-deny-permission] [--acp-timeout-ms n] [--workspace dir] [--json]`                                                                          | 作为 ACP **client** 把任务委派给外部 ACP agent：initialize / session/new / session/prompt，打印助手答案与工具摘要，写 trace + 报告 + `result.json`                            |
+| `likewater delegate --acp "<agent cmd>" --text "<任务>" [...]`                                                                                                                                       | `run --text ... --acp ...` 的等价子命令（省略 `--acp` 时读取 `LW_ACP_COMMAND`）                                                                                               |
 | `likewater repl`（或无参数 `likewater`）                                                                                                                                                             | 进入交互式 REPL                                                                                                                                                               |
 | `likewater eval run --matrix <yaml> --out <dir> [--max-usd n]`                                                                                                                                       | 按矩阵（taskset × models × harnesses × repeats × contextModes）评测，输出 `report.json`/`report.md`；`--max-usd` 成本护栏会在达到/将超预算时停止并报告 source/costGuard       |
 | `likewater replay --trace <jsonl>`                                                                                                                                                                   | 回放 trace：摘要、总模型成本、outcome、observedDifficulty、attribution                                                                                                        |
@@ -435,7 +437,45 @@ require("codecompanion").setup({
 })
 ```
 
-限制：本阶段（Phase A）只实现 LikeWater 作为 ACP **agent** 被编辑器调用；**Phase B**（LikeWater 作为 ACP **client** 委派任务给外部 agent）未实现。
+### ACP client / delegate（Phase B）
+
+`--acp` 让 LikeWater 反过来作为 ACP **client**，把任务委派给外部 ACP agent（任何实现 stdio newline-delimited JSON-RPC 2.0 ACP 的 agent）：
+
+```sh
+# 在 `likewater run` 上用 --acp 指定外部 agent 命令（可含参数，支持引号拆分）
+likewater run --text "修复 hello.txt 的拼写" --acp "my-acp-agent --flag"
+
+# 等价的 delegate 子命令；省略 --acp 时读取 LW_ACP_COMMAND
+LW_ACP_COMMAND="my-acp-agent --flag" likewater delegate --text "修复 hello.txt 的拼写"
+
+# 机器可读输出
+likewater run --text "修复 hello.txt 的拼写" --acp "my-acp-agent" --json
+```
+
+流程与协议（与 Phase A 相同的 newline-delimited JSON-RPC 2.0 帧，复用 `JsonRpcFrameParser`）：
+
+1. 启动外部 agent 子进程（stdio pipes；agent stderr 转发到 stderr 并带 `[acp-agent]` 前缀）；
+2. 发 `initialize`（带 `clientInfo` 与 `clientCapabilities`），校验返回的 `protocolVersion === 1` 与 `agentCapabilities`；
+3. 发 `session/new`（`cwd` 为当前目录或 `--workspace <dir>`，`mcpServers: []`）；
+4. 发 `session/prompt`（`sessionId` + `prompt:[{type:"text",text:<任务>}]`），同时接收 `session/update` 通知：
+   - `agent_message_chunk`：累计并打印助手答案；
+   - `tool_call` / `tool_call_update`：打印工具类别/标题/状态和 diff 摘要（stderr 的 `[acp] tool ...` 行与 trace 里的 `tool.called` 事件）；
+   - `plan`：打印步骤数摘要；未知 update 类型忽略（前向兼容）；
+5. 外部 agent 发来的 `session/request_permission` 请求按策略自动应答，**不会死锁**：
+   - 默认（allow）：优先选 `kind: "allow_once"`（其次 `allow_always`、`optionId` 含 allow/approve 的选项）；
+   - `--acp-deny-permission`（deny）：优先选 `kind: "reject_once"`（其次 `reject_always`、`optionId` 含 reject/deny 的选项），决定记入 `permissions`；
+6. 等待 `session/prompt` 响应（`stopReason`）：`end_turn` → outcome `success`，`cancelled` → `aborted`，其它（如 `refusal`）→ `failed`。
+
+策略与限制：
+
+- **权限**：只支持自动 allow / deny 两种策略（无逐次交互）；`--acp-deny-permission` 时所有权限请求都会被拒绝，结果记入 `permissions` 列表。
+- **超时**：`--acp-timeout-ms <n>`（默认 120000ms）。超时会先向 agent 发 `session/cancel` 通知，再终止子进程并返回失败（outcome `failed`，`error` 含 `timed out`）。
+- **取消**：Ctrl-C / SIGINT 时发 `session/cancel` 并等待响应（短暂宽限后终止子进程）；outcome `aborted`、`stopReason: "cancelled"`。再按一次 Ctrl-C 立即退出（130）。
+- **失败处理**：命令不存在、agent 非零退出/意外退出、非法 JSON、JSON-RPC error、`initialize` 协议字段缺失均给出可读错误并以非 0 退出码结束。
+- **结果映射**：一次委派写出标准 LikeWater trace（`traces/<date>/acp-*.jsonl`：`run.started`、每个工具的 `tool.called`、`report.produced`、`run.finished`，cost 为 0），可被 `likewater stats` / `replay` 直接读取；同时写 `runs/<traceId>/result.json`（`outcome/stopReason/answer/traceId/traceFile/report/toolCalls/permissions/externalAgent`）。
+- `--json` 输出包含 `{ traceId, outcome, stopReason, answer, traceFile, resultFile, report, costUsd, latencyMs, turns, toolCalls, permissions, externalAgent }`；失败时额外带 `error` 且退出码非 0。人类输出为主答案 + `outcome:` / `stopReason:` / `trace:` / `result:` 等状态行。
+- 与 Phase A 的区别：Phase A（`likewater acp`）中 LikeWater 是 **agent**（被编辑器驱动、执行自己的模型/工具循环）；Phase B（`run --acp` / `delegate`）中 LikeWater 是 **client**（驱动外部 agent，自己不调用模型，costUsd 为 0，只负责协议编排与结果归档）。两者互不影响，可同时使用。
+- 限制：不实现双向文件系统/terminal client 能力（`clientCapabilities` 全部声明为 false），只处理 `session/update` 与 `session/request_permission`；不回写外部 agent 的 session；不创建 `sessions/` 快照（只写 trace 与 `runs/<id>/result.json`）。
 
 ## context_tool
 
@@ -588,7 +628,7 @@ data/ traces/ runs/ results/         # 运行产物（gitignore）
 - Estimator/Router/Reporter：`packages/meta/src/{estimator.ts,router.ts,reporter.ts}`
 - 评分与校准：`packages/meta/src/scoring.ts`；静态分：`packages/meta/src/benchmarks.ts`
 - 矩阵评测：`packages/eval/src/{taskset.ts,runner.ts}`
-- CLI：`packages/cli/src/index.ts`；会话存储：`packages/cli/src/sessions.ts`；后台：`packages/cli/src/background.ts`；REPL：`packages/cli/src/repl.ts`；fork/btw：`packages/cli/src/{fork.ts,btw.ts}`；ACP：`packages/cli/src/acp.ts`
+- CLI：`packages/cli/src/index.ts`；会话存储：`packages/cli/src/sessions.ts`；后台：`packages/cli/src/background.ts`；REPL：`packages/cli/src/repl.ts`；fork/btw：`packages/cli/src/{fork.ts,btw.ts}`；ACP：`packages/cli/src/acp.ts`（Phase A agent）与 `packages/cli/src/acp-client.ts`（Phase B client）
 
 ### 数据与产物
 
@@ -611,7 +651,7 @@ pnpm typecheck                   # 全部包 + 根 tsconfig 类型检查
 pnpm verify                      # build + test + typecheck + biome check 一条龙
 ```
 
-当前共 359 个 vitest 测试，覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、自定义工具加载、runtime 逐工具审批允许/拒绝、context_tool 压缩/检索/驱逐、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter（OpenAI-compatible 与 Anthropic）本地 mock 服务与 cassette 回放、taskset 参考解、eval 矩阵、CLI init/REPL/会话/后台/fork/btw/stats、ACP agent（stdio JSON-RPC、帧解析、session 生命周期/取消/权限）、个人配置 `config init`/凭据优先级/`--config` 与 `models list`。
+当前共 371 个 vitest 测试，覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、自定义工具加载、runtime 逐工具审批允许/拒绝、context_tool 压缩/检索/驱逐、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter（OpenAI-compatible 与 Anthropic）本地 mock 服务与 cassette 回放、taskset 参考解、eval 矩阵、CLI init/REPL/会话/后台/fork/btw/stats、ACP agent（stdio JSON-RPC、帧解析、session 生命周期/取消/权限）、ACP client/delegate（外部 mock agent 的 answer/工具 diff/权限 allow/deny/超时/取消/协议错误）、个人配置 `config init`/凭据优先级/`--config` 与 `models list`。
 
 ## 已知限制
 
@@ -619,7 +659,6 @@ pnpm verify                      # build + test + typecheck + biome check 一条
 
 其它尚未实现/边界：
 
-- ACP Phase B（作为 client 委派给外部 agent）未实现；当前仅支持作为 ACP agent（Phase A）。
 - 容器/namespace 级沙箱隔离、小模型打分路由、harness 动态生成、Web UI 未做。
 - TUI 已支持 runtime 逐工具审批（`onToolApproval`，`edit_file`/`write_file`/`run_command` 等逐个 y/N，拒绝记 `tool.rejected` reason `user-denied`）；普通 `run` 命令默认不传该回调，ACP 仍只在不可逆任务前确认。
 - FakeModel 矩阵数据不是真实模型效果。
