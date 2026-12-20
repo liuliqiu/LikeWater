@@ -15,6 +15,8 @@ export interface RepoPaths {
   runsDir: string;
   harnessesDir: string;
   modelsConfigPath: string;
+  pricingOverridePath: string;
+  observedLatencyPath: string;
   scoringConfigPath: string;
   publicBenchmarksDir: string;
   tasksetsDir: string;
@@ -35,6 +37,8 @@ export function repoPaths(rootDir?: string): RepoPaths {
     runsDir: path.join(root, "runs"),
     harnessesDir: path.join(root, "harnesses"),
     modelsConfigPath: path.join(root, "models", "models.yaml"),
+    pricingOverridePath: path.join(dataDir, "pricing-override.yaml"),
+    observedLatencyPath: path.join(dataDir, "observed-latency.json"),
     scoringConfigPath: path.join(root, "scoring", "scoring.yaml"),
     publicBenchmarksDir: path.join(dataDir, "public-benchmarks"),
     tasksetsDir: path.join(root, "tasksets"),

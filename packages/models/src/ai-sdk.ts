@@ -20,6 +20,7 @@ import {
 import type { ZodType } from "zod";
 import type { ModelConfig } from "./config.js";
 import { defaultApiKeyEnv } from "./config.js";
+import { computeCostUsd, pricingMetadata, resolveEffectivePricing } from "./pricing.js";
 import {
   abortableSleep,
   type CircuitBreakerRegistry,
@@ -53,6 +54,8 @@ export interface AiSdkAdapterOptions {
   generateText?: typeof generateText;
   /** Injectable AI SDK generateObject implementation (tests). Defaults to ai.generateObject. */
   generateObject?: typeof generateObject;
+  /** Injectable clock used for night-discount window evaluation (tests). */
+  now?: () => Date;
 }
 
 /** Minimal language model shape accepted by generateText/generateObject. */
@@ -201,6 +204,7 @@ export class AiSdkAdapter implements ModelAdapter {
   private readonly retryMaxDelayMs: number;
   private readonly timeoutMs: number;
   private readonly connectTimeoutMs: number;
+  private readonly now: () => Date;
   private readonly breakerKey: string;
   private readonly breaker: ReturnType<CircuitBreakerRegistry["get"]>;
   private readonly attemptContexts = new WeakMap<AbortSignal, FetchAttemptContext>();
@@ -260,6 +264,7 @@ export class AiSdkAdapter implements ModelAdapter {
     const connectEnv = envInt(env, "LW_MODEL_CONNECT_TIMEOUT_MS", 1);
     this.connectTimeoutMs =
       config.connectTimeoutMs ?? connectEnv ?? Math.min(this.timeoutMs, DEFAULT_TIMEOUT_MS);
+    this.now = options.now ?? (() => new Date());
     this.breakerKey = circuitBreakerKey(config);
     const registry = options.circuitBreakerRegistry ?? defaultCircuitBreakerRegistry;
     this.breaker = registry.get(this.breakerKey, {
@@ -499,13 +504,6 @@ export class AiSdkAdapter implements ModelAdapter {
     }
   }
 
-  private costUsd(inputTokens: number, outputTokens: number): number {
-    return (
-      (inputTokens * this.config.costPerMTok.in + outputTokens * this.config.costPerMTok.out) /
-      1_000_000
-    );
-  }
-
   private mapResponse(
     result: {
       text: string;
@@ -521,6 +519,7 @@ export class AiSdkAdapter implements ModelAdapter {
       arguments: call.input ?? {},
     }));
     const { inputTokens, outputTokens, totalTokens } = extractAiUsage(result.usage);
+    const pricing = resolveEffectivePricing(this.config, { now: this.now() });
     return {
       text: result.text ?? "",
       toolCalls,
@@ -528,7 +527,8 @@ export class AiSdkAdapter implements ModelAdapter {
         inputTokens,
         outputTokens,
         totalTokens,
-        costUsd: this.costUsd(inputTokens, outputTokens),
+        costUsd: computeCostUsd(pricing, inputTokens, outputTokens),
+        pricing: pricingMetadata(pricing),
       },
       latencyMs,
       finishReason: result.finishReason ?? (toolCalls.length > 0 ? "tool-calls" : "stop"),

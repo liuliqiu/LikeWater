@@ -7,6 +7,35 @@ export const CostPerMTokSchema = z.object({
   in: z.number().nonnegative(),
   out: z.number().nonnegative(),
 });
+export type CostPerMTok = z.infer<typeof CostPerMTokSchema>;
+
+const TIME_OF_DAY_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/**
+ * Optional time-window discount applied on top of the effective per-model
+ * pricing. The window may wrap midnight (e.g. 22:00 -> 08:00); times are
+ * evaluated in `timezone` (IANA name, default UTC). `factor` multiplies both
+ * input and output prices (e.g. 0.5 = 50% off).
+ */
+export const NightDiscountSchema = z.object({
+  start: z.string().regex(TIME_OF_DAY_RE, "Expected HH:MM (24h) time"),
+  end: z.string().regex(TIME_OF_DAY_RE, "Expected HH:MM (24h) time"),
+  factor: z.number().nonnegative().max(1),
+  timezone: z.string().min(1).optional(),
+});
+export type NightDiscount = z.infer<typeof NightDiscountSchema>;
+
+/**
+ * Optional per-model pricing block. `override` replaces the base costPerMTok;
+ * `nightDiscount` applies a time-based factor on top; `version` is recorded in
+ * trace/report pricing metadata for auditing.
+ */
+export const ModelPricingConfigSchema = z.object({
+  override: CostPerMTokSchema.optional(),
+  nightDiscount: NightDiscountSchema.optional(),
+  version: z.string().min(1).optional(),
+});
+export type ModelPricingConfig = z.infer<typeof ModelPricingConfigSchema>;
 
 /**
  * Default cache-hit price ratio d = cache-hit price / miss price.
@@ -63,6 +92,16 @@ export const ModelConfigSchema = z.object({
   contextWindow: z.number().int().positive().default(128_000),
   maxOutputTokens: z.number().int().positive().optional(),
   costPerMTok: CostPerMTokSchema,
+  /** Shorthand override for costPerMTok (external pricing override wins). */
+  costOverride: CostPerMTokSchema.optional(),
+  /** Optional night/time discount applied to the effective price. */
+  nightDiscount: NightDiscountSchema.optional(),
+  /** Optional structured pricing block (override/nightDiscount/version). */
+  pricing: ModelPricingConfigSchema.optional(),
+  /** Optional pricing version label recorded in traces/reports for audit. */
+  pricingVersion: z.string().min(1).optional(),
+  /** Effective pricing provenance (set by external override application). */
+  pricingSource: z.enum(["models.yaml", "override-file"]).optional(),
   /**
    * Cache-hit price ratio d = cache-hit price / miss price.
    * Optional; defaults to 1/50 (0.02) when omitted. See

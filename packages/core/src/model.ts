@@ -33,11 +33,23 @@ export interface ModelRequest {
   metadata?: Record<string, unknown>;
 }
 
+export interface PricingUsageMetadata {
+  source: "models.yaml" | "override-file" | string;
+  version: string;
+  costPerMTok: { in: number; out: number };
+  baseCostPerMTok?: { in: number; out: number };
+  overrideApplied: boolean;
+  nightDiscountApplied: boolean;
+  nightDiscountFactor: number;
+}
+
 export interface ModelUsage {
   inputTokens: number;
   outputTokens: number;
   totalTokens?: number;
   costUsd: number;
+  /** Effective pricing provenance used to compute costUsd (optional for legacy adapters). */
+  pricing?: PricingUsageMetadata;
 }
 
 export interface ModelResponse {

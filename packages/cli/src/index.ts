@@ -21,12 +21,24 @@ import { HarnessLibrary } from "@likewater/harness";
 import {
   loadCalibration,
   loadModelScores,
+  loadObservedLatency,
   loadTaskFile,
   Pipeline,
   proposeHarnessTuning,
   recomputeScores,
+  refreshObservedLatency,
+  resolveModelLatency,
 } from "@likewater/meta";
-import { getModelAvailability, loadModelsConfig } from "@likewater/models";
+import {
+  applyPricingOverrideToConfig,
+  buildPricingOverride,
+  getModelAvailability,
+  loadModelsConfig,
+  loadModelsConfigWithOverrides,
+  loadPricingOverrideForRoot,
+  resolveEffectivePricing,
+  serializePricingOverride,
+} from "@likewater/models";
 import { runAcp } from "./acp.js";
 import { DEFAULT_ACP_TIMEOUT_MS, runAcpDelegate } from "./acp-client.js";
 import {
@@ -187,6 +199,8 @@ const VALUE_FLAGS = new Set([
   "from",
   "task-class",
   "kind",
+  "pricing-override",
+  "pricing-version",
   "matrix",
   "out",
   "max-usd",
@@ -330,7 +344,13 @@ function createPipeline(parsed: ParsedArgs, extraFake = false): Pipeline {
     configPath: flagString(parsed, "config"),
   });
   const fakeEnv = ["1", "true", "yes"].includes((env.LW_FAKE_MODEL ?? "").trim().toLowerCase());
-  return new Pipeline({ rootDir, env, fake: extraFake || fakeEnv });
+  const pricingOverridePath = flagString(parsed, "pricing-override");
+  return new Pipeline({
+    rootDir,
+    env,
+    fake: extraFake || fakeEnv,
+    ...(pricingOverridePath ? { pricingOverridePath } : {}),
+  });
 }
 
 function printEstimate(estimate: Awaited<ReturnType<Pipeline["estimateTask"]>>): void {
@@ -1082,6 +1102,9 @@ function cmdScoreRecompute(parsed: ParsedArgs): void {
   console.log(
     `calibration: ${result.calibrationPath} (${Object.keys(result.calibration.kinds).length} kinds)`,
   );
+  console.log(
+    `observed-latency: ${result.observedLatencyPath} (${Object.keys(result.observedLatency.models).length} models)`,
+  );
 }
 
 function cmdScoreShow(parsed: ParsedArgs): void {
@@ -1129,23 +1152,58 @@ function cmdCalibrationShow(parsed: ParsedArgs): void {
   }
   if (!calibration || Object.keys(calibration.kinds).length === 0) {
     console.log("No calibration data yet (run some tasks first).");
-    return;
-  }
-  const kindFilter = flagString(parsed, "kind");
-  const kinds = Object.entries(calibration.kinds).filter(
-    ([kind]) => !kindFilter || kind === kindFilter,
-  );
-  console.log("kind          samples  meanDifficultyError  meanCostRatio  meanLatencyRatio");
-  for (const [kind, stats] of kinds) {
-    console.log(
-      [
-        kind.padEnd(13),
-        String(stats.samples).padStart(7),
-        stats.meanDifficultyError.toFixed(3).padStart(20),
-        stats.meanCostRatio.toFixed(3).padStart(14),
-        stats.meanLatencyRatio.toFixed(3).padStart(17),
-      ].join("  "),
+  } else {
+    const kindFilter = flagString(parsed, "kind");
+    const kinds = Object.entries(calibration.kinds).filter(
+      ([kind]) => !kindFilter || kind === kindFilter,
     );
+    console.log("kind          samples  meanDifficultyError  meanCostRatio  meanLatencyRatio");
+    for (const [kind, stats] of kinds) {
+      console.log(
+        [
+          kind.padEnd(13),
+          String(stats.samples).padStart(7),
+          stats.meanDifficultyError.toFixed(3).padStart(20),
+          stats.meanCostRatio.toFixed(3).padStart(14),
+          stats.meanLatencyRatio.toFixed(3).padStart(17),
+        ].join("  "),
+      );
+    }
+  }
+
+  // Observed latency backfill summary (from traces).
+  const observed = loadObservedLatency(rootDir);
+  if (observed && Object.keys(observed.models).length > 0) {
+    console.log("");
+    console.log("observed latency p95 (from traces):");
+    console.log("model                   samples  p95LatencyMs  meanLatencyMs  source");
+    for (const entry of Object.values(observed.models)) {
+      console.log(
+        [
+          entry.modelId.padEnd(22),
+          String(entry.samples).padStart(7),
+          entry.p95LatencyMs.toFixed(2).padStart(12),
+          entry.meanLatencyMs.toFixed(2).padStart(13),
+          entry.source,
+        ].join("  "),
+      );
+    }
+  }
+}
+
+function cmdCalibrationRefresh(parsed: ParsedArgs): void {
+  const rootDir = resolveRoot(parsed);
+  const result = refreshObservedLatency(rootDir);
+  console.log(
+    `observed-latency: ${result.path} (${Object.keys(result.file.models).length} models)`,
+  );
+  for (const entry of Object.values(result.file.models)) {
+    console.log(
+      `  ${entry.modelId}: samples=${entry.samples} p95=${entry.p95LatencyMs}ms mean=${entry.meanLatencyMs}ms`,
+    );
+  }
+  if (Object.keys(result.file.models).length === 0) {
+    console.log("  No model.called latency samples found in traces yet.");
   }
 }
 
@@ -1160,8 +1218,27 @@ function cmdModelsList(parsed: ParsedArgs): void {
     env: process.env,
     configPath: flagString(parsed, "config"),
   });
-  const config = loadModelsConfig(path.join(rootDir, "models", "models.yaml"));
-  const headers = ["id", "tier", "provider", "model", "credentials", "missing env", "source"];
+  const loaded = loadModelsConfigWithOverrides(path.join(rootDir, "models", "models.yaml"), {
+    rootDir,
+    ...(flagString(parsed, "pricing-override")
+      ? { overridePath: flagString(parsed, "pricing-override") as string }
+      : {}),
+  });
+  const config = loaded.config;
+  const observed = loadObservedLatency(rootDir);
+  const now = new Date();
+  const headers = [
+    "id",
+    "tier",
+    "provider",
+    "model",
+    "credentials",
+    "missing env",
+    "source",
+    "latencyP95Ms",
+    "observedP95Ms",
+    "pricing",
+  ];
   const rows = config.models.map((model) => {
     const availability = getModelAvailability(model, effective.env);
     const sources = credentialSourcesForModel(
@@ -1171,6 +1248,20 @@ function cmdModelsList(parsed: ParsedArgs): void {
       },
       effective,
     );
+    const latency = resolveModelLatency(model, observed);
+    const observedEntry = observed?.models[model.id];
+    const pricing = resolveEffectivePricing(model, {
+      now,
+      ...(loaded.override ? { overrideVersion: loaded.override.fileHash } : {}),
+    });
+    const pricingLabel = [
+      pricing.version,
+      pricing.source === "override-file" ? "override" : "base",
+      pricing.nightDiscountApplied ? `night×${pricing.nightDiscountFactor}` : undefined,
+      `$${pricing.costPerMTok.in}/$${pricing.costPerMTok.out}`,
+    ]
+      .filter(Boolean)
+      .join(" ");
     return [
       model.id,
       model.tier ?? "-",
@@ -1179,6 +1270,11 @@ function cmdModelsList(parsed: ParsedArgs): void {
       availability.available ? "ready" : "missing",
       availability.available ? "-" : availability.missingEnv.join(", "),
       sourceLabel(sources),
+      `${latency.latencyP95Ms}${latency.source === "observed" ? "*" : ""}`,
+      observedEntry
+        ? `${observedEntry.p95LatencyMs} (n=${observedEntry.samples}${observedEntry.samples >= (observed?.minSamples ?? 3) ? "" : ", static fallback"})`
+        : "-",
+      pricingLabel,
     ];
   });
   const widths = headers.map((header, index) =>
@@ -1191,6 +1287,56 @@ function cmdModelsList(parsed: ParsedArgs): void {
       .trimEnd();
   console.log(formatRow(headers));
   for (const row of rows) console.log(formatRow(row));
+}
+
+function cmdModelsRefresh(parsed: ParsedArgs): void {
+  const rootDir = resolveRoot(parsed);
+  const modelsPath = path.join(rootDir, "models", "models.yaml");
+  const baseConfig = loadModelsConfig(modelsPath);
+  const overridePathFlag = flagString(parsed, "pricing-override");
+  const overridePath = overridePathFlag
+    ? path.resolve(overridePathFlag)
+    : repoPaths(rootDir).pricingOverridePath;
+
+  // 1) Observed latency backfill from traces (always).
+  const latencyResult = refreshObservedLatency(rootDir);
+  console.log(
+    `observed-latency: ${latencyResult.path} (${Object.keys(latencyResult.file.models).length} models)`,
+  );
+
+  // 2) Pricing override: explicit file (validate) or generated models.yaml snapshot.
+  const explicitPricing = overridePathFlag !== undefined;
+  if (explicitPricing) {
+    const loadedOverride = loadPricingOverrideForRoot(rootDir, overridePath);
+    if (!loadedOverride) {
+      throw new Error(`Pricing override file not found: ${overridePath}`);
+    }
+    const applied = applyPricingOverrideToConfig(baseConfig, loadedOverride);
+    console.log(`pricing-override: ${overridePath} (valid, version=${loadedOverride.fileHash})`);
+    console.log(
+      `pricing-override models: ${Object.keys(loadedOverride.models).join(", ") || "(none)"}`,
+    );
+    console.log(
+      `effective models: ${applied.models.map((model) => `${model.id}=${resolveEffectivePricing(model).version}`).join(", ")}`,
+    );
+    return;
+  }
+
+  const version = flagString(parsed, "pricing-version") ?? `manual-${new Date().toISOString()}`;
+  const override = buildPricingOverride({
+    models: baseConfig.models,
+    version,
+    updatedAt: new Date().toISOString(),
+    source: "models.yaml",
+  });
+  fs.mkdirSync(path.dirname(overridePath), { recursive: true });
+  fs.writeFileSync(overridePath, serializePricingOverride(override), "utf8");
+  console.log(`pricing-override: ${overridePath} (generated from models.yaml, version=${version})`);
+  if (flagBool(parsed, "from-traces")) {
+    console.log(
+      "  note: --from-traces refreshes observed latency; pricing override mirrors models.yaml",
+    );
+  }
 }
 
 function cmdHarnessList(parsed: ParsedArgs): void {
@@ -1596,9 +1742,12 @@ Usage:
   likewater score recompute [--from data/reports.jsonl]
   likewater score show [--task-class k]
   likewater calibration show [--kind k]
+  likewater calibration refresh          Backfill observed latency p95 from traces
   likewater stats [--since <7d|24h|ISO date>] [--by model|kind|day] [--json]
                                          Local trace statistics (runs/outcomes/tokens/cost/latency)
-  likewater models list
+  likewater models list [--pricing-override <file>]
+  likewater models refresh [--from-traces] [--pricing-override <file>] [--pricing-version <label>]
+                                         Refresh observed latency + pricing override
   likewater config init                  Create personal config dir with config.yaml + credentials.env (0600)
   likewater harness list
   likewater harness show <id[@version]>
@@ -1763,7 +1912,11 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         cmdCalibrationShow(parsed);
         return 0;
       }
-      throw new Error("calibration requires subcommand show");
+      if (sub === "refresh") {
+        cmdCalibrationRefresh(parsed);
+        return 0;
+      }
+      throw new Error("calibration requires subcommand show|refresh");
     case "stats":
       cmdStats(parsed);
       return 0;
@@ -1772,7 +1925,11 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         cmdModelsList(parsed);
         return 0;
       }
-      throw new Error("models requires subcommand list");
+      if (sub === "refresh") {
+        cmdModelsRefresh(parsed);
+        return 0;
+      }
+      throw new Error("models requires subcommand list|refresh");
     case "harness":
       if (sub === "list") {
         cmdHarnessList(parsed);

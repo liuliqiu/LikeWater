@@ -5,6 +5,7 @@ import type {
   ModelResponse,
   ModelToolCall,
   ModelUsage,
+  PricingUsageMetadata,
   StructuredResult,
 } from "@likewater/core";
 import type { ZodType } from "zod";
@@ -32,6 +33,8 @@ export interface FakeAdapterOptions {
   capabilities?: Partial<ModelCapabilities>;
   script: FakeStep[] | ((req: ModelRequest, callIndex: number) => FakeStep);
   costPerMTok?: { in: number; out: number };
+  /** Optional effective pricing provenance recorded on each response. */
+  pricing?: PricingUsageMetadata;
   defaultInputTokens?: number;
   defaultOutputTokens?: number;
   defaultLatencyMs?: number;
@@ -47,6 +50,7 @@ export class FakeAdapter implements ModelAdapter {
   readonly capabilities: ModelCapabilities;
   private readonly script: FakeAdapterOptions["script"];
   private readonly costPerMTok: { in: number; out: number };
+  private readonly pricing?: PricingUsageMetadata;
   private readonly defaultInputTokens: number;
   private readonly defaultOutputTokens: number;
   private readonly defaultLatencyMs: number;
@@ -64,6 +68,7 @@ export class FakeAdapter implements ModelAdapter {
     };
     this.script = options.script;
     this.costPerMTok = options.costPerMTok ?? { in: 0, out: 0 };
+    this.pricing = options.pricing;
     this.defaultInputTokens = options.defaultInputTokens ?? 300;
     this.defaultOutputTokens = options.defaultOutputTokens ?? 100;
     this.defaultLatencyMs = options.defaultLatencyMs ?? 25;
@@ -110,6 +115,9 @@ export class FakeAdapter implements ModelAdapter {
         outputTokens,
         totalTokens: step.usage?.totalTokens ?? inputTokens + outputTokens,
         costUsd,
+        ...((step.usage?.pricing ?? this.pricing)
+          ? { pricing: step.usage?.pricing ?? this.pricing }
+          : {}),
       },
       latencyMs: step.latencyMs ?? this.defaultLatencyMs,
       finishReason: step.finishReason ?? (toolCalls.length > 0 ? "tool-calls" : "stop"),
