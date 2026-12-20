@@ -1,0 +1,41 @@
+id: selfdev-20261221-context-scheduler
+kind: feature
+difficulty: 4
+input: |
+  在 LikeWater 仓库实现 GitHub issues #14 + #15 + #16（context 调度三合一）。最多 100 轮；**读必要文件后尽快动手**；不要全仓 grep、不要读 docs/selfdev 大文件；grep 限定 path（packages/core/src/context、packages/core/test、packages/models/src、models、docs 等）；不要反复跑全套测试，最后统一验证。预算上限 $2.0。
+
+  关键文件：`packages/core/src/context/scheduler.ts`（paybackTurns/paybackSatisfied/decide/compact 逻辑）、`packages/core/src/context/config.ts`、`packages/core/src/context/turn.ts`、`packages/core/src/context/manager.ts`（context.checked emit / buildTurnGroups 使用）、`packages/core/src/schema.ts`（context.checked 事件字段）、`packages/models/src/config.ts`（ModelConfig schema）、`models/models.yaml`、对应测试 `packages/core/test/context-scheduler.test.ts` / `context-manager.test.ts` / `context-turn*.test.ts`，以及 docs/README 相关章节。先读这些再动手。
+
+  要求：
+  **#14 cache-hit ratio d + cache-write premium**
+  - `models/models.yaml` 每模型可选 `cacheHitRatio`（d = cache-hit price / miss price，默认 1/50；在 `packages/models/src/config.ts` 的 ModelConfigSchema 加可选字段，缺省 1/50=0.02；注释/README 注明 DeepSeek ~1/50、OpenAI ~1/2、Claude ~1/10、Qwen implicit ~1/5；现有 models 可显式加 d=0.02 或留空走默认；可加 `cacheWritePremium` 可选字段 w，默认按模型/显式缓存 0 或配置，文档说明 5m TTL w=0.25 / 1h w=1.0 的约定）。
+  - `paybackTurns(u, r, d=1/50)` 按 issue 公式：`r * (1 - d) / (d * (1 - u))`（默认 d=1/50 时与原公式一致；r 默认沿用现有 paybackR）；sigmoid benefit term 也按 d 缩放（按 issue 思路实现并注释）；显式缓存模型把写溢价 `w * P`（或相对成本）计入压缩成本/判断（按现有成本模型合理实现并注释/文档）。
+  - 调度决策需要知道当前模型的 d/w：在 Scheduler/Manager 创建或 decide 时传入（例如 config 或 options.cacheHitRatio/cacheWritePremium），默认取 ModelConfig；`context.checked` trace 事件增加记录 `cacheHitRatio`（d）和 `cacheWritePremium`（w，如适用），schema 加可选字段保持旧事件可解析。
+  - 测试：d ∈ {1/50,1/20,1/10,1/5,1/2} 的 paybackTurns/payback 边界断言；d 影响强制/概率压缩判断；write premium 计入成本（有测试）；context.checked 带 d/w。
+  **#15 payback guard 优先于 forceAt**
+  - `scheduler.ts`：`ratio >= hardAt` 才无条件压缩（hard）；`forceAt` 只表示更倾向压缩/强制检查，不能跳过 payback 检查：payback 不满足时即使 ratio >= forceAt 也不能压缩（概率 0 / action none 或 no compact）；payback 满足时才按 force 逻辑 p=1 compact；文档和注释写清优先级 hardAt > payback > forceAt。
+  - 测试：payback 不满足 + ratio >= forceAt(<hardAt) → 不压缩；payback 满足 + forceAt → 压缩；ratio >= hardAt → 即使 payback 不满足也压缩。
+  **#16 无 user 消息会话压缩边界**
+  - 选择 Option A（固定 token window ~8K 伪 TurnGroup，使 keepRecentTurnGroups 生效）或 Option B（不压缩，仅记录 reason "no-user-turn-groups"）；任选其一但必须文档化。倾向 Option B 简单可靠：当 buildTurnGroups/manager 发现会话没有 role:user 消息时，不压缩并在 `context.checked` 事件写明 `reason: "no-user-turn-groups"`（schema 加可选 reason 字段）；确保正常已有 user 消息的路径行为不变。若选 A，则 test 验证 keepRecent 生效并同样记录伪分组策略 reason。
+  - 测试：无 role:user 的 messages 路径 context.checked 带明确 reason，不崩溃/不一次性压空；已有 user 消息的会话不受影响（旧测试通过）。
+  - 更新 README/context 文档（配置字段 cacheHitRatio/cacheWritePremium、payback 优先级、无 user 消息策略）。
+  - 最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿（当前 331 tests）。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 2.0
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

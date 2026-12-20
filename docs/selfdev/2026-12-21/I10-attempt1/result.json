@@ -1,0 +1,21 @@
+{
+  "task": "I10-attempt1",
+  "traceId": "run-20261220171021-863235",
+  "outcome": "aborted",
+  "turns": 54,
+  "tokens": {
+    "input": 5864113,
+    "output": 152342
+  },
+  "costUsd": 1.831843,
+  "latencyMs": 856211,
+  "preEstimate": {
+    "source": "rules",
+    "difficulty": 4,
+    "expectedTurns": 41,
+    "expectedCostUsd": 0.958876,
+    "expectedLatencyMs": 676280
+  },
+  "accepted": false,
+  "note": "aborted at $1.8 cap after 54 turns with 1 failing models/pricing test + biome formatting; completed in I10b"
+}

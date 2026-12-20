@@ -1,0 +1,21 @@
+{
+  "task": "C1-attempt1",
+  "traceId": "run-20261220160555-b72262",
+  "outcome": "aborted",
+  "turns": 26,
+  "tokens": {
+    "input": 6916158,
+    "output": 64347
+  },
+  "costUsd": 2.030049,
+  "latencyMs": 376580,
+  "preEstimate": {
+    "source": "rules",
+    "difficulty": 4,
+    "expectedTurns": 46,
+    "expectedCostUsd": 0.980674,
+    "expectedLatencyMs": 877472
+  },
+  "accepted": false,
+  "note": "aborted at $2.0 cap after 26 turns with 6 failing core tests; completed in C1b"
+}

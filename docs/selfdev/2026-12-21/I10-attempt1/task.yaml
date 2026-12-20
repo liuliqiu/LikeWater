@@ -1,0 +1,37 @@
+id: selfdev-20261221-pricing-feedback
+kind: feature
+difficulty: 4
+input: |
+  在 LikeWater 仓库实现 GitHub issue #10：价格/延迟反馈（模型定价 override/夜间折扣 + 观测延迟回填）。最多 100 轮；**读必要文件后尽快动手**；不要全仓 grep、不要读 docs/selfdev 大文件；grep 限定 path；最后统一验证。预算上限 $1.8。
+
+  关键文件：`models/models.yaml`、`packages/models/src/config.ts`（ModelConfig/CostPerMTok schema/loadModelsConfig）、`packages/models/src/ai-sdk.ts`（costUsd 计算成本处）、`packages/meta/src/scoring.ts` / `packages/meta/src/estimator.ts`（score/calibration/延迟统计）、`packages/cli/src/index.ts` 的 cmdModelsList / cmdScoreShow / cmdCalibrationShow 等、`packages/core/src/schema.ts`/`trace.ts`（trace/report 字段）、对应测试与 README。先读相关片段。
+
+  要求（保持简单清晰、向后兼容，现有 370 tests 不破坏）：
+  1. **价格 override / 夜间折扣**：
+     - `models/models.yaml` 每模型支持可选价格覆盖与时间折扣配置：例如 `costOverride`（或 `pricing.override: {in,out}`）和/或 `nightDiscount: {start:"22:00", end:"08:00", factor:0.5}`（或 `priceSchedule` 简单结构）；默认不配置时沿用现有 `costPerMTok` 行为。也要支持外部 override 文件（如 `data/pricing-override.yaml`/`--pricing-override <file>` 或 `likewater models refresh` 命令生成/校验 override；至少一种清晰可用的手动 override/refresh 命令，不依赖联网抓取也可用）。override 优先级：override > models.yaml 基础价；记录所用价格来源/版本（如 `pricingVersion` 字符串/编号或文件 hash/时间）到 trace/report/或结果字段，便于审计。
+     - 成本计算能应用有效价格（含夜间折扣按时区/当前时间或运行时间判定，测试可注入时间/时钟）；现有 `costUsd` 行为在未配置 override/折扣时保持完全一致。
+  2. **观测延迟回填**：
+     - 从 traces（`traces/*/*.jsonl` 的 model.called latencyMs 或 run.finished latencyMs）统计每个模型观测延迟 p95（写回 `data/observed-latency.json` 或 `data/calibration.json` 合适位置）；`likewater calibration show` 或 `score show`/`models list` 能看到观测 p95（可加列/字段）；estimator/router/calibration 在计算 latency 估计时优先用观测 p95（有足够样本如 >=3/5）而非静态 `latencyP95Ms`，并记录来源。
+     - 提供命令触发更新：例如 `likewater models refresh [--from-traces]` 或 `likewater calibration refresh`（在 README 写明）；也能在 run 后自然累计或按需计算，但至少有一个命令/自动路径和测试。
+  3. **测试**：价格 override/夜间折扣生效与优先级、无配置兼容旧成本；pricing version/来源记录；观测 p95 统计与回填、latency 估计使用观测值、样本不足回退静态值；CLI 展示/命令测试；现有 370 tests 全绿。
+  4. README 更新（models.yaml 字段示例、override/夜间折扣、refresh/观测延迟命令与查看方式）。
+  5. 最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.8
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace
