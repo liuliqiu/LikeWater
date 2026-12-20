@@ -1,0 +1,6 @@
+sku,warehouse,on_hand,reorder_point,unit_cost
+A-100,east,12,10,4.50
+B-200,east,3,5,12.00
+C-300,west,8,8,2.25
+D-400,west,20,15,1.10
+E-500,central,0,2,7.75

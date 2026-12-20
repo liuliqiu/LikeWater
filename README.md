@@ -568,9 +568,19 @@ maxOutputBytes: 4000 # 可选，默认 4000
 
 `harnesses/` 下是手写模板（`estimate-tight@1`、`execute-loose@1`、`execute-medium@1`、`report-medium@1`、`execute-opencode@1`、`execute-pi@1`、`execute-freehand@1` 等）与 `index.json`；`execute-opencode@2` 为 100 轮长任务 harness（与 v1 相同的提示词和 7 工具集，`maxTurns: 100`）。`likewater harness list` 列出库中条目，`likewater harness show <id[@version]>` 查看编译结果（slots + allowed tools）。`likewater harness tune <harnessId>` 基于当前评分与校准数据由模型提出调优建议并保存为新版本（不覆盖旧版本；`savedVersion` 为空表示无需改动）。
 
+### 任务集（tasksets）与编写约定
+
+仓库内置两套任务集：`tasksets/core-v0/`（12 个零依赖小任务：code-fix / data-extract / refactor）与 `tasksets/extended-v1/`（5 个更大、更真实的任务：多文件重构、长上下文多文档提取、Python 脚本、跨文件 bug fix、CLI 查询解析器）。每个任务目录包含 `task.yaml`、`workspace/`（初始文件与可见测试）、`solution/`（参考解）和 `verifiers/`（隐藏测试/脚本）；verifier 支持 `command`、`json_schema`、`equals` 三种类型。
+
+完整的任务编写规范、目录结构、三类 verifier 用法、本地验证隐藏测试的方法与无网络依赖约定见 [`docs/tasksets.md`](docs/tasksets.md)。例如离线跑一个 extended-v1 任务：
+
+```sh
+LW_FAKE_MODEL=1 likewater run --task tasksets/extended-v1/cf-settlement-fix/task.yaml
+```
+
 ### eval 与 contextModes
 
-`likewater eval run --matrix <matrix.yaml> --out <dir>` 按矩阵批量运行：`taskset`、`models`、`harnesses`、`repeats` 以及可选的 `contextModes: [off, on]`（缺省 `["off"]`）。结果写入 `out/report.json` 与 `out/report.md`，控制台打印汇总，按 Context Mode 分列。
+`likewater eval run --matrix <matrix.yaml> --out <dir>` 按矩阵批量运行：`taskset`、`models`、`harnesses`、`repeats` 以及可选的 `contextModes: [off, on]`（缺省 `["off"]`）。结果写入 `out/report.json` 与 `out/report.md`，控制台打印汇总，按 Context Mode 分列。`matrix.yaml` 中的 `taskset` 可填 `core-v0` 或 `extended-v1`（任务编写与 verifier 约定见 [`docs/tasksets.md`](docs/tasksets.md)）。
 
 ```sh
 LW_FAKE_MODEL=1 likewater eval run --matrix matrix.yaml --out results/fake-v0

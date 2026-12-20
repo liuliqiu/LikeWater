@@ -1,0 +1,36 @@
+id: cf-settlement-fix
+kind: code-fix
+difficulty: 3
+input: |
+  The payment settlement project in this workspace has failing visible tests. Trace the bugs
+  across src/fees.js and src/settle.js (see the contract comments in each file and the visible
+  tests in test/settle.test.js):
+
+  - Fee tier selection must treat the tier upper bound as inclusive (amount <= upToCents).
+  - The percentage fee component must round to the nearest cent, not floor.
+  - Zero-amount charges must incur no fee (feeFor(0) === 0).
+  - settleBatch must ignore duplicate transaction ids (idempotent replay): the duplicate must
+    not change balances, fees, or transactionCount.
+  - Refunds must never incur a fee.
+
+  Fix the code (keep the module/function/export names and return shape intact so hidden tests
+  can import them). All visible tests and hidden edge-case tests must pass.
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 0.75
+  maxTurns: 20
+  maxLatencyMs: 180000
+workspace: workspace
+verifiers:
+  - type: command
+    cmd: |
+      cp ../verifiers/hidden.test.js .hidden.test.js && node --test test/settle.test.js .hidden.test.js; code=$?; rm -f .hidden.test.js; exit $code
+    timeoutMs: 60000

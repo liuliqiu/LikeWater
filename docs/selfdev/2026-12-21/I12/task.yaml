@@ -1,0 +1,38 @@
+id: selfdev-20261221-tasksets-expand
+kind: feature
+difficulty: 3
+input: |
+  在 LikeWater 仓库实现 GitHub issue #12：tasksets 扩充（更大/更真实任务）+ 任务编写与 verifier 约定文档。最多 100 轮；**读必要文件后尽快动手**；不要全仓 grep、不要读 docs/selfdev 大文件；grep 限定 path；最后统一验证。预算上限 $2.0。
+
+  现状：`tasksets/core-v0/` 有 12 个零依赖 JS/JSON 小任务；每个任务目录包含 `task.yaml`、`workspace/`（初始文件+可见测试）、`solution/`（参考解）、`verifiers/`（隐藏测试或脚本），task.yaml 有 verifiers（command/json_schema/equals）。已有测试/ eval 会使用 tasksets；先看 `tasksets/core-v0/cf-sum-range`、`tasksets/core-v0/de-invoice`、`tests/` 与 `packages/*/test` 里涉及 tasksets 的测试，不要破坏现有 382 tests。
+
+  要求：
+  1. 新增一个 taskset（建议 `tasksets/extended-v1/`）包含约 **5 个**更大/更真实、仍 **无外部网络安装依赖** 的任务（可用 node/python/git 等本机工具；workspace 内可含多文件）：
+     - (a) 多文件重构：如 3+ 个 JS/TS(纯 JS 即可) 源文件 + 可见测试，要求抽取/调整 API 且保持行为；
+     - (b) 长上下文/多文档数据提取：多个文本/JSON 文档（总输入较长，如几个 KB-几十 KB）让 agent 汇总/提取结构化结果（用 json_schema/equals verifier 或命令 verifier 验证）；
+     - (c) 使用 git 或 python 的 run_command 任务：workspace 含需要 python 脚本或 git 历史/操作的任务，verifier 检查结果（确保无网络）；
+     - (d) 真实感 bug fix：多文件项目里一个需要定位的 bug（带可见失败测试 + 隐藏 edge tests）；
+     - (e) 第 5 个任选（如命令行工具/解析器/缓存 bug），有明确 verifier。
+     每个任务目录遵循现有约定：task.yaml（id/kind/input/sideEffect/tools/budget/verifiers/workspace: workspace）、workspace/、solution/、verifiers/；task id 唯一，kind 合理（code-fix/refactor/data-extract 等）。确保每个 task 的 verifier 在应用 solution 后能通过（用临时目录复制 workspace+solution 跑 verifier 验证），初始 workspace 应该失败（可见测试或隐藏测试失败，证明任务有区分度，除非 data-extract 初始 final 缺失）。
+  2. 新增 `docs/tasksets.md`（或 docs 下合适文件）：task 编写规范、目录结构、workspace/solution/verifiers 约定、三种 verifier 用法、如何本地验证隐藏测试、如何避免网络依赖；README 的 taskset/eval 章节引用它。
+  3. 不要改动 `tasksets/core-v0` 现有任务；可加测试（如 tests 下验证 extended-v1 任务能被发现/load、每个 task.yaml 可 schema parse、solution 可过 verifier；若加测试注意运行时间合理）。
+  4. 最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿（当前 382 tests），并简述你对 5 个任务逐个的验证结果（solution 通过/初始失败）。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 2.0
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

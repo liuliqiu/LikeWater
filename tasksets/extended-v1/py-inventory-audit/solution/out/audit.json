@@ -1,0 +1,22 @@
+{
+  "byWarehouse": {
+    "central": {
+      "onHand": 0,
+      "skus": 1,
+      "value": 0
+    },
+    "east": {
+      "onHand": 21,
+      "skus": 2,
+      "value": 154.5
+    },
+    "west": {
+      "onHand": 11,
+      "skus": 2,
+      "value": 20.15
+    }
+  },
+  "lowStock": ["C-300", "D-400", "E-500"],
+  "movementCount": 6,
+  "totalValue": 174.65
+}

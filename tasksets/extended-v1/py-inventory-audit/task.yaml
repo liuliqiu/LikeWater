@@ -1,0 +1,38 @@
+id: py-inventory-audit
+kind: code-fix
+difficulty: 3
+input: |
+  This workspace contains a Python inventory audit tool (scripts/audit.py), sample data under
+  data/, a spec in README.md and visible tests in tests/test_audit.py.
+
+  There are multiple bugs in scripts/audit.py:
+  - "adjust" transactions must SET on_hand to the absolute qty, not add to it.
+  - The low-stock rule is on_hand <= reorder_point (inclusive); currently items exactly at the
+    reorder point are missed.
+  Fix scripts/audit.py so the README contract is honoured (keep the CLI flags and output shape),
+  make the visible tests pass, then run the tool to produce out/audit.json for the workspace data:
+
+    python3 scripts/audit.py --inventory data/inventory.csv \
+      --transactions data/transactions.jsonl --out out/audit.json
+
+  Hidden tests will exercise edge cases (adjust/ship clamps, reorder boundary, unknown SKUs) and
+  verify out/audit.json.
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 0.75
+  maxTurns: 20
+  maxLatencyMs: 180000
+workspace: workspace
+verifiers:
+  - type: command
+    cmd: |
+      cp ../verifiers/hidden_test.py .hidden_test.py && python3 .hidden_test.py; code=$?; rm -f .hidden_test.py; exit $code
+    timeoutMs: 60000

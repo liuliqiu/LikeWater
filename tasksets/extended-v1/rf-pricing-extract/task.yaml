@@ -1,0 +1,34 @@
+id: rf-pricing-extract
+kind: refactor
+difficulty: 3
+input: |
+  This small JS project parses order lines and renders an invoice report. Pricing math is
+  currently duplicated inside src/report.js. Extract it into a new module src/pricing.js that
+  exports:
+    - lineTotalCents(line): line.qty * line.unitCents
+    - subtotalCents(lines): sum of lineTotalCents for all lines
+    - taxCents(subtotal, taxRateBps): Math.round(subtotal * taxRateBps / 10000)
+    - grandTotalCents(lines, taxRateBps): subtotalCents(lines) + taxCents(subtotal, taxRateBps)
+  Then refactor src/report.js so buildReport(lines, taxRateBps) requires("./pricing") and uses
+  those helpers instead of computing totals inline. Preserve the exact report output format and
+  existing exports (src/money.js, src/orders.js, src/report.js). Both visible tests and hidden
+  edge-case tests must pass.
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 0.75
+  maxTurns: 20
+  maxLatencyMs: 180000
+workspace: workspace
+verifiers:
+  - type: command
+    cmd: |
+      cp ../verifiers/hidden.test.js .hidden.test.js && node --test test/report.test.js test/pricing.test.js .hidden.test.js; code=$?; rm -f .hidden.test.js; exit $code
+    timeoutMs: 60000

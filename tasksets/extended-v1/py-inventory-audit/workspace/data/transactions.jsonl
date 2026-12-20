@@ -1,0 +1,7 @@
+{"type":"receive","sku":"A-100","qty":5}
+{"type":"ship","sku":"A-100","qty":4}
+{"type":"adjust","sku":"B-200","qty":6}
+{"type":"receive","sku":"B-200","qty":2}
+{"type":"ship","sku":"C-300","qty":1}
+{"type":"adjust","sku":"D-400","qty":4}
+{"type":"receive","sku":"UNKNOWN","qty":9}
