@@ -1,0 +1,21 @@
+{
+  "task": "I4d",
+  "traceId": "run-20261220164215-70f2bb",
+  "outcome": "aborted",
+  "turns": 40,
+  "tokens": {
+    "input": 3902781,
+    "output": 118559
+  },
+  "costUsd": 1.238577,
+  "latencyMs": 716408,
+  "preEstimate": {
+    "source": "fallback",
+    "difficulty": 3,
+    "expectedTurns": 6,
+    "expectedCostUsd": 0,
+    "expectedLatencyMs": 0
+  },
+  "verification": "pnpm build && pnpm -r test (358 passed); biome check clean",
+  "accepted": true
+}

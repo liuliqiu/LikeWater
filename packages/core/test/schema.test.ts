@@ -240,12 +240,22 @@ describe("trace writer/reader", () => {
         attempts: 2,
         retries: 1,
       });
-      writer.emit({ type: "tool.called", name: "list_dir", args: "{}", ok: true, latencyMs: 1 });
+      writer.emit({
+        type: "tool.called",
+        name: "list_dir",
+        args: "{}",
+        ok: true,
+        latencyMs: 1,
+        toolCallId: "call-0",
+        sideEffect: "none",
+      });
       writer.emit({
         type: "tool.rejected",
         name: "read_file",
         args: "{}",
         reason: "escapes workspace",
+        toolCallId: "call-1",
+        sideEffect: "none",
       });
       writer.emit({
         type: "verification.result",

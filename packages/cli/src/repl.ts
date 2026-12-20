@@ -3,9 +3,18 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import { readTrace, type TraceEvent } from "@likewater/core";
+import {
+  readTrace,
+  SessionStateSchema,
+  type TaskSpec,
+  type ToolApprovalRequest,
+  type TraceEvent,
+} from "@likewater/core";
+import { Pipeline } from "@likewater/meta";
 import { runBtw } from "./btw.js";
-import { findSession, listSessionMetadata, sessionsDir } from "./sessions.js";
+import { createForkSession } from "./fork.js";
+import { findSession, listSessionMetadata, persistSession, sessionsDir } from "./sessions.js";
+import { createTextTaskDir, persistTextTaskDir } from "./text-task.js";
 import {
   formatStatusLine,
   matchCommands,
@@ -32,6 +41,10 @@ export interface ReplOptions {
   color?: boolean;
   /** Force the y/N approval prompt even when stdin is not a TTY. */
   requireApproval?: boolean;
+  /** Map to --allow-irreversible and auto-approve per-tool prompts. */
+  allowIrreversible?: boolean;
+  /** Optional Pipeline factory (tests / embedding can inject fixture adapters). */
+  pipelineFactory?: (rootDir: string, env: NodeJS.ProcessEnv) => Pipeline;
 }
 
 interface RunOutput {
@@ -62,11 +75,6 @@ function spawnRun(args: string[], options: ReplOptions): RunOutput {
     stdout: result.stdout ?? "",
     stderr: result.stderr ?? "",
   };
-}
-
-function extractField(output: string, field: string): string | undefined {
-  const match = new RegExp(`^${field}:\\s+(.+)$`, "m").exec(output);
-  return match?.[1]?.trim();
 }
 
 function sumTokens(events: TraceEvent[]): { input: number; output: number } {
@@ -124,12 +132,14 @@ function helpText(): string {
     "  Ctrl+C / Ctrl+D       Exit",
     "  -c, --continue        Start with the most recent session",
     "  -s <id>               Start with a specific session",
-    "  --auto                Auto-approve edit/command runs (same as LW_TUI_AUTO_APPROVE=1)",
+    "  --auto                Auto-approve edits/commands per tool (also --allow-irreversible /",
+    "                        LW_TUI_AUTO_APPROVE=1)",
     "  --no-color            Disable ANSI colors (also NO_COLOR=1)",
     "",
     "Any other input runs as a task description (same as `likewater run --text <text>`).",
-    "By default edits/commands ask for confirmation (y/N) on a TTY;",
-    "set LW_TUI_AUTO_APPROVE=1 or --auto to auto-approve, or LW_TUI_APPROVAL=1 to force the prompt on pipes.",
+    "Approval: on a TTY the task and each edit/command tool call wait for y/N;",
+    "set LW_TUI_AUTO_APPROVE=1 or --auto/--allow-irreversible to auto-approve every tool,",
+    "or LW_TUI_APPROVAL=1 to force the prompts on pipes.",
   ].join("\n");
 }
 
@@ -174,9 +184,11 @@ export async function runRepl(options: ReplOptions): Promise<number> {
   const output = options.output ?? process.stdout;
   const errorOutput = options.errorOutput ?? process.stderr;
   let colorOn = options.color ?? !envEnabled(env, "NO_COLOR");
-  const stdoutIsTty = Boolean((output as NodeJS.WriteStream).isTTY);
   const stdinIsTty = Boolean((input as NodeJS.ReadStream).isTTY);
-  const autoApprove = options.auto === true || envEnabled(env, "LW_TUI_AUTO_APPROVE");
+  const autoApprove =
+    options.auto === true ||
+    options.allowIrreversible === true ||
+    envEnabled(env, "LW_TUI_AUTO_APPROVE");
   const approvalPromptNeeded =
     options.requireApproval === true ||
     envEnabled(env, "LW_TUI_APPROVAL") ||
@@ -247,29 +259,69 @@ export async function runRepl(options: ReplOptions): Promise<number> {
     }
   };
 
-  const runTextTask = (text: string, background: boolean): void => {
-    const args = ["run", "--root", options.rootDir, "--text", text];
-    if (background) args.push("--bg");
-    if (autoApprove) args.push("--allow-irreversible");
-    const result = spawnRun(args, options);
-    const stdout = result.stdout.trimEnd();
-    if (stdout) {
-      for (const line of stdout.split("\n")) write(line);
-    }
-    if (result.status !== 0) {
-      const stderr = result.stderr.trimEnd();
-      if (stderr) errorOutput.write(`${stderr}\n`);
-      return;
-    }
+  const createPipeline = (): Pipeline =>
+    options.pipelineFactory
+      ? options.pipelineFactory(options.rootDir, env)
+      : new Pipeline({ rootDir: options.rootDir, env });
+
+  const approveToolCall = async (request: ToolApprovalRequest): Promise<boolean> => {
+    if (autoApprove || !approvalPromptNeeded) return true;
+    const argsText = (() => {
+      try {
+        const raw = typeof request.args === "string" ? request.args : JSON.stringify(request.args);
+        return raw.length > 160 ? `${raw.slice(0, 160)}…` : raw;
+      } catch {
+        return String(request.args);
+      }
+    })();
+    const idSuffix = request.toolCallId ? ` (${request.toolCallId})` : "";
+    return requestApproval(`tool ${request.toolName}${idSuffix} ${argsText}`);
+  };
+
+  const printRunSummaryLines = (sessionId: string): void => {
+    const view = readConversation(sessionId, env);
+    if (view.answer) write(`answer: ${view.answer}`);
+    write(`sessionId: ${sessionId}`);
+  };
+
+  const runTextTask = async (text: string, background: boolean): Promise<void> => {
     if (background) {
+      const args = ["run", "--root", options.rootDir, "--text", text, "--bg"];
+      if (autoApprove) args.push("--allow-irreversible");
+      const result = spawnRun(args, options);
+      const stdout = result.stdout.trimEnd();
+      if (stdout) {
+        for (const line of stdout.split("\n")) write(line);
+      }
+      if (result.status !== 0) {
+        const stderr = result.stderr.trimEnd();
+        if (stderr) errorOutput.write(`${stderr}\n`);
+        return;
+      }
       const match = /started background session (\S+)/.exec(result.stdout);
       if (match?.[1]) write(`background session: ${match[1]}`);
       return;
     }
-    const sessionId = extractField(result.stdout, "sessionId");
-    if (sessionId) {
-      currentSessionId = sessionId;
-      renderConversation(sessionId);
+    const pipeline = createPipeline();
+    const textTask = createTextTaskDir({ text });
+    let persistedId: string | undefined;
+    try {
+      const result = await pipeline.run({
+        task: textTask.task,
+        taskDir: textTask.taskDir,
+        allowIrreversible: autoApprove,
+        onToolApproval: approveToolCall,
+      });
+      persistTextTaskDir(textTask.taskDir, result.runDir);
+      const persisted = persistSession({ result, env });
+      persistedId = persisted.id;
+    } finally {
+      fs.rmSync(textTask.taskDir, { recursive: true, force: true });
+    }
+    if (persistedId) {
+      currentSessionId = persistedId;
+      printRunSummaryLines(persistedId);
+      renderConversation(persistedId);
     }
   };
 
@@ -308,13 +360,12 @@ export async function runRepl(options: ReplOptions): Promise<number> {
     write(record.answer);
   };
 
-  const forkSession = (arg: string): void => {
+  const forkSession = async (arg: string): Promise<void> => {
     if (!currentSessionId) {
       write("No active session. Run a task first, then use /fork.");
       return;
     }
     const tokens = tokenizeArgs(arg);
-    const args = ["fork", currentSessionId, "--root", options.rootDir];
     let model: string | undefined;
     let harness: string | undefined;
     let text: string | undefined;
@@ -348,26 +399,54 @@ export async function runRepl(options: ReplOptions): Promise<number> {
         return;
       }
     }
-    if (turn !== undefined) args.push("--at", turn);
-    if (model !== undefined) args.push("--model", model);
-    if (harness !== undefined) args.push("--harness", harness);
-    if (text !== undefined) args.push("--text", text);
-    if (autoApprove) args.push("--allow-irreversible");
-    const result = spawnRun(args, options);
-    const stdout = result.stdout.trimEnd();
-    if (stdout) {
-      for (const line of stdout.split("\n")) write(line);
-    }
-    if (result.status !== 0) {
-      const stderr = result.stderr.trimEnd();
-      if (stderr) errorOutput.write(`${stderr}\n`);
+    const session = findSession(currentSessionId, env);
+    if (!session) {
+      write(`Session not found: ${currentSessionId}`);
       return;
     }
-    const sessionId = extractField(result.stdout, "sessionId");
-    if (sessionId) {
-      currentSessionId = sessionId;
-      renderConversation(sessionId);
+    if (!fs.existsSync(session.sessionFile)) {
+      write(`Session file not found: ${session.sessionFile}`);
+      return;
     }
+    const source = SessionStateSchema.parse(
+      JSON.parse(fs.readFileSync(session.sessionFile, "utf8")),
+    );
+    let atTurn: number | undefined;
+    if (turn !== undefined) {
+      const parsedAt = Number(turn);
+      if (!Number.isInteger(parsedAt) || parsedAt < 0) {
+        write(`Invalid --at: ${turn} (expected non-negative integer)`);
+        return;
+      }
+      atTurn = parsedAt;
+    }
+    const fork = createForkSession({
+      source,
+      sourceId: session.id,
+      rootDir: options.rootDir,
+      env,
+      atTurn,
+      modelId: model,
+      harnessId: harness,
+      text,
+    });
+    if (fork.clamped) {
+      errorOutput.write(
+        `--at ${fork.clamped.requested} out of range; clamped to ${fork.clamped.effective} (available turns: ${fork.clamped.available})\n`,
+      );
+    }
+    const pipeline = createPipeline();
+    const result = await pipeline.run({
+      resumePath: fork.sessionFile,
+      allowIrreversible: autoApprove,
+      onToolApproval: approveToolCall,
+    });
+    const persisted = persistSession({ result, env, sessionId: fork.id });
+    currentSessionId = persisted.id;
+    printRunSummaryLines(persisted.id);
+    renderConversation(persisted.id);
+    write(`forkedFrom: ${session.id}`);
+    write(`forkedAtTurn: ${fork.session.turns}`);
   };
 
   const rl = readline.createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY });
@@ -422,7 +501,7 @@ export async function runRepl(options: ReplOptions): Promise<number> {
           prompt();
           continue;
         }
-        runTextTask(line, false);
+        await runTextTask(line, false);
         printStatus();
       } else {
         const space = line.search(/\s/);
@@ -468,7 +547,7 @@ export async function runRepl(options: ReplOptions): Promise<number> {
             break;
           case "/bg":
             if (!arg) write("Usage: /bg <text>");
-            else runTextTask(arg, true);
+            else await runTextTask(arg, true);
             printStatus();
             break;
           case "/sessions":
@@ -478,7 +557,7 @@ export async function runRepl(options: ReplOptions): Promise<number> {
           case "/fork": {
             const approved = await requestApproval("fork + run (may edit files / run commands)");
             if (!approved) write("Rejected: fork not run.");
-            else forkSession(arg);
+            else await forkSession(arg);
             printStatus();
             break;
           }

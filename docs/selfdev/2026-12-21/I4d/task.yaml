@@ -1,0 +1,35 @@
+id: selfdev-20261221-tool-approval
+kind: feature
+difficulty: 3
+input: |
+  在 LikeWater 仓库完成 GitHub issue #4 的收尾：runtime 逐工具审批回调（当前 TUI 审批是整次运行前确认，issue 要求 edits/commands 逐工具等待许可除非 --auto/--allow-irreversible）。最多 100 轮；**读必要文件后尽快动手**；不要全仓 grep、不要读 docs/selfdev 大文件；grep 限定 path；最后统一验证。预算上限 $1.2。
+
+  关键文件：`packages/core/src/runtime.ts`（runTask/resumeTask 循环、工具调用 registry.execute 附近）、`packages/core/src/tools.ts`（ToolContext/execute/registry/rejected 处理）、`packages/core/src/schema.ts`（trace 事件；tool.rejected 等）、`packages/cli/src/tui.ts` 和 `packages/cli/src/repl.ts`（TUI 审批逻辑/approve 函数）、`packages/cli/src/index.ts`（run --allow-irreversible/--auto 及 cli 选项）、`packages/cli/test/tui.test.ts`、`packages/core/test/tools.test.ts`。先读相关片段再动手。
+
+  要求：
+  1. 给 runtime/pipeline 的 runTask/resumeTask 增加可选 `onToolApproval?: (req: { toolName: string; args: unknown; toolCallId?: string; sideEffect?: string }) => Promise<boolean> | boolean`（或等价）；对编辑/命令类工具（edit_file、write_file、run_command；其它工具可按需要）在执行前调用审批回调。
+  2. 审批拒绝：不执行工具，产生 tool.rejected/tool-result 给模型（让 agent loop 继续，不崩溃）；trace 记录明确（如 tool.approval 事件或 tool.rejected reason "user-denied"；schema 加事件/字段保持旧 trace 可解析）。审批允许：正常执行。
+  3. CLI/TUI：`likewater` / `tui` / `repl` 传 onToolApproval：默认交互 TTY 下逐个工具等待 y/N（复用/扩展现有审批逻辑）；非交互管道下保持可用（可用 LW_TUI_APPROVAL=1 强制弹出/测试、默认非交互自动放行或按现有规则），`--auto` / `--allow-irreversible` / `LW_TUI_AUTO_APPROVE=1` 自动放行；不再只做整次运行前的 TUI 确认（或保留运行前确认但逐工具回调也生效，文档说明）。
+  4. 普通 `run --task/--text` 默认不传回调时行为与现在完全一致（现有测试不变）。`--allow-irreversible` 仍然控制不可逆任务/工具。
+  5. 测试：runtime/core 单测覆盖允许/拒绝（FakeModel/工具注册）；CLI/TUI 测试覆盖交互管道逐工具拒绝/接受、自动放行、普通 run 兼容；现有 352 tests 全绿。
+  6. README 更新 TUI 审批边界说明（现在支持逐工具审批/拒绝、--auto、LW_TUI_APPROVAL）。
+  7. 最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.2
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

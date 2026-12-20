@@ -97,6 +97,38 @@ export interface ModelCachePricing {
   cacheWritePremium?: number;
 }
 
+export interface ToolApprovalRequest {
+  toolName: string;
+  args: unknown;
+  toolCallId?: string;
+  sideEffect?: "none" | "reversible" | "irreversible";
+}
+
+export type ToolApprovalHandler = (request: ToolApprovalRequest) => Promise<boolean> | boolean;
+
+const READ_ONLY_TOOLS = new Set(["read_file", "list_dir", "glob", "grep", "context_query"]);
+
+/** True when a tool can edit files or run commands and should be approved first. */
+export function toolRequiresApproval(toolName: string): boolean {
+  return !READ_ONLY_TOOLS.has(toolName);
+}
+
+/** Best-effort side-effect classification for a tool name. */
+export function toolSideEffect(toolName: string): "none" | "reversible" | "irreversible" {
+  if (READ_ONLY_TOOLS.has(toolName)) return "none";
+  if (toolName === "edit_file" || toolName === "write_file") return "reversible";
+  return "irreversible";
+}
+
+function parseApprovalArgs(rawArgs: unknown): unknown {
+  if (typeof rawArgs !== "string") return rawArgs ?? {};
+  try {
+    return JSON.parse(rawArgs) as unknown;
+  } catch {
+    return rawArgs;
+  }
+}
+
 export interface RuntimeDeps {
   estimate: (ctx: EstimateContext) => Promise<EstimateResult> | EstimateResult;
   route: (ctx: RouteContext) => Promise<DispatchDecision> | DispatchDecision;
@@ -126,6 +158,8 @@ export interface RunTaskOptions {
   contextMode?: "off" | "on";
   /** Optional context_tool configuration (already merged; task.context still applies). */
   contextConfig?: Partial<ContextConfig>;
+  /** Optional per-tool approval callback invoked before edit/command tools execute. */
+  onToolApproval?: ToolApprovalHandler;
   /** Optional synchronous observer invoked after each trace event is persisted. */
   onEvent?: (event: TraceEvent) => void;
 }
@@ -143,6 +177,8 @@ export interface ResumeTaskOptions {
   date?: string;
   // Thresholds for the deviation-triggered thorough review (defaults to scoring defaults).
   thoroughTrigger?: ThoroughTriggerConfig;
+  /** Optional per-tool approval callback invoked before edit/command tools execute. */
+  onToolApproval?: ToolApprovalHandler;
   /** Optional synchronous observer invoked after each trace event is persisted. */
   onEvent?: (event: TraceEvent) => void;
 }
@@ -234,6 +270,7 @@ interface ExecutionSetup {
   thoroughTrigger: ThoroughTriggerConfig;
   contextManager?: ContextManager;
   contextWindow: number;
+  onToolApproval?: ToolApprovalHandler;
 }
 
 interface LoopOutcome {
@@ -493,6 +530,7 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
     reporterMode: options.reporterMode ?? "auto",
     signal: options.signal,
     thoroughTrigger: options.thoroughTrigger ?? DEFAULT_THOROUGH_TRIGGER,
+    onToolApproval: options.onToolApproval,
     contextManager:
       options.contextMode === "on"
         ? (() => {
@@ -652,6 +690,7 @@ export async function resumeTask(
     signal: options.signal,
     thoroughTrigger: options.thoroughTrigger ?? DEFAULT_THOROUGH_TRIGGER,
     contextWindow: 200_000,
+    onToolApproval: options.onToolApproval,
   };
   const loop = await executeLoop(setup, deps);
   return finalizeRun(setup, loop, deps, finish);
@@ -1022,6 +1061,43 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
           });
           continue;
         }
+        const sideEffect = toolSideEffect(call.name);
+        if (
+          setup.onToolApproval &&
+          allowedTools.includes(call.name) &&
+          registry.has(call.name) &&
+          toolRequiresApproval(call.name)
+        ) {
+          let approved = false;
+          try {
+            approved = await setup.onToolApproval({
+              toolName: call.name,
+              args: parseApprovalArgs(call.arguments),
+              toolCallId: call.id,
+              sideEffect,
+            });
+          } catch {
+            approved = false;
+          }
+          if (!approved) {
+            toolFailures += 1;
+            trace.emit({
+              type: "tool.rejected",
+              name: call.name,
+              args: argsSummary,
+              reason: "user-denied",
+              toolCallId: call.id,
+              sideEffect,
+            });
+            messages.push({
+              role: "tool",
+              toolCallId: call.id,
+              name: call.name,
+              content: "ERROR: tool rejected: user-denied (user did not approve this tool call)",
+            });
+            continue;
+          }
+        }
         try {
           const result = await registry.execute(call.name, call.arguments, {
             workspaceDir,
@@ -1036,6 +1112,8 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
             ok: result.ok,
             latencyMs: result.latencyMs ?? 0,
             error: result.ok ? undefined : result.error,
+            toolCallId: call.id,
+            sideEffect,
           });
           messages.push({
             role: "tool",
@@ -1051,6 +1129,8 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
               name: call.name,
               args: argsSummary,
               reason: error.reason,
+              toolCallId: call.id,
+              sideEffect,
             });
             messages.push({
               role: "tool",
