@@ -18,7 +18,7 @@
 - **可观测性与上下文**：`likewater stats` 本地 trace 统计、估算器非零基线（未提供 modelConfig 时使用 kind 基线 + 默认价格/延迟）、`context_tool` 上下文压缩/检索/驱逐（`--context-mode on`，支持模型级 `cacheHitRatio`/`cacheWritePremium` 回本调度）。
 - **价格与延迟反馈**：`data/pricing-override.yaml`（或 `--pricing-override <file>`）价格覆盖/夜间折扣配置，`models.yaml` 支持 `pricing.override`/`costOverride`/`nightDiscount`/`pricingVersion`；实际生效价格来源/版本记录到 `model.called`/报告/`run.finished`；从 trace 回填观测延迟 p95（`data/observed-latency.json`）并在路由/估计/`models list` 中使用（`likewater models refresh`、`likewater calibration refresh`）。
 - **命令执行隔离**：`run_command` 支持 Docker 容器后端（`isolation: container`，`--isolation none|container` / `LW_ISOLATION` / 根 `isolation.yaml` / 任务级 `isolation`），默认 `none` 保持原有本地执行；容器挂载 workspace、禁用网络、非 root、只读约束清理、超时销毁容器，并在 `tool.called` trace 中记录实际 `isolation`（`none|container|fallback`）。
-- **测试**：约 412 个 vitest 测试（单测 + FakeModel 集成 + cassette 回放 + e2e）；另有 5 个 Docker 容器隔离集成测试，在无 Docker 权限或缺少本地镜像的环境自动 skip，有 Docker 时运行通过。
+- **测试**：约 435 个 vitest 测试（单测 + FakeModel 集成 + cassette 回放 + e2e）；另有 5 个 Docker 容器隔离集成测试，在无 Docker 权限或缺少本地镜像的环境自动 skip，有 Docker 时运行通过。
 
 尚未实现：
 
@@ -842,7 +842,7 @@ pnpm typecheck                   # 全部包 + 根 tsconfig 类型检查
 pnpm verify                      # build + test + typecheck + biome check 一条龙
 ```
 
-当前共约 **412** 个 vitest 测试（另有 5 个真实 Docker 容器隔离集成测试：无 Docker 权限或缺少本地 `node:22` 镜像时自动 skip，有 Docker 时运行通过），覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、run_command 隔离（none/container/fallback、Docker argv、探测、超时清理、trace isolation，真实 Docker 集成测试）、自定义工具加载、runtime 逐工具审批允许/拒绝、context_tool 压缩/检索/驱逐（cacheHitRatio/cacheWritePremium、payback 优先于 forceAt、无 user 消息 `no-user-turn-groups`）、价格覆盖/夜间折扣与价格来源版本记录、观测延迟 p95 回填与使用、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter（OpenAI-compatible 与 Anthropic）本地 mock 服务与 cassette 回放、taskset 参考解（core-v0 与 extended-v1）、eval 矩阵与 `--max-usd` 成本护栏、CLI init/REPL/会话/后台/fork/btw/stats、ACP agent（stdio JSON-RPC、帧解析、session 生命周期/取消/权限）、ACP client/delegate（外部 mock agent 的 answer/工具 diff/权限 allow/deny/超时/取消/协议错误）、个人配置 `config init`/凭据优先级/`--config` 与 `models list`。
+当前共约 **435** 个 vitest 测试（另有 5 个真实 Docker 容器隔离集成测试：无 Docker 权限或缺少本地 `node:22` 镜像时自动 skip，有 Docker 时运行通过），覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、run_command 隔离（none/container/fallback、Docker argv、探测、超时清理、trace isolation，真实 Docker 集成测试）、自定义工具加载、runtime 逐工具审批允许/拒绝、context_tool 压缩/检索/驱逐（cacheHitRatio/cacheWritePremium、payback 优先于 forceAt、无 user 消息 `no-user-turn-groups`）、价格覆盖/夜间折扣与价格来源版本记录、观测延迟 p95 回填与使用、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter（OpenAI-compatible 与 Anthropic）本地 mock 服务与 cassette 回放、taskset 参考解（core-v0 与 extended-v1）、eval 矩阵与 `--max-usd` 成本护栏、CLI init/REPL/会话/后台/fork/btw/stats、ACP agent（stdio JSON-RPC、帧解析、session 生命周期/取消/权限）、ACP client/delegate（外部 mock agent 的 answer/工具 diff/权限 allow/deny/超时/取消/协议错误）、个人配置 `config init`/凭据优先级/`--config` 与 `models list`。
 
 ## 已知限制
 
