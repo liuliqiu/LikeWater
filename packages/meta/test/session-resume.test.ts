@@ -124,24 +124,41 @@ describe("session resume", () => {
     expect(finalSession.messages.length).toBeGreaterThan(failedSession.messages.length);
   });
 
-  it("refuses to resume a finished session", async () => {
+  it("resumes a finished+success session, appending turns to the same trace", async () => {
     const pipeline = new Pipeline({ rootDir: root, fake: true, rng: () => 1 });
     const done = await pipeline.run({ taskPath: TASK_PATH(), noReport: true });
     expect(done.outcome).toBe("success");
     const session = readSession(done.traceId);
     expect(session.status).toBe("finished");
-
-    await expect(
-      pipeline.run({ resumePath: sessionPath(done.traceId), maxTurns: 5, noReport: true }),
-    ).rejects.toThrow(/already finished.*success/i);
-
-    // trace must remain untouched (only the original run.started, not resumed)
+    expect(session.outcome).toBe("success");
+    const previousTurns = session.turns;
+    const previousMessageCount = session.messages.length;
     const traceBefore = readTrace(done.tracePath);
-    const started = traceBefore.filter(
+    const startedBefore = traceBefore.filter(
       (e): e is Extract<typeof e, { type: "run.started" }> => e.type === "run.started",
     );
-    expect(started).toHaveLength(1);
-    expect(started[0]!.resumed).toBeUndefined();
+    expect(startedBefore).toHaveLength(1);
+
+    const resumed = await pipeline.run({
+      resumePath: sessionPath(done.traceId),
+      maxTurns: Math.max(previousTurns + 5, 10),
+      noReport: true,
+    });
+    expect(resumed.outcome).toBe("success");
+    expect(resumed.traceId).toBe(done.traceId);
+    expect(resumed.turns).toBeGreaterThan(previousTurns);
+
+    const traceAfter = readTrace(done.tracePath);
+    const startedAfter = traceAfter.filter(
+      (e): e is Extract<typeof e, { type: "run.started" }> => e.type === "run.started",
+    );
+    expect(startedAfter).toHaveLength(2);
+    expect(startedAfter[1]!.resumed).toBe(true);
+    const finalSession = readSession(done.traceId);
+    expect(finalSession.status).toBe("finished");
+    expect(finalSession.outcome).toBe("success");
+    expect(finalSession.turns).toBe(resumed.turns);
+    expect(finalSession.messages.length).toBeGreaterThan(previousMessageCount);
   });
 
   it("resumes a finished session whose outcome is failed", async () => {

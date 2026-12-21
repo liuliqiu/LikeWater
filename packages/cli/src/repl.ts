@@ -43,6 +43,8 @@ export interface ReplOptions {
   requireApproval?: boolean;
   /** Map to --allow-irreversible and auto-approve per-tool prompts. */
   allowIrreversible?: boolean;
+  /** Auto-approve task-level prompts only; per-tool prompts still ask (also LW_TUI_TASK_AUTO=1). */
+  taskAuto?: boolean;
   /** Optional Pipeline factory (tests / embedding can inject fixture adapters). */
   pipelineFactory?: (rootDir: string, env: NodeJS.ProcessEnv) => Pipeline;
 }
@@ -134,11 +136,14 @@ function helpText(): string {
     "  -s <id>               Start with a specific session",
     "  --auto                Auto-approve edits/commands per tool (also --allow-irreversible /",
     "                        LW_TUI_AUTO_APPROVE=1)",
+    "  --task-auto           Auto-approve the task-level prompt but still ask per tool",
+    "                        (also LW_TUI_TASK_AUTO=1)",
     "  --no-color            Disable ANSI colors (also NO_COLOR=1)",
     "",
     "Any other input runs as a task description (same as `likewater run --text <text>`).",
     "Approval: on a TTY the task and each edit/command tool call wait for y/N;",
     "set LW_TUI_AUTO_APPROVE=1 or --auto/--allow-irreversible to auto-approve every tool,",
+    "set --task-auto or LW_TUI_TASK_AUTO=1 to skip only the task-level prompt,",
     "or LW_TUI_APPROVAL=1 to force the prompts on pipes.",
   ].join("\n");
 }
@@ -189,6 +194,8 @@ export async function runRepl(options: ReplOptions): Promise<number> {
     options.auto === true ||
     options.allowIrreversible === true ||
     envEnabled(env, "LW_TUI_AUTO_APPROVE");
+  const taskAuto =
+    !autoApprove && (options.taskAuto === true || envEnabled(env, "LW_TUI_TASK_AUTO"));
   const approvalPromptNeeded =
     options.requireApproval === true ||
     envEnabled(env, "LW_TUI_APPROVAL") ||
@@ -275,7 +282,7 @@ export async function runRepl(options: ReplOptions): Promise<number> {
       }
     })();
     const idSuffix = request.toolCallId ? ` (${request.toolCallId})` : "";
-    return requestApproval(`tool ${request.toolName}${idSuffix} ${argsText}`);
+    return promptYesNo(`tool ${request.toolName}${idSuffix} ${argsText}`);
   };
 
   const printRunSummaryLines = (sessionId: string): void => {
@@ -287,7 +294,7 @@ export async function runRepl(options: ReplOptions): Promise<number> {
   const runTextTask = async (text: string, background: boolean): Promise<void> => {
     if (background) {
       const args = ["run", "--root", options.rootDir, "--text", text, "--bg"];
-      if (autoApprove) args.push("--allow-irreversible");
+      if (autoApprove || taskAuto) args.push("--allow-irreversible");
       const result = spawnRun(args, options);
       const stdout = result.stdout.trimEnd();
       if (stdout) {
@@ -309,7 +316,7 @@ export async function runRepl(options: ReplOptions): Promise<number> {
       const result = await pipeline.run({
         task: textTask.task,
         taskDir: textTask.taskDir,
-        allowIrreversible: autoApprove,
+        allowIrreversible: autoApprove || taskAuto,
         onToolApproval: approveToolCall,
       });
       persistTextTaskDir(textTask.taskDir, result.runDir);
@@ -438,7 +445,7 @@ export async function runRepl(options: ReplOptions): Promise<number> {
     const pipeline = createPipeline();
     const result = await pipeline.run({
       resumePath: fork.sessionFile,
-      allowIrreversible: autoApprove,
+      allowIrreversible: autoApprove || taskAuto,
       onToolApproval: approveToolCall,
     });
     const persisted = persistSession({ result, env, sessionId: fork.id });
@@ -455,13 +462,7 @@ export async function runRepl(options: ReplOptions): Promise<number> {
     output.write("likewater> ");
   };
 
-  const requestApproval = async (description: string): Promise<boolean> => {
-    if (!approvalPromptNeeded || autoApprove) {
-      if (autoApprove && !stdinIsTty && !options.requireApproval) {
-        write("[auto] approved (LW_TUI_AUTO_APPROVE / --auto)");
-      }
-      return true;
-    }
+  const promptYesNo = async (description: string): Promise<boolean> => {
     write(`Approve ${description}? [y/N]`);
     const answer = await lines.next();
     if (answer.done) return false;
@@ -469,6 +470,21 @@ export async function runRepl(options: ReplOptions): Promise<number> {
       .trim()
       .toLowerCase();
     return reply === "y" || reply === "yes";
+  };
+
+  /** Task-level gate: auto-approved by --auto/--task-auto; per-tool prompts separate. */
+  const requestApproval = async (description: string): Promise<boolean> => {
+    if (!approvalPromptNeeded || autoApprove) {
+      if (autoApprove && !stdinIsTty && !options.requireApproval) {
+        write("[auto] approved (LW_TUI_AUTO_APPROVE / --auto)");
+      }
+      return true;
+    }
+    if (taskAuto) {
+      if (!stdinIsTty) write("[task-auto] approved task (LW_TUI_TASK_AUTO / --task-auto)");
+      return true;
+    }
+    return promptYesNo(description);
   };
 
   if (currentSessionId) {

@@ -25,6 +25,8 @@ export interface HarnessLibraryOptions {
   rootDir?: string;
   /** Additional allowed tool names (custom tools) accepted by harness linting. */
   extraToolNames?: string[];
+  /** Create the harness directory on construction when missing (default true; false for read-only listing). */
+  create?: boolean;
 }
 
 const HARNESS_FILE_RE = /^(.+)@(\d+)\.yaml$/;
@@ -32,17 +34,21 @@ const HARNESS_FILE_RE = /^(.+)@(\d+)\.yaml$/;
 export class HarnessLibrary {
   readonly dir: string;
   readonly extraToolNames: string[];
+  private readonly create: boolean;
 
   constructor(options: HarnessLibraryOptions | string = {}) {
     this.extraToolNames = typeof options === "string" ? [] : [...(options.extraToolNames ?? [])];
     if (typeof options === "string") {
       this.dir = path.resolve(options);
+      this.create = true;
     } else if (options.dir) {
       this.dir = path.resolve(options.dir);
+      this.create = options.create !== false;
     } else {
       this.dir = path.join(path.resolve(options.rootDir ?? process.cwd()), "harnesses");
+      this.create = options.create !== false;
     }
-    fs.mkdirSync(this.dir, { recursive: true });
+    if (this.create) fs.mkdirSync(this.dir, { recursive: true });
   }
 
   private compileOptions(): { extraToolNames: string[] } {
@@ -55,6 +61,7 @@ export class HarnessLibrary {
 
   /** Scan harness YAML files in the directory. */
   listSpecs(): HarnessSpec[] {
+    if (!fs.existsSync(this.dir)) return [];
     const files = fs
       .readdirSync(this.dir)
       .filter((file) => HARNESS_FILE_RE.test(file))
@@ -90,6 +97,9 @@ export class HarnessLibrary {
 
   /** Read index.json, rebuilding it if missing or stale. */
   index(): HarnessIndex {
+    if (!fs.existsSync(this.dir)) {
+      return { version: 1, updatedAt: nowIso(), harnesses: [] };
+    }
     const specs = this.listSpecs();
     const expectedFiles = new Set(specs.map((spec) => `${spec.id}@${spec.version}.yaml`));
     let index: HarnessIndex | undefined;
@@ -149,6 +159,7 @@ export class HarnessLibrary {
 
   /** Save a new harness version. Iterating an existing id auto-increments; overwrites are refused. */
   save(input: Omit<HarnessSpec, "version"> & { version?: number }): CompiledHarness {
+    fs.mkdirSync(this.dir, { recursive: true });
     const existing = this.listSpecs().filter((spec) => spec.id === input.id);
     const maxVersion = existing.reduce((max, spec) => Math.max(max, spec.version), 0);
     const requestedVersion = input.version;

@@ -9,7 +9,7 @@
 已实现：
 
 - **核心闭环**：Estimator、Router v0、Runtime 执行循环（预算/升级/不可逆 human）、Verifier、模型 Reporter + 确定性回退、scoring/calibration、`replay`、`eval` 矩阵、harness 库（含 100 轮长任务 `execute-opencode@2`）。
-- **交互式 TUI / REPL**：`likewater` / `likewater tui` / `likewater repl`，命令面板（`/help`、`/status`、`/btw`、`/bg`、`/sessions`、`/fork`、`/theme`、`/quit`）、工具时间线/diff、状态栏、`--auto`/`--no-color`、管道输入。审批支持 runtime 逐工具回调：TTY 下 `edit_file`/`write_file`/`run_command`（及其它非只读工具）逐个等待 y/N，拒绝会记录 `tool.rejected`（`reason: "user-denied"`）并让 agent 继续；`--auto` / `--allow-irreversible` / `LW_TUI_AUTO_APPROVE=1` 自动放行。
+- **交互式 TUI / REPL**：`likewater` / `likewater tui` / `likewater repl`，命令面板（`/help`、`/status`、`/btw`、`/bg`、`/sessions`、`/fork`、`/theme`、`/quit`）、工具时间线/diff、状态栏、`--auto`/`--task-auto`/`--no-color`、管道输入。审批支持 runtime 逐工具回调：TTY 下 `edit_file`/`write_file`/`run_command`（及其它非只读工具）逐个等待 y/N，拒绝会记录 `tool.rejected`（`reason: "user-denied"`）并让 agent 继续；`--auto` / `--allow-irreversible` / `LW_TUI_AUTO_APPROVE=1` 自动放行全部；`--task-auto` / `LW_TUI_TASK_AUTO=1` 只自动批准任务级确认、仍逐工具确认。
 - **会话与后台**：持久化会话（`LW_HOME`，默认 `~/.likewater`）、`sessions list/show/resume`、`show`、`--bg` 后台运行、`ps`/`status`/`attach`/`stop`、`fork` 分叉、`btw` 旁路问答。
 - **ACP agent（Phase A）**：`likewater acp` 作为 ACP agent 运行在 stdio 上（initialize / session/new / load / prompt / cancel / request_permission），可被 Zed / Neovim / Orca 等 ACP client 驱动；`session/new {cwd}` 作为目标工作区 **in-place** 执行（不复制到 runs/），LikeWater 配置根由 `--root`/`LW_ROOT`/发现/安装目录解析，运行数据写 `LW_HOME` 与配置根。
 - **ACP client（Phase B）**：`likewater run --text "<任务>" --acp "<外部 agent 命令>"`（或 `likewater delegate --acp ... --text ...`，亦可用 `LW_ACP_COMMAND`）作为 ACP client 启动外部 agent 子进程，走 initialize / session/new / session/prompt，接收 `session/update` 流（答案 + 工具调用/diff 摘要），自动应答 `session/request_permission`（默认 allow_once，`--acp-deny-permission` 拒绝），并产出 LikeWater trace + 报告 + `runs/<traceId>/result.json`。
@@ -325,13 +325,13 @@ turns: 3
 | `likewater models list [--pricing-override <file>]`                                                                                                                                                  | 列出模型及其凭据状态、缺失 env、凭据来源（source）、静态/观测延迟 p95 与生效价格（版本/来源/夜间折扣/单价）                                                                                                                                                               |
 | `likewater models refresh [--from-traces] [--pricing-override <file>] [--pricing-version <label>]`                                                                                                   | 刷新观测延迟并生成/校验 `data/pricing-override.yaml` 价格覆盖快照（`--pricing-override <file>` 时只校验该文件）                                                                                                                                                           |
 | `likewater config init`                                                                                                                                                                              | 创建个人配置目录（`$XDG_CONFIG_HOME/likewater/` 或 `%APPDATA%\likewater\`）：`config.yaml` + `credentials.env`（0600），可重复运行                                                                                                                                        |
-| `likewater harness list`                                                                                                                                                                             | 列出 harness 库（id、version、level、createdBy、target）                                                                                                                                                                                                                  |
+| `likewater harness list`                                                                                                                                                                             | 列出解析出的配置根与 harness 目录及库中条目（id、version、level、createdBy、target）；空目录给 `No harnesses found in ... (root=...)` 提示且不创建 `harnesses/`                                                                                                           |
 | `likewater harness show <id[@version]>`                                                                                                                                                              | 查看编译后的 harness spec、slots 与允许的工具                                                                                                                                                                                                                             |
 | `likewater harness tune <harnessId>`                                                                                                                                                                 | 根据评分/校准提出并保存 harness 调优版本（需要凭据或 `LW_FAKE_MODEL=1`）                                                                                                                                                                                                  |
 | `likewater tools list`                                                                                                                                                                               | 列出 `tools/` 下已定义的自定义工具                                                                                                                                                                                                                                        |
 | `likewater sessions list`                                                                                                                                                                            | 列出持久化会话（`LW_HOME` 或 `~/.likewater/sessions/`）                                                                                                                                                                                                                   |
 | `likewater sessions show <id>`                                                                                                                                                                       | 查看会话元数据 + 可读报告摘要                                                                                                                                                                                                                                             |
-| `likewater sessions resume <id> [--max-turns n]`                                                                                                                                                     | 续跑未成功结束的会话（已成功的会话拒绝 resume）                                                                                                                                                                                                                           |
+| `likewater sessions resume <id> [--max-turns n]`                                                                                                                                                     | 续跑任意会话（含 `finished + outcome=success`，沿用会话 workspace/trace 并追加 turns；失败/中止同样可续）；需要从某轮分叉出新会话请在会话上使用 `likewater fork`                                                                                                          |
 | `likewater show <id>`                                                                                                                                                                                | `sessions show <id>` 的别名                                                                                                                                                                                                                                               |
 | `likewater ps`                                                                                                                                                                                       | 列出后台/最近会话状态表                                                                                                                                                                                                                                                   |
 | `likewater status <id>`                                                                                                                                                                              | 查看后台会话状态与结果（无后台数据时回退到会话元数据）                                                                                                                                                                                                                    |
@@ -383,7 +383,8 @@ likewater tui             # 等价写法
 likewater repl            # 等价写法
 likewater tui -c          # 继续最近的会话
 likewater tui -s <id>     # 继续指定会话
-likewater tui --auto      # 自动批准（等同 LW_TUI_AUTO_APPROVE=1）
+likewater tui --auto      # 自动批准全部（等同 LW_TUI_AUTO_APPROVE=1）
+likewater tui --task-auto # 自动批准任务级确认，但仍逐工具确认（也可 LW_TUI_TASK_AUTO=1）
 likewater tui --no-color  # 关闭 ANSI 颜色（也可 NO_COLOR=1 或 /theme off）
 ```
 
@@ -418,7 +419,7 @@ TUI 支持管道输入（不需要真实 TTY），提示符为 `likewater> `。�
 
 - TUI 对普通输入（可能编辑文件/执行命令）和 `/fork` 默认请求确认：TTY 下提示 `Approve ...? [y/N]` 并从 stdin 读取；`n`/空行拒绝，`y`/`yes` 接受。
 - **逐工具审批**：TUI/REPL 通过 runtime 的 `onToolApproval` 回调在每次执行 `edit_file`、`write_file`、`run_command`（以及其它非只读工具）前逐个提示 `Approve tool <name> ...? [y/N]`；`read_file`/`list_dir`/`glob`/`grep` 等只读工具不询问。拒绝时工具不执行，trace 记录 `tool.rejected`（`reason: "user-denied"`），并把拒绝结果作为 tool 消息返回给模型，agent 循环继续。
-- 非交互管道默认不弹确认（保持脚本/测试可用）；设置 `LW_TUI_AUTO_APPROVE=1` 或 `--auto` / `--allow-irreversible` 自动批准所有工具（`--auto` / `--allow-irreversible` 同时映射为 `--allow-irreversible` 任务许可）；设置 `LW_TUI_APPROVAL=1` 可在管道中强制弹出任务与逐工具确认（用于测试拒绝/接受路径）。
+- 非交互管道默认不弹确认（保持脚本/测试可用）；设置 `LW_TUI_AUTO_APPROVE=1` 或 `--auto` / `--allow-irreversible` 自动批准所有工具（`--auto` / `--allow-irreversible` 同时映射为 `--allow-irreversible` 任务许可）；设置 `LW_TUI_TASK_AUTO=1` 或 `--task-auto` 只自动批准任务级确认/映射 `--allow-irreversible`，每次编辑/命令工具调用仍逐工具提示 y/N（可拒绝）；设置 `LW_TUI_APPROVAL=1` 可在管道中强制弹出任务与逐工具确认（用于测试拒绝/接受路径）。
 - 输出会按终端列宽（`columns`）截断（CJK 按 2 列计），非 TTY 不截断、不崩溃。
 - 边界说明：普通 `likewater run --task/--text` 默认不传审批回调，行为与之前一致（不弹确认）；逐工具确认只在 TUI/REPL 中接线，任务级 `--allow-irreversible` 仍控制不可逆任务是否运行。
 
@@ -440,7 +441,9 @@ likewater stop <id>               # 停止运行中的后台会话
 
 后台会话结束后会写出 `result.json` 并把状态更新为 `completed`/`failed`。
 
-### 分叉（fork）
+### 续跑（resume）与分叉（fork）的区别
+
+`likewater sessions resume <id>` 在**同一会话**上续跑：沿用该会话的 `workspace`/trace，追加 turns 并更新 outcome（`finished + outcome=success` 的会话也允许续跑；失败/中止同样可续）。需要**新会话**、回退到某轮或替换任务/模型时用 `likewater fork`（见下节）。
 
 `likewater fork <sessionId>` 读取该会话的 `session.json`（可带 `LW_FAKE_MODEL=1`/凭据），复制出新的会话目录与工作区快照，然后从指定轮次继续执行：
 
@@ -742,6 +745,8 @@ maxOutputBytes: 4000 # 可选，默认 4000
 ### harness 列表与调优
 
 `harnesses/` 下是手写模板（`estimate-tight@1`、`execute-loose@1`、`execute-medium@1`、`report-medium@1`、`execute-opencode@1`、`execute-pi@1`、`execute-freehand@1` 等）与 `index.json`；`execute-opencode@2` 为 100 轮长任务 harness（与 v1 相同的提示词和 7 工具集，`maxTurns: 100`）。`likewater harness list` 列出库中条目，`likewater harness show <id[@version]>` 查看编译结果（slots + allowed tools）。`likewater harness tune <harnessId>` 基于当前评分与校准数据由模型提出调优建议并保存为新版本（不覆盖旧版本；`savedVersion` 为空表示无需改动）。
+
+**配置根解析（harness list 等只读命令）**：优先级 `--root <dir>` > `LW_ROOT` > 从 cwd 向上发现含 `.likewater/`、`models/models.yaml` 或 `pnpm-workspace.yaml` 的祖先 > cwd。`likewater harness list` 会先打印解析出的 `root:` 与 `harnesses:` 目录；若解析结果就是 cwd 且没有 harnesses 配置，会提示 `No harnesses found in <dir> (root=<rootDir>)`（并建议从仓库根运行、`--root` 或 `LW_ROOT`），且**不会**在 list 时创建空的 `harnesses/` 目录（只有保存 harness 时才创建）。在仓库根（或 `--root`/`LW_ROOT` 指向仓库根）正常列出 8 个内置 harness。
 
 ### 任务集（tasksets）与编写约定
 

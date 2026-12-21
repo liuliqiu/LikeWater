@@ -339,11 +339,6 @@ export class Pipeline {
         throw new Error(`Session file not found: ${sessionFile}`);
       }
       resumedSession = SessionStateSchema.parse(JSON.parse(fs.readFileSync(sessionFile, "utf8")));
-      if (resumedSession.status === "finished" && resumedSession.outcome === "success") {
-        throw new Error(
-          `Session ${resumedSession.traceId} is already finished (outcome: success); refusing to resume.`,
-        );
-      }
       const loaded = loadTaskFile(path.join(resumedSession.taskDir, "task.yaml"));
       task = loaded.task;
       taskDir = resumedSession.taskDir;

@@ -56,7 +56,7 @@ function sessionsRoot(): string {
 }
 
 describe("likewater sessions persistence and CLI", () => {
-  it("persists a completed run and supports list/show/resume refusal", () => {
+  it("persists a completed run and supports list/show/resume of a successful session", () => {
     const res = runCli(["run", "--root", root, "--task", taskPath("cf-sum-range"), "--json"], {
       LW_FAKE_MODEL: "1",
     });
@@ -121,9 +121,20 @@ describe("likewater sessions persistence and CLI", () => {
     expect(showAlias.stdout).toContain("预估 vs 实际");
     expect(showAlias.stdout).toContain("Attribution");
 
-    const resume = runCli(["sessions", "resume", sessionId], { LW_FAKE_MODEL: "1" });
-    expect(resume.status).not.toBe(0);
-    expect(`${resume.stdout}${resume.stderr}`).toContain("refusing to resume");
+    const originalTurns: number = session.turns;
+    const originalMessageCount: number = Array.isArray(session.messages)
+      ? session.messages.length
+      : 0;
+    const resume = runCli(["sessions", "resume", sessionId, "--max-turns", "20", "--no-score"], {
+      LW_FAKE_MODEL: "1",
+    });
+    expect(resume.status, resume.stderr).toBe(0);
+    expect(resume.stdout).toContain("outcome: success");
+    const updatedSession = JSON.parse(fs.readFileSync(path.join(dir, "session.json"), "utf8"));
+    expect(updatedSession.turns).toBeGreaterThan(originalTurns);
+    expect(updatedSession.messages.length).toBeGreaterThan(originalMessageCount);
+    // Workspace context is preserved across resume.
+    expect(fs.existsSync(path.join(dir, "workspace", "sum.js"))).toBe(true);
   }, 60000);
 
   it("sessions list prints a hint when no sessions exist", () => {
