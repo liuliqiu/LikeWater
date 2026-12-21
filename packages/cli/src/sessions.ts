@@ -39,6 +39,8 @@ export interface SessionMetadata {
   summaryFile: string;
   /** Working directory recorded by ACP session/new (optional). */
   cwd?: string;
+  /** Optional session title set via ACP session/title. */
+  title?: string;
 }
 
 /** Root home directory for persisted sessions (`LW_HOME` or `~/.likewater`). */
@@ -153,6 +155,10 @@ export interface PersistSessionOptions {
   env?: NodeJS.ProcessEnv;
   /** Override the session id (defaults to result.traceId). */
   sessionId?: string;
+  /** Working directory recorded by ACP session/new (preserved in metadata). */
+  cwd?: string;
+  /** Optional session title (preserved in metadata). */
+  title?: string;
 }
 
 /**
@@ -280,6 +286,12 @@ export function persistSession(options: PersistSessionOptions): SessionMetadata 
     workspaceDir: path.resolve(snapshotWorkspaceDir),
     ...(result.report ? { reportFile } : {}),
     summaryFile: path.join(sessionDir, "summary.md"),
+    ...((options.cwd ?? previousMetadata?.cwd)
+      ? { cwd: options.cwd ?? previousMetadata?.cwd }
+      : {}),
+    ...((options.title ?? previousMetadata?.title)
+      ? { title: options.title ?? previousMetadata?.title }
+      : {}),
   };
   const summary = formatSummary({
     id: sessionId,

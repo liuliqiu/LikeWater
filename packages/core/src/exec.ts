@@ -8,6 +8,8 @@ export interface ShellResult {
   stderr: string;
   truncated: boolean;
   timedOut: boolean;
+  /** True when the process was killed because the caller aborted the signal. */
+  aborted?: boolean;
   latencyMs: number;
 }
 
@@ -32,6 +34,8 @@ export interface RunProcessOptions {
   env?: Record<string, string>;
   timeoutMs?: number;
   maxOutputBytes?: number;
+  /** Abort signal: kills the process tree and resolves with ok=false. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -99,19 +103,35 @@ export function runProcess(
       }
     };
 
+    let aborted = false;
+    const onAbort = () => {
+      aborted = true;
+      killTree();
+    };
+
     const timer = setTimeout(() => {
       timedOut = true;
       killTree();
     }, timeoutMs);
 
+    if (options.signal) {
+      if (options.signal.aborted) {
+        aborted = true;
+        killTree();
+      } else {
+        options.signal.addEventListener("abort", onAbort, { once: true });
+      }
+    }
+
     const finalize = (exitCode: number | null, signal: NodeJS.Signals | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onAbort);
       const outInfo = truncateBuffer(Buffer.concat(stdoutChunks), maxOutputBytes);
       const errInfo = truncateBuffer(Buffer.concat(stderrChunks), maxOutputBytes);
       const truncated = outInfo.truncated || errInfo.truncated || killedByCap;
-      const ok = !timedOut && exitCode === 0;
+      const ok = !timedOut && !aborted && exitCode === 0;
       resolve({
         ok,
         exitCode,
@@ -120,6 +140,7 @@ export function runProcess(
         stderr: errInfo.text,
         truncated,
         timedOut,
+        ...(aborted ? { aborted: true } : {}),
         latencyMs: Date.now() - started,
       });
     };
@@ -140,6 +161,7 @@ export function runShellCommand(
     timeoutMs?: number;
     maxOutputBytes?: number;
     env?: Record<string, string>;
+    signal?: AbortSignal;
   } = {},
 ): Promise<ShellResult> {
   return runProcess("sh", ["-c", cmd], {
@@ -147,5 +169,6 @@ export function runShellCommand(
     ...(options.env ? { env: options.env } : {}),
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     ...(options.maxOutputBytes !== undefined ? { maxOutputBytes: options.maxOutputBytes } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
   });
 }
