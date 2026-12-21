@@ -185,9 +185,15 @@ export function persistSession(options: PersistSessionOptions): SessionMetadata 
     }
   }
 
-  // Workspace snapshot (exclude node_modules and dist).
-  const snapshotWorkspaceDir = path.join(sessionDir, "workspace");
-  copyWorkspaceSnapshot(result.workspaceDir, snapshotWorkspaceDir);
+  // Workspace snapshot (exclude node_modules and dist). In-place runs mutate the
+  // real target directory, so keep pointing at it instead of copying a snapshot.
+  const inPlace = result.workspaceMode === "inPlace";
+  const snapshotWorkspaceDir = inPlace
+    ? path.resolve(result.workspaceDir)
+    : path.join(sessionDir, "workspace");
+  if (!inPlace) {
+    copyWorkspaceSnapshot(result.workspaceDir, snapshotWorkspaceDir);
+  }
 
   // Resumable session state pointing at the snapshot workspace.
   const traceFile = result.tracePath;

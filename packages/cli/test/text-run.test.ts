@@ -86,6 +86,47 @@ describe("likewater run --text", () => {
     expect(fs.existsSync(path.join(root, "data", "reports.jsonl"))).toBe(true);
   }, 60000);
 
+  it("runs --text with --workspace-mode in-place directly against the target workspace", () => {
+    const targetSubdir = path.join(root, "target-workspace");
+    fs.mkdirSync(targetSubdir, { recursive: true });
+    fs.writeFileSync(path.join(targetSubdir, "existing.txt"), "keep\n", "utf8");
+    const res = runCli(
+      [
+        "run",
+        "--root",
+        root,
+        "--text",
+        "say hi",
+        "--workspace-mode",
+        "in-place",
+        "--workspace",
+        targetSubdir,
+        "--json",
+      ],
+      { LW_FAKE_MODEL: "1" },
+    );
+    expect(res.status, res.stderr).toBe(0);
+    const payload = JSON.parse(res.stdout);
+    expect(payload.outcome).toBe("success");
+    expect(fs.existsSync(payload.traceFile)).toBe(true);
+    expect(fs.readFileSync(path.join(targetSubdir, "existing.txt"), "utf8")).toBe("keep\n");
+    expect(fs.existsSync(path.join(targetSubdir, "runs"))).toBe(false);
+    const runDir = path.join(root, "runs", payload.traceId);
+    const runSession = JSON.parse(fs.readFileSync(path.join(runDir, "session.json"), "utf8"));
+    expect(runSession.workspaceDir).toBe(path.resolve(targetSubdir));
+    expect(fs.existsSync(path.join(runDir, "workspace"))).toBe(false);
+    const session = JSON.parse(fs.readFileSync(payload.sessionFile, "utf8"));
+    expect(session.workspaceDir).toBe(path.resolve(targetSubdir));
+  }, 60000);
+
+  it("rejects invalid --workspace-mode values", () => {
+    const res = runCli(["run", "--root", root, "--text", "say hi", "--workspace-mode", "bogus"], {
+      LW_FAKE_MODEL: "1",
+    });
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain("Invalid --workspace-mode: bogus");
+  });
+
   it("rejects --text together with --task and exits non-zero", () => {
     const res = runCli(
       ["run", "--root", root, "--task", taskPath("cf-sum-range"), "--text", "say hi"],

@@ -94,8 +94,16 @@ export function resolveRootDir(options: ResolveRootOptions = {}): string {
   if (explicit) return normalizeRootDir(path.resolve(cwd, explicit));
   const envRoot = env.LW_ROOT?.trim();
   if (envRoot) return normalizeRootDir(path.resolve(cwd, envRoot));
+  return discoverRootDirUpwards(cwd) ?? cwd;
+}
 
-  let dir = cwd;
+/**
+ * Walk up from `cwd` looking for a LikeWater root (`.likewater/`,
+ * `models/models.yaml`, or legacy `pnpm-workspace.yaml`). Returns undefined
+ * when no ancestor looks like a LikeWater root.
+ */
+export function discoverRootDirUpwards(cwd: string): string | undefined {
+  let dir = path.resolve(cwd);
   for (let i = 0; i < 40; i++) {
     const projectDir = path.join(dir, PROJECT_DIR_NAME);
     if (isDirectory(projectDir)) return projectDir;
@@ -105,7 +113,7 @@ export function resolveRootDir(options: ResolveRootOptions = {}): string {
     if (parent === dir) break;
     dir = parent;
   }
-  return cwd;
+  return undefined;
 }
 
 export function findRepoRoot(startDir = process.cwd()): string {

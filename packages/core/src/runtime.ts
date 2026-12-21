@@ -145,10 +145,21 @@ export interface RuntimeDeps {
   getModelCachePricing?: (modelId: string) => ModelCachePricing;
 }
 
+export type WorkspaceMode = "copy" | "inPlace";
+
 export interface RunTaskOptions {
   rootDir: string;
   task: TaskSpec;
   taskDir: string;
+  /**
+   * Workspace handling mode:
+   * - "copy" (default): copy the task workspace fixture into runs/<traceId>/workspace.
+   * - "inPlace": use workspaceDir directly without copying, so edits/commands
+   *   mutate the real target directory.
+   */
+  workspaceMode?: WorkspaceMode;
+  /** Target workspace directory used by "inPlace" mode (required for inPlace). */
+  workspaceDir?: string;
   traceId?: string;
   modelId?: string;
   harnessId?: string;
@@ -178,6 +189,10 @@ export interface ResumeTaskOptions {
   rootDir: string;
   /** Previously persisted session state (validated by the caller). */
   session: SessionState;
+  /** Workspace handling mode; defaults based on whether session.workspaceDir is a copy workspace. */
+  workspaceMode?: WorkspaceMode;
+  /** Optional workspace directory override (defaults to session.workspaceDir). */
+  workspaceDir?: string;
   /** Absolute turn cap for this resumed segment; defaults to session.turns + harness.maxTurns. */
   maxTurns?: number;
   noReport?: boolean;
@@ -202,6 +217,8 @@ export interface RunResult {
   tracePath: string;
   runDir: string;
   workspaceDir: string;
+  /** Workspace handling mode used for this run ("copy" or "inPlace"). */
+  workspaceMode?: WorkspaceMode;
   outcome: Outcome;
   estimate: TaskEstimate;
   decision?: DispatchDecision;
@@ -343,15 +360,27 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
     onEvent: options.onEvent,
   });
   const runDir = path.join(rootDir, "runs", traceId);
-  const workspaceDir = path.join(runDir, "workspace");
-
-  fs.rmSync(runDir, { recursive: true, force: true });
-  ensureDir(runDir);
-  const fixtureDir = path.resolve(taskDir, task.workspace ?? "workspace");
-  if (fs.existsSync(fixtureDir)) {
-    fs.cpSync(fixtureDir, workspaceDir, { recursive: true });
-  } else {
+  const inPlace = options.workspaceMode === "inPlace";
+  const workspaceMode: WorkspaceMode = inPlace ? "inPlace" : "copy";
+  let workspaceDir: string;
+  if (inPlace) {
+    if (!options.workspaceDir || options.workspaceDir.trim().length === 0) {
+      throw new Error('workspaceMode "inPlace" requires workspaceDir');
+    }
+    workspaceDir = path.resolve(options.workspaceDir);
     ensureDir(workspaceDir);
+    // Keep run records (trace/session/report) separate from the real workspace.
+    ensureDir(runDir);
+  } else {
+    workspaceDir = path.join(runDir, "workspace");
+    fs.rmSync(runDir, { recursive: true, force: true });
+    ensureDir(runDir);
+    const fixtureDir = path.resolve(taskDir, task.workspace ?? "workspace");
+    if (fs.existsSync(fixtureDir)) {
+      fs.cpSync(fixtureDir, workspaceDir, { recursive: true });
+    } else {
+      ensureDir(workspaceDir);
+    }
   }
 
   const sessionFile = path.join(runDir, "session.json");
@@ -389,6 +418,7 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
     sideEffect: task.sideEffect,
     modelOverride: options.modelId,
     harnessOverride: options.harnessId,
+    workspaceDir,
   });
   writeSession("running");
 
@@ -415,6 +445,7 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
       tracePath: trace.filePath,
       runDir,
       workspaceDir,
+      workspaceMode,
       outcome,
       estimate,
       decision: extra.decision,
@@ -606,8 +637,10 @@ export async function resumeTask(
   const baseCostUsd = traceCost(trace.events);
   const runDir = path.join(rootDir, "runs", session.traceId);
   ensureDir(runDir);
-  const workspaceDir = path.resolve(session.workspaceDir);
+  const workspaceDir = path.resolve(options.workspaceDir ?? session.workspaceDir);
   ensureDir(workspaceDir);
+  const workspaceMode: WorkspaceMode =
+    options.workspaceMode ?? (workspaceDir === path.join(runDir, "workspace") ? "copy" : "inPlace");
   const sessionFile = path.join(runDir, "session.json");
 
   const decision = session.decision;
@@ -654,6 +687,7 @@ export async function resumeTask(
     resumed: true,
     previousTurns: startTurns,
     maxTurns: turnLimit,
+    workspaceDir,
   });
   trace.emit({
     type: "harness.loaded",
@@ -687,6 +721,7 @@ export async function resumeTask(
       tracePath: trace.filePath,
       runDir,
       workspaceDir,
+      workspaceMode,
       outcome,
       estimate: finalEstimate,
       decision: extra.decision,
@@ -880,6 +915,9 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
   const segmentCost = (): number => Math.max(0, traceCost(trace.events) - baseCostUsd);
 
   const verify = async () => {
+    if (task.verifiers.length === 0) {
+      return { pass: true, checks: [] };
+    }
     // Hidden verifiers must never live under runs/<traceId>/ where the model can
     // reach them. Stage a one-shot copy of the workspace + verifiers in an
     // unpredictable temp directory only after the model has stopped, then delete it.

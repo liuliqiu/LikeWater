@@ -452,6 +452,8 @@ export class Pipeline {
           {
             rootDir: this.rootDir,
             session: resumedSession,
+            workspaceMode: options.workspaceMode,
+            workspaceDir: options.workspaceDir,
             maxTurns: options.maxTurns,
             noReport: options.noReport,
             allowIrreversible: options.allowIrreversible,
@@ -471,6 +473,8 @@ export class Pipeline {
             rootDir: this.rootDir,
             task: resolvedTask,
             taskDir: resolvedTaskDir,
+            workspaceMode: options.workspaceMode,
+            workspaceDir: options.workspaceDir,
             traceId: options.traceId,
             modelId: options.modelId,
             harnessId: options.harnessId,

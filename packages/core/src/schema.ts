@@ -265,6 +265,8 @@ export const TraceEventSchema = z.discriminatedUnion("type", [
     previousTurns: z.number().int().nonnegative().optional(),
     /** Turn cap for this resumed segment. */
     maxTurns: z.number().int().positive().optional(),
+    /** Effective workspace directory used by the run (real cwd in in-place mode). */
+    workspaceDir: z.string().optional(),
   }),
   z.object({
     ...traceBase,

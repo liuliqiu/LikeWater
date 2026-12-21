@@ -10,6 +10,7 @@ import {
   generateAcpSessionId,
   JsonRpcFrameParser,
   parseAcpFrames,
+  resolveAcpRootDir,
   sessionUpdatesForTraceEvent,
 } from "../src/acp.js";
 
@@ -63,9 +64,11 @@ class AcpClient {
     env: NodeJS.ProcessEnv,
     args: string[] = [],
     private readonly onMessage?: (message: RpcMessage, client: AcpClient) => void,
+    spawnOptions: { cwd?: string; rootArgs?: string[] } = {},
   ) {
-    this.child = spawn(process.execPath, [cliPath, "acp", "--root", root, ...args], {
-      cwd: root,
+    const rootArgs = spawnOptions.rootArgs ?? ["--root", root];
+    this.child = spawn(process.execPath, [cliPath, "acp", ...rootArgs, ...args], {
+      cwd: spawnOptions.cwd ?? root,
       env,
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -408,6 +411,123 @@ describe("likewater acp over stdio (FakeModel)", () => {
       await client.close();
     }
   }, 30000);
+});
+
+describe("ACP in-place workspace and config root separation (FakeModel)", () => {
+  it("runs session/prompt in-place in the target cwd without copying or writing runs/ there", async () => {
+    const targetDir = fs.mkdtempSync(path.join(os.tmpdir(), "lw-acp-target-"));
+    try {
+      // Non-LikeWater target repo. Provide a fake reference solution fixture.
+      fs.writeFileSync(path.join(targetDir, "existing.txt"), "keep\n", "utf8");
+      fs.mkdirSync(path.join(targetDir, "solution"), { recursive: true });
+      fs.writeFileSync(path.join(targetDir, "solution", "hello.txt"), "hello in place\n", "utf8");
+
+      // Launch ACP from a non-LikeWater cwd with the LikeWater root passed via --root.
+      const client = new AcpClient(cleanEnv(), [], undefined, { cwd: targetDir });
+      try {
+        const created = await client.request(1, "session/new", { cwd: targetDir });
+        expect(created.error).toBeUndefined();
+        const sessionId = (created.result as { sessionId: string }).sessionId;
+
+        const prompt = await client.request(
+          2,
+          "session/prompt",
+          { sessionId, prompt: [{ type: "text", text: "write hello to hello.txt" }] },
+          30000,
+        );
+        expect(prompt.error).toBeUndefined();
+        expect(prompt.result).toEqual({ stopReason: "end_turn" });
+
+        // File edits happened directly in the real cwd.
+        expect(fs.readFileSync(path.join(targetDir, "hello.txt"), "utf8")).toBe("hello in place\n");
+        expect(fs.readFileSync(path.join(targetDir, "existing.txt"), "utf8")).toBe("keep\n");
+
+        // No run/trace/session artifacts leaked into the target repo.
+        expect(fs.existsSync(path.join(targetDir, "runs"))).toBe(false);
+        expect(fs.existsSync(path.join(targetDir, "traces"))).toBe(false);
+        expect(fs.existsSync(path.join(targetDir, "sessions"))).toBe(false);
+        expect(fs.existsSync(path.join(targetDir, "data"))).toBe(false);
+
+        // Session persisted in LW_HOME points at the real target workspace.
+        const sessionFile = path.join(lwHome, "sessions", sessionId, "session.json");
+        expect(fs.existsSync(sessionFile)).toBe(true);
+        const session = JSON.parse(fs.readFileSync(sessionFile, "utf8"));
+        expect(session.workspaceDir).toBe(path.resolve(targetDir));
+        expect(fs.existsSync(path.join(lwHome, "sessions", sessionId, "workspace"))).toBe(false);
+        const metadata = JSON.parse(
+          fs.readFileSync(path.join(lwHome, "sessions", sessionId, "metadata.json"), "utf8"),
+        );
+        expect(metadata.status).toBe("finished");
+        expect(metadata.outcome).toBe("success");
+        expect(metadata.workspaceDir).toBe(path.resolve(targetDir));
+
+        // Runs/traces/report data landed under the LikeWater config root, not cwd.
+        expect(fs.existsSync(path.join(root, "runs"))).toBe(true);
+        const runDirs = fs.readdirSync(path.join(root, "runs"));
+        const runDir = path.join(root, "runs", runDirs[runDirs.length - 1]!);
+        expect(fs.existsSync(path.join(runDir, "session.json"))).toBe(true);
+        expect(fs.existsSync(path.join(runDir, "workspace"))).toBe(false);
+      } finally {
+        await client.close();
+      }
+    } finally {
+      fs.rmSync(targetDir, { recursive: true, force: true });
+    }
+  }, 60000);
+
+  it("resolves the config root from --root > LW_ROOT > discovery > install > personal", () => {
+    const targetDir = fs.mkdtempSync(path.join(os.tmpdir(), "lw-acp-root-"));
+    try {
+      // Explicit --root wins even from an unrelated cwd.
+      expect(resolveAcpRootDir({ root, cwd: targetDir, env: {} })).toBe(root);
+      // LW_ROOT is used when no --root is given.
+      expect(resolveAcpRootDir({ cwd: targetDir, env: { LW_ROOT: root } })).toBe(root);
+      // A cwd inside a LikeWater checkout discovers the root.
+      const nested = path.join(root, "packages", "nested");
+      fs.mkdirSync(nested, { recursive: true });
+      expect(resolveAcpRootDir({ cwd: nested, env: {} })).toBe(root);
+      // Otherwise falls back to install dir / personal config dir, never the target cwd.
+      const fallback = resolveAcpRootDir({ cwd: targetDir, env: {} });
+      expect(fallback).not.toBe(path.resolve(targetDir));
+      // Install dir is preferred when it is a LikeWater root.
+      const installDir = path.join(targetDir, "install");
+      fs.mkdirSync(path.join(installDir, "models"), { recursive: true });
+      fs.writeFileSync(path.join(installDir, "models", "models.yaml"), "models: []\n");
+      expect(resolveAcpRootDir({ cwd: targetDir, env: {}, installDir })).toBe(installDir);
+    } finally {
+      fs.rmSync(targetDir, { recursive: true, force: true });
+    }
+  });
+
+  it("separates config root from target cwd using LW_ROOT (no --root flag)", async () => {
+    const targetDir = fs.mkdtempSync(path.join(os.tmpdir(), "lw-acp-lwroot-"));
+    try {
+      fs.mkdirSync(path.join(targetDir, "solution"), { recursive: true });
+      fs.writeFileSync(path.join(targetDir, "solution", "hello.txt"), "from lw_root\n", "utf8");
+      const client = new AcpClient(cleanEnv({ LW_ROOT: root }), [], undefined, {
+        cwd: targetDir,
+        rootArgs: [],
+      });
+      try {
+        const created = await client.request(1, "session/new", { cwd: targetDir });
+        const sessionId = (created.result as { sessionId: string }).sessionId;
+        const prompt = await client.request(
+          2,
+          "session/prompt",
+          { sessionId, prompt: [{ type: "text", text: "write hello" }] },
+          30000,
+        );
+        expect(prompt.result).toEqual({ stopReason: "end_turn" });
+        expect(fs.readFileSync(path.join(targetDir, "hello.txt"), "utf8")).toBe("from lw_root\n");
+        expect(fs.existsSync(path.join(targetDir, "runs"))).toBe(false);
+        expect(fs.existsSync(path.join(targetDir, "traces"))).toBe(false);
+      } finally {
+        await client.close();
+      }
+    } finally {
+      fs.rmSync(targetDir, { recursive: true, force: true });
+    }
+  }, 60000);
 });
 
 describe("ACP cancel and permission handling (in-process server)", () => {
