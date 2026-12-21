@@ -38,6 +38,7 @@ function runTui(args: string[], input: string, env: Record<string, string | unde
   delete cleanEnv.LW_API_KEY;
   delete cleanEnv.LW_TUI_AUTO_APPROVE;
   delete cleanEnv.LW_TUI_APPROVAL;
+  delete cleanEnv.LW_TUI_TASK_AUTO;
   cleanEnv.LW_HOME = lwHome;
   cleanEnv.LW_FAKE_MODEL = "1";
   for (const [key, value] of Object.entries(env)) {
@@ -206,6 +207,8 @@ describe("likewater TUI (piped stdin)", () => {
       expect(res.stdout).toContain(cmd);
     }
     expect(res.stdout).toContain("--auto");
+    expect(res.stdout).toContain("--task-auto");
+    expect(res.stdout).toContain("LW_TUI_TASK_AUTO");
     expect(res.stdout).toContain("--no-color");
     expect(res.stdout).toContain("Commands:");
     expect(res.stdout).toContain("no active session");
@@ -267,10 +270,18 @@ describe("likewater TUI (piped stdin)", () => {
       });
       return { stream, text: () => chunks.join("") };
     };
-    const run = async (input: string, options: { requireApproval?: boolean; auto?: boolean }) => {
+    const run = async (
+      input: string,
+      options: {
+        requireApproval?: boolean;
+        auto?: boolean;
+        taskAuto?: boolean;
+        env?: Record<string, string>;
+      },
+    ) => {
       const output = capture();
       const errorOutput = capture();
-      const env: NodeJS.ProcessEnv = { LW_HOME: lwHome, LW_FAKE_MODEL: "1" };
+      const env: NodeJS.ProcessEnv = { LW_HOME: lwHome, LW_FAKE_MODEL: "1", ...options.env };
       const status = await runRepl({
         rootDir: root,
         env,
@@ -280,6 +291,7 @@ describe("likewater TUI (piped stdin)", () => {
         color: false,
         requireApproval: options.requireApproval,
         auto: options.auto,
+        taskAuto: options.taskAuto,
         pipelineFactory: (rootDir, pipelineEnv) =>
           new Pipeline({
             rootDir,
@@ -340,6 +352,51 @@ describe("likewater TUI (piped stdin)", () => {
     expect(auto.status, auto.stderr).toBe(0);
     expect(auto.stdout).not.toContain("Approve ");
     expect(auto.stdout).toContain("✓ write_file");
+
+    // --task-auto skips the task-level prompt but still asks per tool (deny path).
+    const taskAutoDenied = await run("task auto denied\nn\n/quit\n", {
+      requireApproval: true,
+      taskAuto: true,
+    });
+    expect(taskAutoDenied.status, taskAutoDenied.stderr).toBe(0);
+    expect(taskAutoDenied.stdout).not.toContain("Approve run");
+    expect(taskAutoDenied.stdout).toContain("Approve tool write_file");
+    expect(taskAutoDenied.stdout).toContain("rejected: user-denied");
+    const taskAutoDeniedSession = fs
+      .readdirSync(path.join(lwHome, "sessions"))
+      .find((id) => id !== deniedSession && id !== acceptedSession)!;
+    expect(
+      fs.existsSync(
+        path.join(lwHome, "sessions", taskAutoDeniedSession, "workspace", "approved.txt"),
+      ),
+    ).toBe(false);
+
+    // LW_TUI_TASK_AUTO=1: task skipped, per-tool prompt still asked (accept path).
+    const taskAutoAccepted = await run("task auto accepted\ny\n/quit\n", {
+      requireApproval: true,
+      env: { LW_TUI_TASK_AUTO: "1" },
+    });
+    expect(taskAutoAccepted.status, taskAutoAccepted.stderr).toBe(0);
+    expect(taskAutoAccepted.stdout).not.toContain("Approve run");
+    expect(taskAutoAccepted.stdout).toContain("Approve tool write_file");
+    expect(taskAutoAccepted.stdout).not.toContain("user-denied");
+    expect(taskAutoAccepted.stdout).toContain("✓ write_file");
+    const taskAutoAcceptedSession = fs
+      .readdirSync(path.join(lwHome, "sessions"))
+      .find(
+        (id) => id !== deniedSession && id !== acceptedSession && id !== taskAutoDeniedSession,
+      )!;
+    expect(
+      fs.existsSync(
+        path.join(lwHome, "sessions", taskAutoAcceptedSession, "workspace", "approved.txt"),
+      ),
+    ).toBe(true);
+
+    // Default (no switches): task prompt still asks even with requireApproval.
+    const defaultTask = await run("default asks\nn\n/quit\n", { requireApproval: true });
+    expect(defaultTask.status, defaultTask.stderr).toBe(0);
+    expect(defaultTask.stdout).toContain("Approve run");
+    expect(defaultTask.stdout).toContain("Rejected: task not run.");
   }, 60000);
 
   it("/sessions lists stored sessions and /theme toggles color", () => {

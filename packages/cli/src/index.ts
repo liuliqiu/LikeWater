@@ -1370,11 +1370,27 @@ function cmdModelsRefresh(parsed: ParsedArgs): void {
 
 function cmdHarnessList(parsed: ParsedArgs): void {
   const rootDir = resolveRoot(parsed);
+  const harnessDir = path.join(rootDir, "harnesses");
   const library = new HarnessLibrary({
-    dir: path.join(rootDir, "harnesses"),
+    dir: harnessDir,
+    create: false,
     extraToolNames: loadCustomTools(rootDir).map((def) => def.name),
   });
   const entries = library.list();
+  console.log(`root: ${rootDir}`);
+  console.log(`harnesses: ${harnessDir}`);
+  if (entries.length === 0) {
+    console.log(`No harnesses found in ${harnessDir} (root=${rootDir})`);
+    if (
+      rootDir === path.resolve(process.cwd()) &&
+      !fs.existsSync(path.join(rootDir, "models", "models.yaml"))
+    ) {
+      console.log(
+        "Hint: run from a LikeWater repo root, pass --root <dir>, or set LW_ROOT to select the config root.",
+      );
+    }
+    return;
+  }
   console.log("id                 version  level   createdBy  target");
   for (const entry of entries) {
     const target = entry.target ? JSON.stringify(entry.target) : "-";
@@ -1728,11 +1744,6 @@ async function cmdSessionsResume(parsed: ParsedArgs): Promise<void> {
   if (!id) throw new Error("sessions resume requires <id>");
   const session = findSession(id, process.env);
   if (!session) throw new Error(`Session not found: ${id}`);
-  if (session.status === "finished" && session.outcome === "success") {
-    throw new Error(
-      `Session ${session.id} is already finished (outcome: success); refusing to resume.`,
-    );
-  }
   const sessionFile = session.sessionFile;
   if (!fs.existsSync(sessionFile)) {
     throw new Error(`Session file not found: ${sessionFile}`);
@@ -1747,7 +1758,7 @@ function printHelp(): void {
   console.log(`likewater — LikeWater P1 CLI
 
 Usage:
-  likewater [tui|repl] [--auto|--allow-irreversible] [-c] [-s <id>] [--no-color]
+  likewater [tui|repl] [--auto|--allow-irreversible] [--task-auto] [-c] [-s <id>] [--no-color]
                                          Interactive TUI (no arguments enters TUI);
                                          reads lines from stdin, renders answer + tool
                                          timeline/diffs + status bar; supports /help /status
@@ -1756,7 +1767,9 @@ Usage:
                                          on a TTY each edit/command tool call awaits y/N
                                          approval (LW_TUI_APPROVAL=1 forces prompts on pipes);
                                          --auto/--allow-irreversible or LW_TUI_AUTO_APPROVE=1
-                                         auto-approve every tool; --no-color disables ANSI
+                                         auto-approve every tool; --task-auto or
+                                         LW_TUI_TASK_AUTO=1 auto-approve task-level only and still
+                                         prompt per tool; --no-color disables ANSI
   likewater init     [dir] [--force]
   likewater estimate --task <task.yaml> [--json]
   likewater run      --task <task.yaml> [--model m] [--harness h] [--dry-run]
@@ -1789,6 +1802,9 @@ Usage:
   likewater sessions show <id>
   likewater show <id>                    Alias for sessions show <id>
   likewater sessions resume <id> [--max-turns n]
+                                         Continue any session (including finished+success) in its
+                                         workspace/trace, appending turns; use fork to branch off
+                                         into a new session instead.
   likewater fork <sessionId> [--at <turn>] [--model <id>] [--harness <id>]
                      [--text "<new task description>"] [--json]
   likewater btw <sessionId> "<question>" [--model <id>] [--json]
@@ -1868,6 +1884,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       continueLatest: flagBool(parsed, "continue"),
       auto: flagBool(parsed, "auto"),
       allowIrreversible: flagBool(parsed, "allow-irreversible"),
+      taskAuto: flagBool(parsed, "task-auto"),
       color: !flagBool(parsed, "no-color"),
     });
   }
@@ -1888,6 +1905,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         continueLatest: flagBool(parsed, "continue"),
         auto: flagBool(parsed, "auto"),
         allowIrreversible: flagBool(parsed, "allow-irreversible"),
+        taskAuto: flagBool(parsed, "task-auto"),
         color: !flagBool(parsed, "no-color"),
       });
     }

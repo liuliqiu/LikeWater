@@ -622,11 +622,6 @@ export async function resumeTask(
   deps: RuntimeDeps,
 ): Promise<RunResult> {
   const { rootDir, session } = options;
-  if (session.status === "finished" && session.outcome === "success") {
-    throw new Error(
-      `Session ${session.traceId} is already finished (outcome: success); refusing to resume.`,
-    );
-  }
   if (!session.estimate || !session.decision) {
     throw new Error(
       `Session ${session.traceId} is missing estimate/decision and cannot be resumed.`,

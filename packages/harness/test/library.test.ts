@@ -83,4 +83,17 @@ describe("HarnessLibrary", () => {
     expect(index.harnesses).toHaveLength(1);
     expect(fs.existsSync(path.join(dir, "index.json"))).toBe(true);
   });
+
+  it("create:false does not create a missing directory and lists nothing until save", () => {
+    const missingDir = path.join(dir, "nested", "harnesses");
+    const library = new HarnessLibrary({ dir: missingDir, create: false });
+    expect(fs.existsSync(missingDir)).toBe(false);
+    expect(library.list()).toEqual([]);
+    expect(library.index().harnesses).toEqual([]);
+    expect(fs.existsSync(missingDir)).toBe(false);
+
+    library.save(spec());
+    expect(fs.existsSync(missingDir)).toBe(true);
+    expect(library.list().map((entry) => entry.id)).toEqual(["my-harness"]);
+  });
 });

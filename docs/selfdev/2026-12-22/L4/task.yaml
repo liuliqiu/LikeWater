@@ -1,0 +1,35 @@
+id: selfdev-20261222-lw-cli-fixes
+kind: feature
+difficulty: 3
+input: |
+  在 LikeWater 仓库一起修三个小 issue：#18 TUI task-level 自动审批但仍逐工具确认、#19 finished+success session 可 resume/明确 fork、#20 harness list 非 repo root 提示/不建空目录。最多 100 轮；**读必要文件后尽快动手**；不要全仓 grep、不要读 docs/selfdev 大文件；grep 限定 path；最后统一验证。预算上限 $1.5。
+
+  关键文件：`packages/cli/src/repl.ts`、`packages/cli/src/tui.ts`、`packages/cli/src/index.ts`（cmdSessionsResume/help/cmdHarnessList/run flags）、`packages/core/src/runtime.ts`（resume guard、approval）、`packages/meta/src/pipeline.ts`（resume guard）、`packages/core/src/util.ts`（resolveRootDir）、`packages/harness/src/library.ts`（mkdirSync）、`packages/cli/test/tui.test.ts`、`sessions.test.ts`、`e2e.test.ts`、`install.test.ts` 等与 README。先读相关片段。
+
+  要求：
+  **#18**
+  - 增加任务级开关/方式做到“自动批准 task-level，但仍逐工具确认”：例如 CLI/REPL 选项 `--task-auto`（以及 env `LW_TUI_TASK_AUTO=1`/`LW_TUI_TASK_APPROVE=0` 或等价，选择清晰易测的一种并写入 help/README）。
+  - 现有 `--auto`、`--allow-irreversible`、`LW_TUI_AUTO_APPROVE=1` 仍全自动放行；`LW_TUI_APPROVAL=1` 管道测试仍强制 prompt；默认行为（TTY 无开关时 task+tool 都问）保持或按文档明确。测试覆盖：task-level 跳过但 per-tool 仍询问且可拒绝、全部自动放行、默认/管道兼容。
+  **#19**
+  - 允许 `finished + outcome=success` session 被 `likewater sessions resume <id>` 续跑：去掉/放宽 cmdSessionsResume、runtime.resumeTask、pipeline 中拒绝成功会话的 guard（失败/中止仍可续；未完成状态正常）；续跑保留上下文/workspace，追加 turns；测试构造成功 session 后 resume 成功可继续跑（FakeModel）、README/help 说明 resume 已完成会话与 fork 区别（若仍选择拒绝则必须明确推荐 fork 并更新报错/help/README，但优先实现可 resume）。
+  **#20**
+  - `likewater harness list`：打印解析出的 rootDir（及 harness 目录）；当 root 解析为 cwd 且没有 harnesses/models 配置时给出明确提示如 `No harnesses found in <dir> (root=<rootDir>)` 或等价；不要在 list 时创建空 `harnesses/` 目录（给 HarnessLibrary 加 `create?: boolean` 默认保持 save 时创建，或 cmdHarnessList 检查存在性；确保其他调用不受影响）；测试：临时空目录运行 harness list 不产生 harnesses/ 且有提示、repo root/--root 正常列出 8 个；README 说明 root 发现/--root/LW_ROOT。
+  最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿（当前 431 tests；Docker 可 skip）；README 更新。完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.5
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace
