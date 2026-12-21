@@ -17,5 +17,6 @@
     "expectedLatencyMs": 577264
   },
   "verification": "pnpm build && pnpm -r test (435 passed); biome check clean",
-  "accepted": true
+  "accepted": false,
+  "note": "aborted at $0.3 cap after 17 turns; README unchanged; redone in RLW2"
 }

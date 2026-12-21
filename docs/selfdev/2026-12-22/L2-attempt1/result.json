@@ -1,0 +1,21 @@
+{
+  "task": "L2-attempt1",
+  "traceId": "run-20261221163726-b188fc",
+  "turns": 66,
+  "tokens": {
+    "input": 7546347,
+    "output": 357196
+  },
+  "costUsd": 2.539605,
+  "latencyMs": 2172284,
+  "outcome": "aborted",
+  "preEstimate": {
+    "source": "rules",
+    "difficulty": 4,
+    "expectedTurns": 45,
+    "expectedCostUsd": 0.980674,
+    "expectedLatencyMs": 705448
+  },
+  "accepted": false,
+  "note": "aborted at $2.5 cap after 66 turns with 8 failing compat tests; completed in L2b"
+}

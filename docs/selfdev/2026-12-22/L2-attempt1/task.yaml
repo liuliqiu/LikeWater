@@ -1,0 +1,52 @@
+id: selfdev-20261222-lw-acp-orca-compat
+kind: feature
+difficulty: 5
+input: |
+  在 LikeWater 仓库实现 GitHub issue #17 第 2 部分：ACP 与 Orca client 兼容加固 + Orca 风格 mock client 测试。最多 100 轮；**读必要文件后尽快动手**；不要全仓 grep、不要读 docs/selfdev 大文件；grep 限定 path；最后统一验证。预算上限 $2.5。
+
+  现状：L1 已实现 ACP in-place workspace + config root separation；`packages/cli/src/acp.ts`（Phase A + L1）已有 initialize/session/new/load/prompt/cancel/request_permission/session_update 文本/工具调用/diff 基础；测试 `packages/cli/test/acp.test.ts`；当前 419 tests。Orca 内部 ACP client 支持的方法（我们已查 Orca server 代码）：initialize、session/new/load/resume/list/prompt/cancel/close/delete/fork/set_model/set_mode/set_config_option/title/update，request_permission。先读 acp.ts、acp.test.ts、README ACP 章节、core schema/tools/runtime 相关片段。
+
+  要求：
+  1. **session/update 兼容加固**：
+     - `agent_message_chunk`：助手答案按 turn/分段发送（若能从 runtime/session messages 获取每个 assistant turn 的答案或最终答案，发送 chunk 带 messageId/sessionId 等合法字段；至少最终答案必须发，不要重复刷屏）。
+     - `tool_call` 与 `tool_call_update`：事件映射更完整（toolCallId、title、kind（edit/read/execute/search/other）、status pending/in_progress/completed/failed、rawInput/rawOutput 可选；edit_file/write_file 发 content:[{type:"diff", path, oldText, newText}]（或 ACP 规范等价字段）；run_command 发命令/输出摘要；read/list/grep 发摘要；失败/rejected 状态）；
+     - 可选 plan/thought（如能低成本从 turn 状态生成 plan update 可做，不做也可）。
+  2. **permission / cancel / load / resume 完善**：
+     - `session/request_permission` 与 Orca 权限选项一致：Orca 会发 options（如 allow_once/reject_once/allow_always 等，按 Orca `cSo` 看到 reject_once 处理）；LikeWater 发的 requestPermission 要带 toolCall 信息 + options（allow_once / reject_once / allow_always 之类），正确处理客户端返回 selected/cancelled 与未知/超时；拒绝后工具 rejected 并继续/停止合理；L1/L2 测试覆盖 allow 与 deny。
+     - `session/cancel`（notification/request）真正中止运行中 prompt（AbortController/signal，释放资源，返回 stopReason cancelled，不残留更新/子进程）。
+     - `session/load` / resume 恢复已有 session（含 L1 的 in-place workspace/cwd、messages、sessionId 不变、后续 prompt 可继续）；不存在/不兼容给清晰 JSON-RPC error。
+     - 对 Orca 可能调用的 `session/list`、`session/set_model`、`session/set_mode`、`session/set_config_option`、`session/close`、`session/title`（或 session/fork/delete）等：能合理实现就实现（如 set_model 映射到配置模型；set_mode 映射权限/自动审批；list 返回本 LW_HOME sessions 摘要；close 清理内存态），否则返回规范 -32601/明确 error，不崩溃、不影响已进行 session。未知方法 -32601，非法 JSON -32700。
+  3. **指令与凭据**：
+     - ACP prompt 前读取 cwd（in-place workspace）的 `AGENTS.md`（若存在；也可支持 Orca 注入的 instructions，若参数有相应字段则读取/合并），把内容作为任务上下文/系统指令合并到 prompt/task input（限制长度如 16-32KB，避免吞掉原任务；若 Orca 通过环境/文件传递 instruction，按合理方式兼容并在 README 说明）；确保在目标 repo 使用个人/配置根凭据（不要求目标 repo 有 .env；L1 已支持配置根，测试用 FakeModel）。
+     - 不自动 git commit/push（现有工具本就无 git 自动提交；文档说明）。
+  4. **测试**：新建 `packages/cli/test/acp-orca-compat.test.ts`（或扩展 acp.test.ts）用 Orca 风格 mock ACP client（spawn `likewater acp --root ...`，FakeModel + 临时 LW_HOME + 临时 cwd）覆盖：
+     - initialize capabilities/agentInfo 字段；
+     - session/new with cwd；session/prompt 收到 agent_message_chunk、tool_call、tool_call_update（包含 diff 或命令摘要）并最终 stopReason end_turn；
+     - 权限 allow/deny（客户端收到 session/request_permission 请求并按 options 回 selected/cancelled；LikeWater 工具拒绝后行为正确）；
+     - cancel（慢/可等待任务或提前 cancel，返回 cancelled/停止更新）；
+     - session/load/resume 已有 session（含 in-place workspace 恢复）；
+     - session/list/set_model/set_mode/set_config_option/未知方法等调用：已实现或规范错误，进程不崩；
+     - cwd 含 AGENTS.md 内容被读取/合并（可断言 prompt/trace/task 输入或响应中体现）；
+     - stdout 纯 JSON-RPC（无日志混入），stderr 日志不污染协议。
+     现有 419 tests（+5 Docker）全绿。
+  5. 文档：README ACP/Orca 章节更新（支持方法表、update/permission/cancel/load/instructions/限制、真实 Orca 接入说明）；可添加 `scripts/` 或 docs 下可选真实 Orca smoke 步骤（不需真实运行）。
+  6. 最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 2.5
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace
