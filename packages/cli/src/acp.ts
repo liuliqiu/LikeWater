@@ -1,16 +1,18 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
+  discoverRootDirUpwards,
   ensureDir,
+  normalizeRootDir,
   type RunResult,
-  resolveRootDir,
   SessionStateSchema,
   type TraceEvent,
   writeJsonFileAtomic,
 } from "@likewater/core";
 import { loadTaskFile, Pipeline, type PipelineRunOptions } from "@likewater/meta";
-import { loadEffectiveEnv } from "./config.js";
+import { loadEffectiveEnv, resolvePersonalConfigDir } from "./config.js";
 import { findSession, persistSession, type SessionMetadata, sessionsDir } from "./sessions.js";
 import { createTextTaskDir, persistTextTaskDir } from "./text-task.js";
 import { lastAssistantAnswer } from "./tui.js";
@@ -107,6 +109,62 @@ function timestampStamp(date = new Date()): string {
     .toISOString()
     .replace(/\.\d+Z$/, "")
     .replace(/[-:TZ]/g, "");
+}
+
+function isLikewaterRoot(dir: string): boolean {
+  return (
+    fs.existsSync(path.join(dir, "models", "models.yaml")) ||
+    fs.existsSync(path.join(dir, "pnpm-workspace.yaml")) ||
+    fs.existsSync(path.join(dir, ".likewater", "models", "models.yaml"))
+  );
+}
+
+/** Directory of the installed LikeWater package repository (dist/ or src/ -> repo root). */
+function packageRepoRoot(): string {
+  try {
+    const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+    return path.resolve(moduleDir, "..", "..", "..");
+  } catch {
+    return process.cwd();
+  }
+}
+
+export interface ResolveAcpRootOptions {
+  /** Explicit --root flag value (highest priority). */
+  root?: string;
+  /** ACP server process cwd (not the session/new target cwd). */
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  /** Override the installed package repository root (tests). */
+  installDir?: string;
+}
+
+/**
+ * Resolve the LikeWater config root for `likewater acp`.
+ *
+ * ACP clients commonly launch the agent from an arbitrary target repository cwd,
+ * which must not be mistaken for the LikeWater config root. Priority:
+ *   --root > LW_ROOT > cwd upward discovery
+ *   > installed package repo > personal config dir (~/.config/likewater) > cwd
+ *
+ * The ACP `session/new` cwd is only the target workspace (in-place), never used
+ * to locate LikeWater models/scoring/harness unless explicitly passed as root.
+ */
+export function resolveAcpRootDir(options: ResolveAcpRootOptions = {}): string {
+  const env = options.env ?? process.env;
+  const cwd = path.resolve(options.cwd ?? process.cwd());
+  const explicit = options.root?.trim();
+  if (explicit) return normalizeRootDir(path.resolve(cwd, explicit));
+  const envRoot = env.LW_ROOT?.trim();
+  if (envRoot) return normalizeRootDir(path.resolve(cwd, envRoot));
+  const discovered = discoverRootDirUpwards(cwd);
+  if (discovered) return normalizeRootDir(discovered);
+  const installDir = options.installDir ?? packageRepoRoot();
+  if (isLikewaterRoot(installDir)) return normalizeRootDir(installDir);
+  const personalDir = resolvePersonalConfigDir(env);
+  if (isLikewaterRoot(personalDir)) return normalizeRootDir(personalDir);
+  if (fs.existsSync(installDir)) return normalizeRootDir(installDir);
+  return personalDir;
 }
 
 export function generateAcpSessionId(now = new Date()): string {
@@ -450,7 +508,7 @@ export class AcpServer {
     this.cwd = path.resolve(options.cwd ?? process.cwd());
     this.version = options.version ?? "0.1.0";
     this.rootDir = path.resolve(
-      options.rootDir ?? resolveRootDir({ env: this.env, cwd: this.cwd }),
+      options.rootDir ?? resolveAcpRootDir({ env: this.env, cwd: this.cwd }),
     );
     this.configPath = options.configPath;
     this.generateSessionId = options.generateSessionId ?? (() => generateAcpSessionId());
@@ -601,6 +659,7 @@ export class AcpServer {
   }
 
   private createInitialMetadata(id: string, cwd: string): SessionMetadata {
+    // (workspaceDir is the ACP session cwd; runs use it in-place.)
     const sessionDir = path.join(sessionsDir(this.env), id);
     const now = new Date().toISOString();
     const metadata: SessionMetadata = {
@@ -641,6 +700,7 @@ export class AcpServer {
       id,
       cwd,
       createdAt: metadata.createdAt,
+      workspaceDir: cwd,
     };
     this.sessions.set(id, record);
     return { sessionId: id };
@@ -909,11 +969,17 @@ export class AcpServer {
     if (session.pendingResumeFile) {
       const resumePath = session.pendingResumeFile;
       session.pendingResumeFile = undefined;
-      result = await pipeline.run({ ...baseOptions, resumePath });
+      result = await pipeline.run({
+        ...baseOptions,
+        resumePath,
+        ...(session.workspaceDir ? { workspaceDir: session.workspaceDir } : {}),
+      });
     } else {
+      // ACP sessions run in-place against the session cwd (the target repository),
+      // never copying the workspace to runs/<traceId>/workspace.
+      const targetWorkspaceDir = session.cwd ?? session.workspaceDir;
       const textTask = createTextTaskDir({
         text: context.text,
-        workspaceDir: session.workspaceDir,
         sideEffect: context.sideEffect,
       });
       // ACP working directories may carry an offline `solution/` fixture used by
@@ -929,6 +995,8 @@ export class AcpServer {
           ...baseOptions,
           task: textTask.task,
           taskDir: textTask.taskDir,
+          workspaceMode: "inPlace",
+          ...(targetWorkspaceDir ? { workspaceDir: targetWorkspaceDir } : {}),
         });
       } finally {
         if (result) persistTextTaskDir(textTask.taskDir, result.runDir);

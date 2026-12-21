@@ -12,6 +12,11 @@ export interface TextTaskOptions {
   workspaceDir?: string;
   /** Optional side-effect override (default "reversible"). */
   sideEffect?: TaskSpec["sideEffect"];
+  /**
+   * Optional workspace mode: "copy" (default) copies into runs/<traceId>/workspace;
+   * "inPlace" runs directly against `workspaceDir`.
+   */
+  workspaceMode?: "copy" | "inPlace";
 }
 
 /**

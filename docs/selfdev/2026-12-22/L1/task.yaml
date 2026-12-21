@@ -1,0 +1,32 @@
+id: selfdev-20261222-lw-acp-inplace
+kind: feature
+difficulty: 4
+input: |
+  在 LikeWater 仓库实现 GitHub issue #17 的第 1 部分：ACP in-place worktree + 配置根分离。最多 100 轮；**读必要文件后尽快动手**；不要全仓 grep、不要读 docs/selfdev 大文件；grep 限定 path；最后统一验证。预算上限 $2.0。
+
+  现状：`packages/cli/src/acp.ts` 的 ACP agent Phase A 已有 initialize/session/new/load/prompt/cancel/request_permission；session/new 接受 cwd 但 runtime 现在把 task workspace 复制到 `<root>/runs/<traceId>/workspace`；`packages/cli/src/text-task.ts` createTextTaskDir、`packages/cli/src/index.ts` run --text/--root/LW_HOME、`packages/cli/src/sessions.ts`、`packages/meta/src/pipeline.ts`、`packages/core/src/runtime.ts`（runTask/resumeTask 的 workspaceDir、copyDirectory 等）、工具执行 `packages/core/src/tools.ts`；配置 root 在 `resolveRootDir`（core/src/util.ts）/models/pipeline/scoring/context/harness；测试在 `packages/cli/test/acp.test.ts` 等。先读 acp.ts、runtime workspace 相关片段、pipeline.run/runTask 参数、测试辅助。
+
+  要求：
+  1. **in-place workspace 模式**：新增可选方式（例如 `RunTaskOptions.inPlaceWorkspace?: boolean` / workspaceMode: "copy"|"inPlace" / task 或 CLI flag）使 `runTask`/`resumeTask`（以及 pipeline.run）直接使用给定 `workspaceDir`/`cwd` 作为工作区，**不复制**到 `runs/<traceId>/workspace`，文件编辑/run_command/tool.rejected 检查/diff 都作用于真实 cwd；`session.json`/trace 的 workspaceDir 指向该真实 cwd；运行记录 runDir 仍可创建（放 trace/session/report）但不覆盖/污染 workspace；对于 copy 模式保持现有行为完全兼容。`session/new {cwd}` 的 cwd 通过 ACP `session/prompt` 传入运行时使用 in-place；`session/load`/resume 继续使用该 session workspace/cwd。
+  2. **配置根分离**：ACP 在任意目标仓库 cwd 下启动时，模型/评分/harness/context/tools 配置来自 LikeWater 配置根：支持 `likewater acp --root <likewater-config-root>`（默认若 cwd 本身是 LikeWater checkout 可用 cwd；否则 `<当前安装/仓库>` 或有效 env/个人配置，合理解析：CLI `--root` > LW_ROOT > cwd 向上发现 > 安装目录（package 所在 repo 或 ~/.config/likewater 配置根，按现有 #3 个人配置逻辑））；`session/new` 的 cwd 只作为 **目标工作区**，不用于查找 LikeWater models/scoring/harness（除非用户显式把同一目录作为 --root）。运行数据（runs/traces/sessions/report）写到 `LW_HOME`（默认 ~/.likewater）或 LikeWater root 的 runs/traces（不写到目标仓库）；确保目标仓库不出现 runs/traces/session 文件（除非用户 cwd 就是配置根）。在 ACP 测试里用一个临时非 LikeWater 目录作为 cwd + LikeWater repo 作为 --root/LW_ROOT 验证：prompt 后文件直接改在 cwd、无 runs/ 目录生成在 cwd、能加载 harness/models（FakeModel 下）。
+  3. 兼容性：非 ACP `run --task` copy 模式与现有 412 tests（+5 Docker 若可用）全绿；`acp.ts` 现有 Phase A 行为/测试不破坏；新增 ACP in-place 测试（临时 cwd 文件，FakeModel 的一次任务如 "写 hello 到 hello.txt" 需要 FakeModel 脚本/现有 test helper；确保能验证文件真的出现在临时 cwd，而不是复制目录）；README 的 ACP/Orca 章节说明 in-place cwd、--root/LW_ROOT、LW_HOME 数据位置与限制。
+  4. 最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿（412+ tests，Docker 可 skip）。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 2.0
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

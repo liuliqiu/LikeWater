@@ -39,7 +39,7 @@ import {
   resolveEffectivePricing,
   serializePricingOverride,
 } from "@likewater/models";
-import { runAcp } from "./acp.js";
+import { resolveAcpRootDir, runAcp } from "./acp.js";
 import { DEFAULT_ACP_TIMEOUT_MS, runAcpDelegate } from "./acp-client.js";
 import {
   type BackgroundResultPayload,
@@ -215,6 +215,7 @@ const VALUE_FLAGS = new Set([
   "by",
   "acp",
   "acp-timeout-ms",
+  "workspace-mode",
 ]);
 
 const _BOOLEAN_ONLY_FLAGS = new Set([
@@ -684,6 +685,20 @@ async function cmdRun(
   if (isolationFlag !== undefined && isolationFlag !== "none" && isolationFlag !== "container") {
     throw new Error(`Invalid --isolation: ${isolationFlag} (expected none|container)`);
   }
+  const workspaceModeFlag = flagString(parsed, "workspace-mode");
+  if (
+    workspaceModeFlag !== undefined &&
+    workspaceModeFlag !== "copy" &&
+    workspaceModeFlag !== "in-place"
+  ) {
+    throw new Error(`Invalid --workspace-mode: ${workspaceModeFlag} (expected copy|in-place)`);
+  }
+  const workspaceMode: "copy" | "inPlace" | undefined =
+    workspaceModeFlag === undefined
+      ? undefined
+      : workspaceModeFlag === "in-place"
+        ? "inPlace"
+        : "copy";
   let textTask: ReturnType<typeof createTextTaskDir> | undefined;
   if (textFlag !== undefined) {
     textTask = createTextTaskDir({
@@ -757,6 +772,14 @@ async function cmdRun(
       taskPath: taskPath ? path.resolve(taskPath) : undefined,
       task: textTask?.task,
       taskDir: textTask?.taskDir,
+      workspaceMode,
+      ...(workspaceMode === "inPlace"
+        ? {
+            workspaceDir: flagString(parsed, "workspace")
+              ? path.resolve(flagString(parsed, "workspace") as string)
+              : process.cwd(),
+          }
+        : {}),
       resumePath: resumePath ? path.resolve(resumePath) : undefined,
       maxTurns,
       modelId: modelFlag.modelId,
@@ -1770,11 +1793,13 @@ Usage:
                      [--text "<new task description>"] [--json]
   likewater btw <sessionId> "<question>" [--model <id>] [--json]
                      Side question on a session (appends to btw.jsonl, never touches trace)
-  likewater acp                          Run as an ACP (Agent Client Protocol) agent over
+  likewater acp [--root <dir>]           Run as an ACP (Agent Client Protocol) agent over
                                          stdio: newline-delimited JSON-RPC 2.0 on stdin/stdout,
                                          logs on stderr. Supports initialize, session/new,
                                          session/load, session/prompt, session/cancel, and
                                          session/request_permission for irreversible tasks.
+                                         Runs in-place in the session cwd; --root/LW_ROOT select
+                                         the LikeWater config root, LW_HOME stores runs/sessions.
   likewater run --text "<task>" --acp "<agent cmd>" [--acp-deny-permission]
                      [--acp-timeout-ms n] [--workspace dir] [--kind k] [--json]
                                          Act as an ACP client: spawn the external ACP agent,
@@ -1786,6 +1811,9 @@ Usage:
                      [--acp-timeout-ms n] [--workspace dir] [--kind k] [--json]
                                          Alias for: run --text ... --acp ... (also reads
                                          LW_ACP_COMMAND when --acp is omitted).
+  likewater run --text "<task>" --workspace-mode in-place [--workspace dir]
+                                         Edit the target workspace directly instead of copying
+                                         into runs/<traceId>/workspace (default: copy).
   likewater run ... --bg                 Run in the background (prints session id)
   likewater ps                           List background/recent sessions
   likewater status <id>                  Show background session status/result
@@ -1868,7 +1896,11 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         env: process.env,
         cwd: process.cwd(),
         version: CLI_VERSION,
-        rootDir: resolveRoot(parsed),
+        rootDir: resolveAcpRootDir({
+          root: flagString(parsed, "root"),
+          cwd: process.cwd(),
+          env: process.env,
+        }),
         configPath: flagString(parsed, "config"),
       });
       return 0;
