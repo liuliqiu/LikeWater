@@ -1,0 +1,21 @@
+{
+  "task": "RLW",
+  "traceId": "run-20261221181622-869e70",
+  "outcome": "aborted",
+  "turns": 17,
+  "tokens": {
+    "input": 1091209,
+    "output": 6661
+  },
+  "costUsd": 0.316346,
+  "latencyMs": 48307,
+  "preEstimate": {
+    "source": "rules",
+    "difficulty": 4,
+    "expectedTurns": 32,
+    "expectedCostUsd": 0.530324,
+    "expectedLatencyMs": 577264
+  },
+  "verification": "pnpm build && pnpm -r test (435 passed); biome check clean",
+  "accepted": true
+}

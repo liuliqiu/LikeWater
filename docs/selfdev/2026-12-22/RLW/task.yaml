@@ -1,0 +1,28 @@
+id: selfdev-20261222-lw-readme-sync
+kind: docs
+difficulty: 2
+input: |
+  只更新 LikeWater 的 README.md（不要改代码，不要逐条运行命令验证，最多 15 轮）。预算上限 $0.3。
+  今晚完成了：
+  - #17 L1/L2：ACP in-place worktree + 配置根分离 + Orca 兼容（流式 update/diff/permission/cancel/load/resume/AGENTS.md/session set_* 等）；L3 调查发现 Orca 1.4.308 暂无自定义 ACP agent 注册入口，issue #17 保持 open 并评论说明。
+  - #18/#19/#20：--task-auto/LW_TUI_TASK_AUTO、finished+success session 可 resume、harness list 打印 root/no-mkdir；均已关闭。
+  - 当前测试数：435 tests（另有 5 个 Docker 集成测试在无 docker 组时 skip；README 其他地方写 412/约 412 需要更新为 435）。
+  请读 README.md 相关片段（可 grep 412/vitest/ACP/测试数），把过时的 412/约 412 测试数更新为 435（保留“另有 5 个 Docker 集成测试...”说明），核对顶部特性/ACP/Orca、TUI 审批、sessions resume、harness list 说明已经包含今晚变化（大部分已由 L1/L2/L4 更新；缺的只补必要短句，不要大改）。只改 README.md；最后运行一次 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 确认全绿（435 tests）。完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 0.3
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace
