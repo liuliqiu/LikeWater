@@ -1,0 +1,23 @@
+id: selfdev-20261222-lw-readme-sync-b
+kind: docs
+difficulty: 2
+input: |
+  只改 LikeWater 的 README.md：把两处测试数从 412 更新为 435：第 21 行左右 `约 412 个 vitest 测试` 改为 `约 435 个 vitest 测试`；第 845 行左右 `当前共约 **412** 个 vitest 测试` 改为 `当前共约 **435** 个 vitest 测试`。**不要先读大文件/全仓 grep/反复探索**：直接 read_file README.md 的必要行（或 grep 412），用 edit_file 修改这两处，然后只运行一次 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 确认全绿即可。最多 10 轮；预算上限 $0.25；不要改其他内容。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 0.25
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace
