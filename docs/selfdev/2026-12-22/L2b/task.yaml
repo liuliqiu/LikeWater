@@ -1,0 +1,43 @@
+id: selfdev-20261222-lw-acp-orca-compat-fix
+kind: code-fix
+difficulty: 3
+input: |
+  继续完成 GitHub issue #17 第 2 部分（ACP 与 Orca client 兼容加固）的收尾：上个尝试实现了大部分代码，但 `packages/cli/test/acp-orca-compat.test.ts` 有 8 个失败且 biome 有格式/lint 问题，在预算上限中止。最多 100 轮；**直接修复失败测试与实现，不要全仓 grep/读 docs/selfdev 大文件**；grep 限定 path；最后统一验证。预算上限 $0.9。
+
+  当前 `pnpm build` 通过；`pnpm -r test` 中仅 cli test/acp-orca-compat.test.ts 8 个失败（其余 19 test files/124 tests cli 通过，core/meta/models/eval 通过）：
+  1. `parses permission outcomes (selected/cancelled/unknown/malformed)`: expected {allowed:false,...} to match {allowed:false, always: undefined}（helper 返回值字段形态）。
+  2. `session/new + session/prompt streams agent_message_chunk, tool_call and tool_call_update diff`: expected {sessionId} to deeply equal {stopReason:'end_turn'}（测试拿到的响应像是 session/new 而非 prompt 响应；可能 acp 响应 id/result 形状错误或测试 client 解析错）。
+  3. `asks session/request_permission for irreversible tasks and honors allow/reject`: 同上 stopReason。
+  4. `set_mode ask requests per-tool permission and denied tools are reported as failed`: expected {sessionId} to match {mode:'ask', applied:true}（session/set_mode 响应错误/被 session/new 响应覆盖）。
+  5. `session/cancel aborts a running prompt and returns cancelled without extra updates`: expected {sessionId} to be null（响应配对错）。
+  6. `session/load restores a resumable session in-place and continues prompting`: expected {sessionId} to match ...。
+  7. `supports session/list/set_model/set_mode/set_config_option/title/close/delete and reports protocol errors`: expected {sessionId} to match ...。
+  8. `merges workspace AGENTS.md and uses config-root credentials`: 同上 stopReason。
+
+  看起来核心问题是 ACP JSON-RPC 响应/请求的 ID 配对或 result 字段结构（session/new 和后续 session/prompt 等响应序列被测试工具收错）以及 permission helper 返回字段。请读 `packages/cli/src/acp.ts`、`packages/cli/test/acp-orca-compat.test.ts`（必要时 `acp.test.ts`）相关片段，修正 acp 服务器响应形状/配对（或测试 helper 按实际协议正确读取响应，但不能削弱断言）：
+  - JSON-RPC response 必须 `{jsonrpc:"2.0", id:<原请求 id>, result/ error}`；notifications 不应带 id/不能被当响应；session/new 返回 result {sessionId}；prompt 返回 result {stopReason}；
+  - session/request_permission 请求必须等待客户端响应 id 匹配；permission outcome 对象含 allowed/always 等字段约定；
+  - set_mode 等返回 result {mode, applied} 或规范错误；
+  - cancel 不产生额外 update/错误；
+  - 保持 stdout 纯协议，stderr 日志；
+  - AGENTS.md 合并/配置根凭据行为正确。
+  修完运行 `pnpm exec biome check --write .` 整理格式/lint，最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿（预期 420+ tests；Docker 5 skip 正常）。
+  完成后列出改动文件。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 0.9
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

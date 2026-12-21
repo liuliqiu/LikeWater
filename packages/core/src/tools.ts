@@ -44,6 +44,8 @@ export interface ToolContext {
   allowedTools: string[];
   /** Resolved run_command isolation config (defaults to registry config / mode none). */
   isolation?: IsolationConfig;
+  /** Cancellation signal propagated to long-running commands. */
+  signal?: AbortSignal;
 }
 
 export interface ToolResult {
@@ -309,6 +311,7 @@ export class ToolRegistry {
         timeoutMs: def.timeoutMs,
         maxOutputBytes: def.maxOutputBytes,
         env,
+        ...(ctx.signal ? { signal: ctx.signal } : {}),
       });
       if (result.ok) {
         const parts: string[] = [];
@@ -400,13 +403,20 @@ export class ToolRegistry {
     if (fallbackReason) parts.push(`[isolation fallback to local: ${fallbackReason}]`);
     if (result.stdout) parts.push(result.stdout);
     if (result.stderr) parts.push(`[stderr]\n${result.stderr}`);
+    if (result.aborted) parts.push("[aborted]");
     if (result.timedOut) parts.push(`[timed out after ${this.commandTimeoutMs}ms]`);
     if (result.exitCode !== null) parts.push(`[exit code ${result.exitCode}]`);
     if (result.truncated) parts.push(`[output truncated to ${this.maxOutputBytes} bytes]`);
     return {
       ok: result.ok,
       output: parts.join("\n"),
-      error: result.ok ? undefined : result.timedOut ? "timeout" : `exit ${result.exitCode}`,
+      error: result.ok
+        ? undefined
+        : result.aborted
+          ? "aborted"
+          : result.timedOut
+            ? "timeout"
+            : `exit ${result.exitCode}`,
       latencyMs: result.latencyMs,
       meta: {
         exitCode: result.exitCode,
@@ -692,6 +702,7 @@ export class ToolRegistry {
           const result = await runShellCommand(cmd, ctx.workspaceDir, {
             timeoutMs: this.commandTimeoutMs,
             maxOutputBytes: this.maxOutputBytes,
+            ...(ctx.signal ? { signal: ctx.signal } : {}),
           });
           return this.formatCommandResult(result, effective, reason);
         };

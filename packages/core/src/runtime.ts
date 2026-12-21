@@ -251,6 +251,14 @@ function summarizeArgs(args: unknown): string {
   }
 }
 
+/** Truncated tool output kept on the trace event for progress UIs (e.g. ACP clients). */
+function summarizeToolOutput(output: string | undefined): string | undefined {
+  if (typeof output !== "string") return undefined;
+  const trimmed = output.trim();
+  if (trimmed.length === 0) return undefined;
+  return trimmed.length > 2000 ? `${trimmed.slice(0, 2000)}…` : trimmed;
+}
+
 function cleanToolCall(call: ModelToolCall): ModelToolCall {
   return { id: call.id, name: call.name, arguments: call.arguments };
 }
@@ -1082,6 +1090,7 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
         toolCalls: response.toolCalls.map(cleanToolCall),
       });
       for (const call of response.toolCalls) {
+        if (setup.signal?.aborted) break;
         const argsSummary = summarizeArgs(call.arguments);
         if (contextManager && call.name === CONTEXT_QUERY_TOOL_NAME) {
           const rawArgs =
@@ -1176,6 +1185,7 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
             workspaceDir,
             allowedTools,
             isolation: setup.isolation,
+            ...(setup.signal ? { signal: setup.signal } : {}),
           });
           toolCalls += 1;
           if (!result.ok) toolFailures += 1;
@@ -1185,6 +1195,7 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
             | "fallback"
             | "unavailable"
             | undefined;
+          const outputSummary = summarizeToolOutput(result.output);
           trace.emit({
             type: "tool.called",
             name: call.name,
@@ -1192,6 +1203,7 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
             ok: result.ok,
             latencyMs: result.latencyMs ?? 0,
             error: result.ok ? undefined : result.error,
+            ...(outputSummary !== undefined ? { output: outputSummary } : {}),
             toolCallId: call.id,
             sideEffect,
             ...(isolation ? { isolation } : {}),
@@ -1280,9 +1292,10 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
     break;
   }
 
-  const hitTurnCap = !outcome && turns >= maxTurns && !budgetKind && !lastError;
+  const hitTurnCap =
+    !outcome && turns >= maxTurns && !budgetKind && !lastError && !setup.signal?.aborted;
   if (!outcome) {
-    outcome = budgetKind ? "aborted" : "failed";
+    outcome = budgetKind || setup.signal?.aborted ? "aborted" : "failed";
   }
 
   const actual: ActualMetrics = {

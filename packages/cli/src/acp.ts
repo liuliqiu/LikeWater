@@ -8,12 +8,20 @@ import {
   normalizeRootDir,
   type RunResult,
   SessionStateSchema,
+  type ToolApprovalHandler,
   type TraceEvent,
   writeJsonFileAtomic,
 } from "@likewater/core";
 import { loadTaskFile, Pipeline, type PipelineRunOptions } from "@likewater/meta";
+import { loadModelsConfigWithOverrides } from "@likewater/models";
 import { loadEffectiveEnv, resolvePersonalConfigDir } from "./config.js";
-import { findSession, persistSession, type SessionMetadata, sessionsDir } from "./sessions.js";
+import {
+  findSession,
+  listSessionMetadata,
+  persistSession,
+  type SessionMetadata,
+  sessionsDir,
+} from "./sessions.js";
 import { createTextTaskDir, persistTextTaskDir } from "./text-task.js";
 import { lastAssistantAnswer } from "./tui.js";
 
@@ -41,17 +49,26 @@ export interface AcpSessionInfo {
 }
 
 export interface AcpPromptRunContext {
+  /** User prompt text (original, without merged workspace instructions). */
   text: string;
+  /** Task input sent to the pipeline (workspace/client instructions merged with text). */
+  inputText: string;
+  /** Merged AGENTS.md / client-provided instructions, if any. */
+  instructions?: string;
   sessionId: string;
   session: AcpSessionInfo;
   sideEffect: AcpSideEffect;
   allowIrreversible: boolean;
   signal: AbortSignal;
   onEvent: (event: TraceEvent) => void;
+  /** Per-tool approval handler (wired when the session is in "ask" mode). */
+  onToolApproval?: ToolApprovalHandler;
 }
 
 export interface AcpPromptRunResult {
   answer?: string;
+  /** Per-assistant-turn answer chunks (preferred over a single answer). */
+  answers?: string[];
   stopReason?: string;
 }
 
@@ -71,7 +88,13 @@ export interface AcpServerOptions {
   send?: (message: JsonObject) => void;
   /** Diagnostic log sink (stderr in runAcp; never stdout). */
   log?: (line: string) => void;
+  /** How long to wait for session/request_permission before treating it as denied. */
+  permissionTimeoutMs?: number;
 }
+
+/** Maximum characters of AGENTS.md / injected instructions merged into task input. */
+export const MAX_ACP_INSTRUCTIONS_CHARS = 24 * 1024;
+const DEFAULT_PERMISSION_TIMEOUT_MS = 120_000;
 
 export interface AcpOptions extends Omit<AcpServerOptions, "send" | "log"> {
   input?: NodeJS.ReadableStream;
@@ -81,6 +104,25 @@ export interface AcpOptions extends Omit<AcpServerOptions, "send" | "log"> {
 
 interface AcpSessionRecord extends AcpSessionInfo {
   pendingResumeFile?: string;
+  title?: string;
+  /** Instructions injected by the ACP client at session/new. */
+  instructions?: string;
+  /** Model override set via session/set_model for subsequent prompts. */
+  modelId?: string;
+  /** Mode id set via session/set_mode ("auto"/"ask"/"plan"/...). */
+  mode?: string;
+  /** Arbitrary config options stored via session/set_config_option. */
+  configOptions?: Record<string, unknown>;
+  /** Auto-approve mutating tools + irreversible tasks (set_mode auto). */
+  autoApprove?: boolean;
+  /** Ask session/request_permission before each mutating tool call. */
+  toolApproval?: boolean;
+  /** Read-only/plan mode: reject mutating tools without applying them. */
+  denyMutating?: boolean;
+  /** Client selected allow_always during this session. */
+  alwaysAllow?: boolean;
+  /** Client selected reject_always during this session. */
+  alwaysReject?: boolean;
   active?: {
     controller: AbortController;
     cancelled: boolean;
@@ -343,6 +385,22 @@ function toolTitle(
   }
 }
 
+function commandSummaryFor(args: Record<string, unknown> | undefined, fallback: string): string {
+  const cmd =
+    args && typeof args.cmd === "string"
+      ? args.cmd
+      : args && typeof args.command === "string"
+        ? args.command
+        : fallback;
+  return `$ ${cmd}`;
+}
+
+function truncateText(text: string, max = 4000): string {
+  return text.length <= max
+    ? text
+    : `${text.slice(0, max)}\n…[truncated ${text.length - max} chars]`;
+}
+
 function toolContentForCalled(
   event: Extract<TraceEvent, { type: "tool.called" }>,
   args: Record<string, unknown> | undefined,
@@ -373,15 +431,21 @@ function toolContentForCalled(
     ];
   }
   if (name === "run_command") {
-    const cmd =
-      args && typeof args.cmd === "string"
-        ? args.cmd
-        : args && typeof args.command === "string"
-          ? args.command
-          : event.args;
-    return [{ type: "text", text: `$ ${cmd}` }];
+    const command = commandSummaryFor(args, event.args);
+    const output = event.output ? `\n${truncateText(event.output)}` : "";
+    return [{ type: "text", text: `${command}${output}` }];
   }
-  return [{ type: "text", text: `${name} completed` }];
+  if (name === "read_file" || name === "list_dir" || name === "glob" || name === "grep") {
+    const summary = event.output ? truncateText(event.output) : `${name} completed`;
+    return [{ type: "text", text: summary }];
+  }
+  return [{ type: "text", text: event.output ? truncateText(event.output) : `${name} completed` }];
+}
+
+function toolRawOutputForCalled(event: Extract<TraceEvent, { type: "tool.called" }>): unknown {
+  if (event.output !== undefined) return { ok: event.ok, output: event.output };
+  if (event.ok) return { ok: true };
+  return { ok: false, error: event.error ?? "failed" };
 }
 
 /**
@@ -391,7 +455,7 @@ function toolContentForCalled(
  */
 export function sessionUpdatesForTraceEvent(event: TraceEvent): JsonObject[] {
   if (event.type === "tool.called") {
-    const toolCallId = `tool-${event.seq}`;
+    const toolCallId = event.toolCallId ?? `tool-${event.seq}`;
     const args = toolArgObject(event.args);
     const title = toolTitle(event.name, args, event.args);
     const kind = toolKind(event.name);
@@ -410,17 +474,18 @@ export function sessionUpdatesForTraceEvent(event: TraceEvent): JsonObject[] {
         toolCallId,
         status: event.ok ? "completed" : "failed",
         content: toolContentForCalled(event, args),
+        rawOutput: toolRawOutputForCalled(event),
       },
     ];
   }
   if (event.type === "tool.rejected") {
-    const toolCallId = `tool-rejected-${event.seq}`;
+    const toolCallId = event.toolCallId ?? `tool-${event.seq}`;
     const args = event.args ? toolArgObject(event.args) : undefined;
     return [
       {
         sessionUpdate: "tool_call",
         toolCallId,
-        title: `Rejected ${event.name}`,
+        title: toolTitle(event.name, args, event.args ?? ""),
         kind: toolKind(event.name),
         status: "pending",
         ...((args ?? event.args) ? { rawInput: args ?? event.args } : {}),
@@ -430,36 +495,100 @@ export function sessionUpdatesForTraceEvent(event: TraceEvent): JsonObject[] {
         toolCallId,
         status: "failed",
         content: [{ type: "text", text: `Tool rejected: ${event.reason}` }],
+        rawOutput: { ok: false, rejected: true, reason: event.reason },
       },
     ];
   }
   return [];
 }
 
-const PERMISSION_OPTIONS: AcpPermissionOption[] = [
+export const PERMISSION_OPTIONS: AcpPermissionOption[] = [
   { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
   { optionId: "reject_once", name: "Reject", kind: "reject_once" },
   { optionId: "allow_always", name: "Allow always", kind: "allow_always" },
+  { optionId: "reject_always", name: "Reject always", kind: "reject_always" },
 ];
 
-function promptPermissionOutcome(result: unknown): boolean {
-  if (!isRecord(result)) return false;
+export interface AcpPermissionDecision {
+  allowed: boolean;
+  optionId?: string;
+  cancelled: boolean;
+  /** True when the selected option is allow_always / reject_always. */
+  always?: boolean;
+  /** True when the client response was malformed/unknown/timeout. */
+  unknown?: boolean;
+}
+
+/**
+ * Interpret a `session/request_permission` response from the client.
+ * Accepts both the ACP shape `{ outcome: { outcome: "selected", optionId } }` /
+ * `{ outcome: { outcome: "cancelled" } }` and the legacy `{ outcome: "selected", optionId }`.
+ * Unknown option ids or malformed responses are treated as denied (never auto-allow).
+ */
+export function parsePermissionOutcome(
+  result: unknown,
+  options: Array<{ optionId: string; kind?: string }> = PERMISSION_OPTIONS,
+): AcpPermissionDecision {
+  if (!isRecord(result)) return { allowed: false, cancelled: false, unknown: true };
   const outcome = result.outcome;
   let optionId: string | undefined;
+  let cancelled = false;
   if (isRecord(outcome)) {
-    if (outcome.outcome === "cancelled") return false;
-    if (outcome.outcome === "selected" && typeof outcome.optionId === "string") {
+    if (outcome.outcome === "cancelled") cancelled = true;
+    else if (outcome.outcome === "selected" && typeof outcome.optionId === "string") {
       optionId = outcome.optionId;
-    }
+    } else return { allowed: false, cancelled: false, unknown: true };
+  } else if (outcome === "cancelled") {
+    cancelled = true;
   } else if (outcome === "selected" && typeof result.optionId === "string") {
     optionId = result.optionId;
   } else if (typeof result.optionId === "string") {
     optionId = result.optionId;
+  } else if (outcome === "selected") {
+    return { allowed: false, cancelled: false, unknown: true };
   }
-  if (!optionId) return false;
+  if (cancelled) return { allowed: false, cancelled: true };
+  if (!optionId) return { allowed: false, cancelled: false, unknown: true };
+  const known = options.find((option) => option.optionId === optionId);
+  if (options.length > 0 && !known) {
+    // Unknown option ids are treated as a denial rather than silently allowed.
+    return { allowed: false, optionId, cancelled: false, unknown: true };
+  }
+  const kind = known?.kind;
   const normalized = optionId.toLowerCase();
-  if (normalized.includes("reject") || normalized.includes("deny")) return false;
-  return normalized.includes("allow") || normalized.includes("approve");
+  if (kind === "reject_once" || kind === "reject_always") {
+    return {
+      allowed: false,
+      optionId,
+      cancelled: false,
+      always: kind === "reject_always" ? true : undefined,
+    };
+  }
+  if (kind === "allow_once" || kind === "allow_always") {
+    return {
+      allowed: true,
+      optionId,
+      cancelled: false,
+      always: kind === "allow_always" ? true : undefined,
+    };
+  }
+  if (normalized.includes("reject") || normalized.includes("deny")) {
+    return {
+      allowed: false,
+      optionId,
+      cancelled: false,
+      ...(normalized.includes("always") ? { always: true } : {}),
+    };
+  }
+  if (normalized.includes("allow") || normalized.includes("approve")) {
+    return {
+      allowed: true,
+      optionId,
+      cancelled: false,
+      ...(normalized.includes("always") ? { always: true } : {}),
+    };
+  }
+  return { allowed: false, optionId, cancelled: false, unknown: true };
 }
 
 function promptSideEffectFromParams(params: JsonObject): AcpSideEffect | undefined {
@@ -471,6 +600,114 @@ function promptSideEffectFromParams(params: JsonObject): AcpSideEffect | undefin
   const raw = meta && typeof meta.sideEffect === "string" ? meta.sideEffect : undefined;
   if (raw === "irreversible" || raw === "reversible" || raw === "none") return raw;
   return undefined;
+}
+
+/** Extract free-form instructions injected by an ACP client (Orca / editors). */
+function extractSessionInstructions(params: JsonObject): string | undefined {
+  const candidates: unknown[] = [
+    params.instructions,
+    params.systemPrompt,
+    params.system_prompt,
+    params.context,
+    isRecord(params._meta) ? params._meta.instructions : undefined,
+    isRecord(params.meta) ? params.meta.instructions : undefined,
+  ];
+  const parts: string[] = [];
+  for (const candidate of candidates) {
+    if (typeof candidate === "string" && candidate.trim().length > 0) {
+      parts.push(candidate.trim());
+    } else if (Array.isArray(candidate)) {
+      for (const item of candidate) {
+        if (typeof item === "string" && item.trim().length > 0) parts.push(item.trim());
+        else if (isRecord(item) && item.type === "text" && typeof item.text === "string") {
+          if (item.text.trim().length > 0) parts.push(item.text.trim());
+        }
+      }
+    } else if (isRecord(candidate)) {
+      for (const key of ["instructions", "systemPrompt", "system_prompt", "text"]) {
+        const nested = candidate[key];
+        if (typeof nested === "string" && nested.trim().length > 0) {
+          parts.push(nested.trim());
+          break;
+        }
+      }
+    }
+  }
+  if (parts.length === 0) return undefined;
+  return truncateInstructions(parts.join("\n\n"));
+}
+
+function truncateInstructions(text: string): string {
+  if (text.length <= MAX_ACP_INSTRUCTIONS_CHARS) return text;
+  return `${text.slice(0, MAX_ACP_INSTRUCTIONS_CHARS)}\n…[instructions truncated]`;
+}
+
+/**
+ * Read workspace instructions for an ACP prompt from (in priority order):
+ * env `LW_ACP_INSTRUCTIONS`, env `LW_ACP_INSTRUCTIONS_FILE`, `<cwd>/AGENTS.md`,
+ * `<cwd>/.likewater/AGENTS.md`. Combined with client-injected instructions and
+ * truncated to MAX_ACP_INSTRUCTIONS_CHARS.
+ */
+export function loadAcpInstructions(input: {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  clientInstructions?: string;
+}): string | undefined {
+  const parts: string[] = [];
+  const env = input.env ?? process.env;
+  if (input.clientInstructions && input.clientInstructions.trim().length > 0) {
+    parts.push(input.clientInstructions.trim());
+  }
+  const envInstructions = env.LW_ACP_INSTRUCTIONS;
+  if (typeof envInstructions === "string" && envInstructions.trim().length > 0) {
+    parts.push(envInstructions.trim());
+  }
+  const envFile = env.LW_ACP_INSTRUCTIONS_FILE;
+  if (typeof envFile === "string" && envFile.trim().length > 0) {
+    const filePath = path.resolve(envFile.trim());
+    if (fs.existsSync(filePath)) {
+      try {
+        const content = fs.readFileSync(filePath, "utf8").trim();
+        if (content.length > 0) parts.push(`# Instructions (${filePath})\n${content}`);
+      } catch {
+        // Ignore unreadable instruction file.
+      }
+    }
+  }
+  if (input.cwd) {
+    for (const rel of ["AGENTS.md", path.join(".likewater", "AGENTS.md")]) {
+      const filePath = path.join(input.cwd, rel);
+      if (!fs.existsSync(filePath)) continue;
+      try {
+        const content = fs.readFileSync(filePath, "utf8").trim();
+        if (content.length > 0) parts.push(`# Workspace instructions (${rel})\n${content}`);
+      } catch {
+        // Ignore unreadable AGENTS.md.
+      }
+    }
+  }
+  if (parts.length === 0) return undefined;
+  return truncateInstructions(parts.join("\n\n"));
+}
+
+/** Merge workspace instructions into the task input without dropping the user task. */
+export function buildAcpTaskInput(text: string, instructions?: string): string {
+  if (!instructions || instructions.trim().length === 0) return text;
+  const capped = truncateInstructions(instructions.trim());
+  return `<instructions>\n${capped}\n</instructions>\n\n${text}`;
+}
+
+function normalizeSessionMode(raw: string): string | undefined {
+  const value = raw.trim().toLowerCase();
+  if (value === "auto" || value === "yolo" || value === "bypass") return "auto";
+  if (value === "ask" || value === "approval" || value === "interactive") return "ask";
+  if (value === "plan" || value === "read-only" || value === "readonly") return "plan";
+  if (value === "default" || value === "normal") return "default";
+  return undefined;
+}
+
+function extractPromptInstructions(params: JsonObject): string | undefined {
+  return extractSessionInstructions(params);
 }
 
 function extractPromptText(params: JsonObject): string {
@@ -623,7 +860,10 @@ export class AcpServer {
       case "session/new":
         return this.handleSessionNew(params);
       case "session/load":
+      case "session/resume":
         return this.handleSessionLoad(params);
+      case "session/list":
+        return this.handleSessionList(params);
       case "session/prompt":
         return this.handleSessionPrompt(params);
       case "session/cancel": {
@@ -631,6 +871,29 @@ export class AcpServer {
         if (sessionId) this.cancelSession(sessionId);
         return null;
       }
+      case "session/close":
+        return this.handleSessionClose(params);
+      case "session/delete":
+        return this.handleSessionDelete(params);
+      case "session/set_model":
+      case "session/setModel":
+        return this.handleSessionSetModel(params);
+      case "session/set_mode":
+      case "session/setMode":
+        return this.handleSessionSetMode(params);
+      case "session/set_config_option":
+      case "session/setConfigOption":
+        return this.handleSessionSetConfigOption(params);
+      case "session/title":
+        return this.handleSessionTitle(params);
+      case "session/update":
+        // Server-to-client notification; tolerate a client echo as a no-op.
+        return null;
+      case "session/fork":
+        throw new AcpRpcError(
+          -32601,
+          "Method not supported: session/fork (use `likewater fork <sessionId>` instead)",
+        );
       default:
         throw new AcpRpcError(-32601, `Method not found: ${method}`);
     }
@@ -647,6 +910,12 @@ export class AcpServer {
           audio: false,
           embeddedContext: false,
           text: true,
+        },
+        sessionCapabilities: {
+          list: {},
+          resume: {},
+          close: {},
+          delete: {},
         },
       },
       agentInfo: {
@@ -696,12 +965,17 @@ export class AcpServer {
       id = this.generateSessionId();
     }
     const metadata = this.createInitialMetadata(id, cwd);
+    const instructions = extractSessionInstructions(params);
+    const title = asString(params.title);
     const record: AcpSessionRecord = {
       id,
       cwd,
       createdAt: metadata.createdAt,
       workspaceDir: cwd,
+      ...(title ? { title } : {}),
+      ...(instructions ? { instructions } : {}),
     };
+    if (title) this.persistSessionTitle(id, title);
     this.sessions.set(id, record);
     return { sessionId: id };
   }
@@ -730,18 +1004,24 @@ export class AcpServer {
       }
     }
     const existing = this.sessions.get(sessionId);
-    const cwd = metadata?.cwd ?? existing?.cwd ?? this.cwd;
     const workspaceDir =
       state?.workspaceDir ??
       existing?.workspaceDir ??
       (metadata?.workspaceDir && metadata.status !== "idle" && fs.existsSync(metadata.workspaceDir)
         ? metadata.workspaceDir
         : undefined);
+    const cwd = metadata?.cwd ?? existing?.cwd ?? workspaceDir ?? this.cwd;
+    if (workspaceDir && !fs.existsSync(workspaceDir)) {
+      this.log(
+        `acp session/load: workspace for ${sessionId} no longer exists (${workspaceDir}); using it as-is`,
+      );
+    }
     let pendingResumeFile: string | undefined;
     if (state && !(state.status === "finished" && state.outcome === "success")) {
       const taskFile = path.join(state.taskDir, "task.yaml");
       if (fs.existsSync(taskFile)) pendingResumeFile = sessionJsonPath;
     }
+    const instructions = extractSessionInstructions(params) ?? existing?.instructions ?? undefined;
     const record: AcpSessionRecord = {
       id: sessionId,
       cwd,
@@ -749,12 +1029,249 @@ export class AcpServer {
       workspaceDir,
       sessionFile: hasSessionJson ? sessionJsonPath : metadata?.sessionFile,
       pendingResumeFile,
+      ...(metadata?.title ? { title: metadata.title } : {}),
+      ...(existing?.title ? { title: existing.title } : {}),
+      ...(existing?.modelId ? { modelId: existing.modelId } : {}),
+      ...(existing?.mode ? { mode: existing.mode } : {}),
+      ...(existing?.autoApprove !== undefined ? { autoApprove: existing.autoApprove } : {}),
+      ...(existing?.toolApproval !== undefined ? { toolApproval: existing.toolApproval } : {}),
+      ...(existing?.denyMutating !== undefined ? { denyMutating: existing.denyMutating } : {}),
+      ...(instructions ? { instructions } : {}),
     };
     this.sessions.set(sessionId, record);
+    // Replay the existing conversation as updates so clients rebuilding UI see history.
+    if (state && state.messages.length > 0) {
+      for (const message of state.messages) {
+        if (message.role === "user" && message.content.trim().length > 0) {
+          this.sendSessionUpdate(sessionId, {
+            sessionUpdate: "user_message_chunk",
+            content: { type: "text", text: message.content },
+          });
+        } else if (message.role === "assistant" && message.content.trim().length > 0) {
+          this.sendSessionUpdate(sessionId, {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: message.content },
+          });
+        }
+      }
+    }
     return {
       sessionId,
       loadSession: true,
+      ...(metadata?.title ? { title: metadata.title } : {}),
+      ...(workspaceDir ? { cwd } : {}),
     };
+  }
+
+  private handleSessionList(params: JsonObject): unknown {
+    const cwdFilter = asString(params.cwd);
+    const limitRaw = typeof params.limit === "number" && params.limit > 0 ? params.limit : 50;
+    const limit = Math.min(limitRaw, 200);
+    const entries = listSessionMetadata(this.env)
+      .filter((meta) => {
+        if (!cwdFilter) return true;
+        const resolved = path.resolve(cwdFilter);
+        return (
+          (meta.cwd && path.resolve(meta.cwd) === resolved) ||
+          path.resolve(meta.workspaceDir) === resolved
+        );
+      })
+      .slice(0, limit)
+      .map((meta) => ({
+        sessionId: meta.id,
+        id: meta.id,
+        cwd: meta.cwd ?? meta.workspaceDir,
+        ...(meta.title ? { title: meta.title } : {}),
+        createdAt: meta.createdAt,
+        updatedAt: meta.updatedAt,
+        status: meta.status,
+        outcome: meta.outcome,
+        modelId: meta.modelId,
+        harnessId: meta.harnessId,
+        turns: meta.turns,
+        costUsd: meta.costUsd,
+      }));
+    return { sessions: entries };
+  }
+
+  private requireSession(
+    params: JsonObject,
+    method: string,
+    optional = false,
+  ): AcpSessionRecord | undefined {
+    const sessionId = asString(params.sessionId);
+    if (!sessionId) {
+      if (optional) return undefined;
+      throw new AcpRpcError(-32602, `${method} requires sessionId`);
+    }
+    const session = this.sessions.get(sessionId);
+    if (!session && !optional) {
+      throw new AcpRpcError(-32002, `Session not found: ${sessionId}`);
+    }
+    return session;
+  }
+
+  private handleSessionClose(params: JsonObject): unknown {
+    const sessionId = asString(params.sessionId);
+    if (!sessionId) {
+      throw new AcpRpcError(-32602, "session/close requires sessionId");
+    }
+    const session = this.sessions.get(sessionId);
+    if (session?.active) this.cancelSession(sessionId);
+    this.sessions.delete(sessionId);
+    return { closed: true, sessionId };
+  }
+
+  private handleSessionDelete(params: JsonObject): unknown {
+    const sessionId = asString(params.sessionId);
+    if (!sessionId) {
+      throw new AcpRpcError(-32602, "session/delete requires sessionId");
+    }
+    // Refuse path traversal-style ids before touching the filesystem.
+    if (
+      sessionId.includes("/") ||
+      sessionId.includes("\\") ||
+      sessionId === ".." ||
+      sessionId === "."
+    ) {
+      throw new AcpRpcError(-32602, `Invalid sessionId: ${sessionId}`);
+    }
+    const existing = this.sessions.get(sessionId);
+    if (existing?.active) this.cancelSession(sessionId);
+    const dir = path.join(sessionsDir(this.env), sessionId);
+    const found = findSession(sessionId, this.env);
+    if (!found && !fs.existsSync(dir)) {
+      throw new AcpRpcError(-32002, `Session not found: ${sessionId}`);
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+    this.sessions.delete(sessionId);
+    return { deleted: true, sessionId };
+  }
+
+  private handleSessionSetModel(params: JsonObject): unknown {
+    const modelObj = isRecord(params.model) ? params.model : undefined;
+    const modelId =
+      asString(params.modelId) ??
+      (typeof params.model === "string" ? asString(params.model) : undefined) ??
+      (modelObj ? (asString(modelObj.id) ?? asString(modelObj.modelId)) : undefined);
+    if (!modelId) {
+      throw new AcpRpcError(-32602, "session/set_model requires modelId");
+    }
+    let known: string[] = [];
+    try {
+      const loaded = loadModelsConfigWithOverrides(
+        path.join(this.rootDir, "models", "models.yaml"),
+        { rootDir: this.rootDir },
+      );
+      known = loaded.config.models.map((m) => m.id);
+      if (!known.includes(modelId)) {
+        throw new AcpRpcError(
+          -32602,
+          `Unknown modelId "${modelId}". Configured models: ${known.join(", ")}`,
+        );
+      }
+    } catch (error) {
+      if (error instanceof AcpRpcError) throw error;
+      this.log(`acp session/set_model: could not read models.yaml: ${(error as Error).message}`);
+    }
+    const session = this.requireSession(params, "session/set_model", true);
+    if (session) session.modelId = modelId;
+    return {
+      modelId,
+      applied: Boolean(session),
+      ...(known.length > 0 ? { availableModels: known } : {}),
+    };
+  }
+
+  private handleSessionSetMode(params: JsonObject): unknown {
+    const modeRaw = asString(params.mode) ?? asString(params.modeId);
+    if (!modeRaw) {
+      throw new AcpRpcError(-32602, "session/set_mode requires mode");
+    }
+    const normalized = normalizeSessionMode(modeRaw);
+    if (!normalized) {
+      throw new AcpRpcError(
+        -32602,
+        `Unknown mode "${modeRaw}". Supported modes: ask, auto, plan, default`,
+      );
+    }
+    const session = this.requireSession(params, "session/set_mode", true);
+    if (session) {
+      session.mode = normalized;
+      session.autoApprove = normalized === "auto";
+      session.denyMutating = normalized === "plan";
+      session.toolApproval = normalized === "ask";
+      if (normalized !== "auto") {
+        session.alwaysAllow = false;
+        session.alwaysReject = false;
+      }
+    }
+    return { mode: normalized, applied: Boolean(session) };
+  }
+
+  private handleSessionSetConfigOption(params: JsonObject): unknown {
+    const key =
+      asString(params.key) ?? asString(params.configId) ?? asString(params.optionId) ?? "default";
+    const value = params.value !== undefined ? params.value : params.optionValue;
+    const session = this.requireSession(params, "session/set_config_option", true);
+    if (session) {
+      session.configOptions = { ...(session.configOptions ?? {}), [key]: value };
+      const lower = key.toLowerCase();
+      const strValue = typeof value === "string" ? value : value === true ? "auto" : "";
+      if (lower === "mode" || lower === "permission_mode") {
+        const mode = normalizeSessionMode(strValue);
+        if (mode) {
+          session.mode = mode;
+          session.autoApprove = mode === "auto";
+          session.denyMutating = mode === "plan";
+          session.toolApproval = mode === "ask";
+        }
+      } else if (lower === "model" || lower === "model_id") {
+        if (strValue) session.modelId = strValue;
+      } else if (lower === "auto_approve" || lower === "yolo") {
+        const enabled = value === true || strValue === "true" || strValue === "1";
+        session.autoApprove = enabled;
+        session.toolApproval = !enabled;
+      }
+    }
+    return {
+      key,
+      value,
+      applied: Boolean(session),
+      ...(session?.configOptions ? { configOptions: session.configOptions } : {}),
+    };
+  }
+
+  private handleSessionTitle(params: JsonObject): unknown {
+    const sessionId = asString(params.sessionId);
+    if (!sessionId) {
+      throw new AcpRpcError(-32602, "session/title requires sessionId");
+    }
+    const title = asString(params.title) ?? asString(params.name) ?? "";
+    if (!title) {
+      throw new AcpRpcError(-32602, "session/title requires a non-empty title");
+    }
+    const session = this.sessions.get(sessionId);
+    if (session) session.title = title;
+    const persisted = this.persistSessionTitle(sessionId, title);
+    if (!session && !persisted) {
+      throw new AcpRpcError(-32002, `Session not found: ${sessionId}`);
+    }
+    return { sessionId, title, persisted };
+  }
+
+  private persistSessionTitle(sessionId: string, title: string): boolean {
+    const metadataPath = path.join(sessionsDir(this.env), sessionId, "metadata.json");
+    if (!fs.existsSync(metadataPath)) return false;
+    try {
+      const metadata = JSON.parse(fs.readFileSync(metadataPath, "utf8")) as SessionMetadata;
+      metadata.title = title;
+      metadata.updatedAt = new Date().toISOString();
+      writeJsonFileAtomic(metadataPath, metadata);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private sideEffectForPrompt(session: AcpSessionRecord, params: JsonObject): AcpSideEffect {
@@ -778,34 +1295,38 @@ export class AcpServer {
     return "reversible";
   }
 
-  private async requestPermission(
-    sessionId: string,
-    session: AcpSessionRecord,
-    text: string,
-    signal: AbortSignal,
-  ): Promise<{ allowed: boolean; toolCallId: string }> {
-    const toolCallId = `permission-${Date.now()}-${randomBytes(2).toString("hex")}`;
-    const toolCall = {
-      toolCallId,
-      title: `Run irreversible task: ${text.replace(/\s+/g, " ").slice(0, 100)}`,
-      kind: "execute",
-      status: "pending",
-      rawInput: { text, sideEffect: "irreversible" },
-    };
-    this.sendSessionUpdate(sessionId, {
-      sessionUpdate: "tool_call",
-      ...toolCall,
-    });
+  private permissionTimeoutMs(): number {
+    const raw = this.options.permissionTimeoutMs;
+    return typeof raw === "number" && raw > 0 ? raw : DEFAULT_PERMISSION_TIMEOUT_MS;
+  }
+
+  /**
+   * Send a `session/request_permission` request to the ACP client and wait for
+   * its response (selected option, cancelled, malformed, timeout or abort all
+   * resolve to a decision — never hangs a prompt).
+   */
+  private async requestPermission(input: {
+    sessionId: string;
+    signal: AbortSignal;
+    toolCall: JsonObject;
+  }): Promise<AcpPermissionDecision> {
+    const { sessionId, signal, toolCall } = input;
     const requestId = `lw-${++this.serverRequestSeq}`;
+    const timeoutMs = this.permissionTimeoutMs();
     const response = await new Promise<JsonObject | undefined>((resolve) => {
       if (signal.aborted) {
         resolve(undefined);
         return;
       }
       let settled = false;
+      const timer = setTimeout(() => {
+        this.log(`acp permission request ${requestId} timed out after ${timeoutMs}ms; denying`);
+        finish(undefined);
+      }, timeoutMs);
       const finish = (value: JsonObject | undefined) => {
         if (settled) return;
         settled = true;
+        clearTimeout(timer);
         this.pendingRequests.delete(requestId);
         signal.removeEventListener("abort", onAbort);
         resolve(value);
@@ -824,9 +1345,93 @@ export class AcpServer {
         },
       });
     });
-    void session;
-    if (!response || !("result" in response)) return { allowed: false, toolCallId };
-    return { allowed: promptPermissionOutcome(response.result), toolCallId };
+    if (!response) return { allowed: false, cancelled: signal.aborted, unknown: true };
+    if (!("result" in response)) {
+      // Client returned a JSON-RPC error: treat as denied.
+      this.log(`acp permission request ${requestId} failed: ${JSON.stringify(response.error)}`);
+      return { allowed: false, cancelled: false, unknown: true };
+    }
+    return parsePermissionOutcome(response.result, PERMISSION_OPTIONS);
+  }
+
+  private async requestTaskPermission(
+    sessionId: string,
+    session: AcpSessionRecord,
+    text: string,
+    signal: AbortSignal,
+  ): Promise<{ allowed: boolean; toolCallId: string; denied: boolean; cancelled: boolean }> {
+    const toolCallId = `permission-${Date.now()}-${randomBytes(2).toString("hex")}`;
+    const toolCall = {
+      toolCallId,
+      title: `Run irreversible task: ${text.replace(/\s+/g, " ").slice(0, 100)}`,
+      kind: "execute",
+      status: "pending",
+      rawInput: { text, sideEffect: "irreversible" },
+    };
+    if (session.alwaysAllow) {
+      return { allowed: true, toolCallId, denied: false, cancelled: false };
+    }
+    if (session.alwaysReject) {
+      this.sendSessionUpdate(sessionId, { sessionUpdate: "tool_call", ...toolCall });
+      return { allowed: false, toolCallId, denied: true, cancelled: false };
+    }
+    this.sendSessionUpdate(sessionId, {
+      sessionUpdate: "tool_call",
+      ...toolCall,
+    });
+    const decision = await this.requestPermission({ sessionId, signal, toolCall });
+    if (decision.allowed) {
+      if (decision.always) session.alwaysAllow = true;
+      return { allowed: true, toolCallId, denied: false, cancelled: false };
+    }
+    if (decision.always) session.alwaysReject = true;
+    return {
+      allowed: false,
+      toolCallId,
+      denied: !signal.aborted && !decision.cancelled,
+      cancelled: signal.aborted || decision.cancelled,
+    };
+  }
+
+  /**
+   * Per-tool approval handler wired into the runtime when a session is in "ask"
+   * mode (or when the client requires tool-level approval). Each mutating tool
+   * call sends `session/request_permission` with the tool call details.
+   */
+  private async requestToolPermission(
+    sessionId: string,
+    session: AcpSessionRecord,
+    request: {
+      toolName: string;
+      args: unknown;
+      toolCallId?: string;
+      sideEffect?: "none" | "reversible" | "irreversible";
+    },
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    if (session.autoApprove || session.alwaysAllow) return true;
+    if (session.denyMutating) return false;
+    if (session.alwaysReject) return false;
+    if (signal.aborted) return false;
+    const toolCallId = request.toolCallId ?? `tool-${Date.now()}-${randomBytes(2).toString("hex")}`;
+    const rawInput =
+      typeof request.args === "object" && request.args !== null && !Array.isArray(request.args)
+        ? (request.args as JsonObject)
+        : request.args;
+    const toolCall: JsonObject = {
+      toolCallId,
+      title: toolTitle(request.toolName, isRecord(rawInput) ? rawInput : undefined, ""),
+      kind: toolKind(request.toolName),
+      status: "pending",
+      rawInput,
+    };
+    const decision = await this.requestPermission({ sessionId, signal, toolCall });
+    if (decision.allowed) {
+      if (decision.always) session.alwaysAllow = true;
+      return true;
+    }
+    if (decision.always) session.alwaysReject = true;
+    return false;
   }
 
   private markSessionRejected(sessionId: string): void {
@@ -857,13 +1462,32 @@ export class AcpServer {
     }
     const text = extractPromptText(params);
     const sideEffect = this.sideEffectForPrompt(session, params);
+    const promptInstructions = extractPromptInstructions(params);
+    const instructions =
+      loadAcpInstructions({
+        cwd: session.cwd,
+        env: this.env,
+        clientInstructions: promptInstructions ?? session.instructions,
+      }) ?? undefined;
+    const inputText = buildAcpTaskInput(text, instructions);
     const active = { controller: new AbortController(), cancelled: false };
     session.active = active;
     const signal = active.controller.signal;
     try {
-      if (sideEffect === "irreversible") {
-        const permission = await this.requestPermission(sessionId, session, text, signal);
-        if (signal.aborted) {
+      // Plan (read-only) mode rejects mutating tasks before running anything.
+      if (session.denyMutating && sideEffect !== "none") {
+        this.sendSessionUpdate(sessionId, {
+          sessionUpdate: "agent_message_chunk",
+          content: {
+            type: "text",
+            text: "Plan mode is read-only: mutating tasks were not run. Switch the session mode to ask/auto to execute.",
+          },
+        });
+        return { stopReason: "refusal" };
+      }
+      if (sideEffect === "irreversible" && !session.autoApprove) {
+        const permission = await this.requestTaskPermission(sessionId, session, text, signal);
+        if (permission.cancelled) {
           return { stopReason: "cancelled" };
         }
         if (!permission.allowed) {
@@ -893,6 +1517,8 @@ export class AcpServer {
 
       const context: AcpPromptRunContext = {
         text,
+        inputText,
+        ...(instructions ? { instructions } : {}),
         sessionId,
         session: {
           id: session.id,
@@ -911,6 +1537,12 @@ export class AcpServer {
             this.sendSessionUpdate(sessionId, update);
           }
         },
+        ...(session.toolApproval || session.denyMutating
+          ? {
+              onToolApproval: (request) =>
+                this.requestToolPermission(sessionId, session, request, signal),
+            }
+          : {}),
       };
 
       let runResult: AcpPromptRunResult;
@@ -924,10 +1556,19 @@ export class AcpServer {
         throw error;
       }
       if (signal.aborted) return { stopReason: "cancelled" };
-      if (runResult.answer && runResult.answer.trim().length > 0) {
+      const chunks =
+        runResult.answers && runResult.answers.length > 0
+          ? runResult.answers
+          : runResult.answer && runResult.answer.trim().length > 0
+            ? [runResult.answer]
+            : [];
+      for (const chunk of chunks) {
+        if (signal.aborted) return { stopReason: "cancelled" };
+        const trimmed = chunk.trim();
+        if (trimmed.length === 0) continue;
         this.sendSessionUpdate(sessionId, {
           sessionUpdate: "agent_message_chunk",
-          content: { type: "text", text: runResult.answer },
+          content: { type: "text", text: trimmed },
         });
       }
       return { stopReason: runResult.stopReason ?? "end_turn" };
@@ -965,10 +1606,11 @@ export class AcpServer {
       signal: context.signal,
       allowIrreversible: context.allowIrreversible,
       onEvent: context.onEvent,
+      ...(session.modelId ? { modelId: session.modelId } : {}),
+      ...(context.onToolApproval ? { onToolApproval: context.onToolApproval } : {}),
     };
     if (session.pendingResumeFile) {
       const resumePath = session.pendingResumeFile;
-      session.pendingResumeFile = undefined;
       result = await pipeline.run({
         ...baseOptions,
         resumePath,
@@ -977,9 +1619,9 @@ export class AcpServer {
     } else {
       // ACP sessions run in-place against the session cwd (the target repository),
       // never copying the workspace to runs/<traceId>/workspace.
-      const targetWorkspaceDir = session.cwd ?? session.workspaceDir;
+      const targetWorkspaceDir = session.workspaceDir ?? session.cwd;
       const textTask = createTextTaskDir({
-        text: context.text,
+        text: context.inputText,
         sideEffect: context.sideEffect,
       });
       // ACP working directories may carry an offline `solution/` fixture used by
@@ -1008,23 +1650,52 @@ export class AcpServer {
       result,
       env: this.env,
       sessionId: session.id,
+      cwd: session.cwd,
+      ...(session.title ? { title: session.title } : {}),
     });
     session.workspaceDir = persisted.workspaceDir;
     session.sessionFile = persisted.sessionFile;
-    session.pendingResumeFile = undefined;
+    // Keep the resume pointer when a resumed run was cancelled/interrupted so the
+    // next prompt can continue it; otherwise the session has moved on.
+    if (!context.signal.aborted) session.pendingResumeFile = undefined;
     let answer: string | undefined;
+    let answers: string[] = [];
     try {
       const raw = JSON.parse(fs.readFileSync(persisted.sessionFile, "utf8")) as {
         messages?: Parameters<typeof lastAssistantAnswer>[0];
       };
-      if (raw.messages) answer = lastAssistantAnswer(raw.messages);
+      if (raw.messages) {
+        answer = lastAssistantAnswer(raw.messages);
+        // One chunk per non-empty assistant turn, in order (no duplicates).
+        const seen: string[] = [];
+        for (const message of raw.messages) {
+          if (message.role !== "assistant") continue;
+          const content = (message.content ?? "").trim();
+          if (content.length === 0) continue;
+          if (seen[seen.length - 1] === content) continue;
+          seen.push(content);
+        }
+        answers = seen;
+      }
     } catch {
       // Best-effort answer extraction.
     }
-    if (answer === undefined && result.outcome !== "success") {
-      answer = `Run finished with outcome ${result.outcome}.`;
+    if (result.outcome === "aborted" || context.signal.aborted) {
+      return {
+        ...(answers.length > 0 ? { answers } : answer ? { answer } : {}),
+        stopReason: "cancelled",
+      };
     }
-    return { answer, stopReason: "end_turn" };
+    if (answers.length === 0 && answer !== undefined) answers = [answer];
+    if (answers.length === 0 && result.outcome !== "success") {
+      answer = `Run finished with outcome ${result.outcome}.`;
+      answers = [answer];
+    }
+    return {
+      ...(answer !== undefined ? { answer } : {}),
+      ...(answers.length > 0 ? { answers } : {}),
+      stopReason: "end_turn",
+    };
   }
 
   async shutdown(): Promise<void> {

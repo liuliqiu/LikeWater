@@ -331,6 +331,8 @@ export const TraceEventSchema = z.discriminatedUnion("type", [
     ok: z.boolean(),
     latencyMs: z.number().nonnegative(),
     error: z.string().optional(),
+    /** Truncated tool output summary (used for ACP tool_call_update content). */
+    output: z.string().optional(),
     toolCallId: z.string().optional(),
     sideEffect: SideEffectSchema.optional(),
     /**

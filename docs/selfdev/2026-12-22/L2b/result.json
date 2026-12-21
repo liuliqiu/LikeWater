@@ -1,0 +1,21 @@
+{
+  "task": "L2b",
+  "traceId": "run-20261221171418-936921",
+  "outcome": "success",
+  "turns": 22,
+  "tokens": {
+    "input": 840600,
+    "output": 6333
+  },
+  "costUsd": 0.245052,
+  "latencyMs": 367844,
+  "preEstimate": {
+    "source": "rules",
+    "difficulty": 4,
+    "expectedTurns": 19,
+    "expectedCostUsd": 0.172713,
+    "expectedLatencyMs": 246717
+  },
+  "verification": "pnpm build && pnpm -r test (431 passed); biome check clean",
+  "accepted": true
+}
