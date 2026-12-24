@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { PartialContextConfigSchema } from "./context/config.js";
+import { MAX_COMMAND_TIMEOUT_MS } from "./exec.js";
 import { TaskIsolationSchema } from "./isolation.js";
 
 /** A JSON value, used for verifier expected values and tool arguments. */
@@ -71,6 +72,11 @@ export const TaskSpecSchema = z.object({
   context: PartialContextConfigSchema.optional(),
   /** Optional run_command isolation override: "container" | "none" or partial config object. */
   isolation: TaskIsolationSchema.optional(),
+  /**
+   * Optional default run_command timeout (ms) for this task.
+   * Precedence: per-call timeoutMs > CLI --command-timeout-ms / LW_COMMAND_TIMEOUT_MS > task > harness > 60s.
+   */
+  commandTimeoutMs: z.number().int().positive().max(MAX_COMMAND_TIMEOUT_MS).optional(),
 });
 export type TaskSpec = z.infer<typeof TaskSpecSchema>;
 
@@ -181,6 +187,11 @@ export const HarnessSpecSchema = z.object({
   tools: z.object({ allow: z.array(z.string()) }),
   outputSchema: z.string().optional(),
   maxTurns: z.number().int().positive(),
+  /**
+   * Optional default run_command timeout (ms) for runs using this harness.
+   * Lower precedence than task/CLI/config defaults and per-call `timeoutMs`.
+   */
+  commandTimeoutMs: z.number().int().positive().max(MAX_COMMAND_TIMEOUT_MS).optional(),
   escalationPolicy: EscalationPolicySchema.optional(),
   createdBy: z.enum(["hand", "generated"]),
   notes: z.string().optional(),

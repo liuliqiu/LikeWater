@@ -209,6 +209,7 @@ const VALUE_FLAGS = new Set([
   "root",
   "context-mode",
   "isolation",
+  "command-timeout-ms",
   "at",
   "config",
   "session",
@@ -687,6 +688,21 @@ async function cmdRun(
   if (isolationFlag !== undefined && isolationFlag !== "none" && isolationFlag !== "container") {
     throw new Error(`Invalid --isolation: ${isolationFlag} (expected none|container)`);
   }
+  const commandTimeoutFlag = flagString(parsed, "command-timeout-ms");
+  let commandTimeoutMs: number | undefined;
+  if (commandTimeoutFlag !== undefined) {
+    const parsedTimeout = Number(commandTimeoutFlag);
+    if (
+      commandTimeoutFlag.trim() === "" ||
+      !Number.isInteger(parsedTimeout) ||
+      parsedTimeout <= 0
+    ) {
+      throw new Error(
+        `Invalid --command-timeout-ms: ${commandTimeoutFlag} (expected positive integer milliseconds)`,
+      );
+    }
+    commandTimeoutMs = parsedTimeout;
+  }
   const workspaceModeFlag = flagString(parsed, "workspace-mode");
   if (
     workspaceModeFlag !== undefined &&
@@ -792,6 +808,7 @@ async function cmdRun(
       reporterMode: reporterFlag as "auto" | "deterministic" | undefined,
       contextMode: contextModeFlag as "on" | "off" | undefined,
       isolationMode: isolationFlag,
+      commandTimeoutMs,
       recompute: !flagBool(parsed, "no-score"),
       onEvent: bgSessionId ? runOnEvent : statusTracker?.onEvent,
     });
@@ -1778,7 +1795,7 @@ Usage:
   likewater init     [dir] [--force]
   likewater estimate --task <task.yaml> [--json]
   likewater run      --task <task.yaml> [--model m] [--harness h] [--dry-run]
-                     [--isolation none|container]
+                     [--isolation none|container] [--command-timeout-ms n]
                      [--no-report] [--no-score] [--allow-irreversible] [--json]
                      [--reporter auto|deterministic] [--context-mode on|off]
   likewater run      --resume <session.json> [--max-turns n] [--no-report]

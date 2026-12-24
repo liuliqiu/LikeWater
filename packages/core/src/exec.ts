@@ -13,6 +13,61 @@ export interface ShellResult {
   latencyMs: number;
 }
 
+/** Default run_command timeout (ms). */
+export const DEFAULT_COMMAND_TIMEOUT_MS = 60_000;
+/** Hard upper bound for a single run_command timeout (ms, 10 minutes). */
+export const MAX_COMMAND_TIMEOUT_MS = 600_000;
+
+/** Validate a positive integer timeout (ms) within the allowed inclusive range. */
+export function validateCommandTimeoutMs(value: unknown, label = "timeoutMs"): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
+    throw new Error(`${label} must be a positive integer number of milliseconds`);
+  }
+  if (value > MAX_COMMAND_TIMEOUT_MS) {
+    throw new Error(`${label} must be <= ${MAX_COMMAND_TIMEOUT_MS}ms (got ${value}ms)`);
+  }
+  return value;
+}
+
+/**
+ * Resolve the effective run_command timeout.
+ * Priority (highest wins): per-call timeoutMs > CLI/config override > task > harness > fallback (60s).
+ */
+export function resolveCommandTimeoutMs(
+  layers: {
+    perCall?: number;
+    override?: number;
+    task?: number;
+    harness?: number;
+    fallback?: number;
+  } = {},
+): number {
+  for (const [label, value] of [
+    ["timeoutMs", layers.perCall],
+    ["commandTimeoutMs override", layers.override],
+    ["task commandTimeoutMs", layers.task],
+    ["harness commandTimeoutMs", layers.harness],
+  ] as const) {
+    if (value !== undefined) return validateCommandTimeoutMs(value, label);
+  }
+  return layers.fallback !== undefined
+    ? validateCommandTimeoutMs(layers.fallback, "commandTimeoutMs fallback")
+    : DEFAULT_COMMAND_TIMEOUT_MS;
+}
+
+/** Read `LW_COMMAND_TIMEOUT_MS`; undefined when unset/empty, throws when invalid. */
+export function commandTimeoutMsFromEnv(env: NodeJS.ProcessEnv = process.env): number | undefined {
+  const raw = env.LW_COMMAND_TIMEOUT_MS?.trim();
+  if (!raw) return undefined;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value <= 0) {
+    throw new Error(
+      `Invalid LW_COMMAND_TIMEOUT_MS: ${raw} (expected positive integer milliseconds)`,
+    );
+  }
+  return validateCommandTimeoutMs(value, "LW_COMMAND_TIMEOUT_MS");
+}
+
 const ENV_KEEP = ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TMP", "TEMP", "USER", "SHELL"];
 
 export function cleanEnv(): NodeJS.ProcessEnv {
@@ -47,7 +102,7 @@ export function runProcess(
   args: string[],
   options: RunProcessOptions,
 ): Promise<ShellResult> {
-  const timeoutMs = options.timeoutMs ?? 60_000;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
   const maxOutputBytes = options.maxOutputBytes ?? 8192;
   const started = Date.now();
   return new Promise((resolve) => {

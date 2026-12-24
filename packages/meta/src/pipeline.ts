@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  commandTimeoutMsFromEnv,
   isolationModeFromEnv,
   loadContextConfig,
   loadCustomTools,
@@ -458,6 +459,7 @@ export class Pipeline {
             thoroughTrigger: this.scoring.meta.thoroughTrigger,
             isolation: loadIsolationConfig(this.rootDir),
             isolationMode: options.isolationMode ?? isolationModeFromEnv(this.env),
+            commandTimeoutMs: options.commandTimeoutMs ?? commandTimeoutMsFromEnv(this.env),
             onToolApproval: options.onToolApproval,
             onEvent: options.onEvent,
           },
@@ -484,6 +486,7 @@ export class Pipeline {
             contextConfig: loadContextConfig(this.rootDir),
             isolation: loadIsolationConfig(this.rootDir),
             isolationMode: options.isolationMode ?? isolationModeFromEnv(this.env),
+            commandTimeoutMs: options.commandTimeoutMs ?? commandTimeoutMsFromEnv(this.env),
             onToolApproval: options.onToolApproval,
             onEvent: options.onEvent,
           },

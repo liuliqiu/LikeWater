@@ -28,6 +28,7 @@ tasksets/<taskset>/<task-id>/
 | `tools` | 否 | 可用工具列表；缺省为全部内置工具。通常包含 `read_file`/`write_file`/`edit_file`/`list_dir`/`glob`/`grep`/`run_command`。 |
 | `budget` | 否 | `maxUsd` / `maxTurns` / `maxLatencyMs`。 |
 | `workspace` | 否 | 工作区相对任务目录的路径，默认 `workspace`。 |
+| `commandTimeoutMs` | 否 | `run_command` 默认超时（正整数毫秒，默认 60000，上限 600000）；优先级：per-call `timeoutMs` > CLI `--command-timeout-ms`/`LW_COMMAND_TIMEOUT_MS` > task > harness > 60s。 |
 | `verifiers` | 是 | 验收器列表（见下），**全部通过**才算成功。 |
 
 ## workspace / solution / verifiers 约定
@@ -47,7 +48,7 @@ tasksets/<taskset>/<task-id>/
        cp ../verifiers/hidden.test.js .hidden.test.js && node --test test/foo.test.js .hidden.test.js; code=$?; rm -f .hidden.test.js; exit $code
      timeoutMs: 60000
    ```
-   适合跑隐藏测试、端到端 CLI 校验、Python 脚本校验等。注意 `run_command` 使用清洗过的环境（仅保留 `PATH`/`HOME`/`LANG` 等），不要依赖外部网络或用户私有环境变量。
+   适合跑隐藏测试、端到端 CLI 校验、Python 脚本校验等。注意 `run_command` 使用清洗过的环境（仅保留 `PATH`/`HOME`/`LANG` 等），不要依赖外部网络或用户私有环境变量。`run_command` 默认超时 60s，可在 `task.yaml` 设 `commandTimeoutMs`（或调用时传 `timeoutMs`，见 README“run_command 超时配置”）以允许更长的构建/测试命令；超时会杀掉进程并返回 `[timed out after <timeoutMs>ms]`。
 2. **`json_schema`**：读取工作区根目录的 `final.json`，按内联 JSON Schema（或 schema 文件路径）校验。只支持常用子集：`type`、`properties`、`required`、`additionalProperties`、`items`、`enum`、`const`、`minLength`/`maxLength`、`pattern`、`minimum`/`maximum`、`minItems`/`maxItems`。
    ```yaml
    - type: json_schema

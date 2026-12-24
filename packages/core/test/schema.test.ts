@@ -72,6 +72,38 @@ describe("zod schemas", () => {
     expect(() => TaskSpecSchema.parse({ ...SAMPLE_TASK, sideEffect: "dangerous" })).toThrow();
   });
 
+  it("validates optional task/harness commandTimeoutMs", () => {
+    expect(
+      TaskSpecSchema.parse({ ...SAMPLE_TASK, commandTimeoutMs: 300_000 }).commandTimeoutMs,
+    ).toBe(300_000);
+    for (const bad of [0, -1, 1.5, 999_999_999, "60000"]) {
+      expect(() => TaskSpecSchema.parse({ ...SAMPLE_TASK, commandTimeoutMs: bad })).toThrow();
+    }
+    const harness = HarnessSpecSchema.parse({
+      id: "h-timeout",
+      version: 1,
+      level: "medium",
+      systemTemplate: "{{input}} {{acceptance}}",
+      tools: { allow: [] },
+      maxTurns: 3,
+      commandTimeoutMs: 120_000,
+      createdBy: "hand",
+    });
+    expect(harness.commandTimeoutMs).toBe(120_000);
+    expect(() =>
+      HarnessSpecSchema.parse({
+        id: "h-timeout",
+        version: 1,
+        level: "medium",
+        systemTemplate: "{{input}} {{acceptance}}",
+        tools: { allow: [] },
+        maxTurns: 3,
+        commandTimeoutMs: 0,
+        createdBy: "hand",
+      }),
+    ).toThrow();
+  });
+
   it("parses all three verifier kinds", () => {
     expect(VerifierSpecSchema.parse({ type: "command", cmd: "true" }).type).toBe("command");
     expect(VerifierSpecSchema.parse({ type: "json_schema", schema: "{}" }).type).toBe(

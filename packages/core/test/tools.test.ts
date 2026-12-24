@@ -215,6 +215,119 @@ describe("ToolRegistry", () => {
     );
     expect(result.ok).toBe(false);
     expect(result.meta?.timedOut).toBe(true);
+    expect(result.output).toContain("[timed out after 200ms]");
     expect(Date.now() - started).toBeLessThan(3000);
+  });
+
+  it("run_command supports per-call timeoutMs overriding the configured default", async () => {
+    const registry = new ToolRegistry({ commandTimeoutMs: 200 });
+    const ctx = { workspaceDir: workspace, allowedTools: ["run_command"] };
+    // Per-call timeout (5s) overrides the short 200ms registry default.
+    const ok = await registry.execute(
+      "run_command",
+      { cmd: "sleep 1 && echo done", timeoutMs: 5000 },
+      ctx,
+    );
+    expect(ok.ok).toBe(true);
+    expect(ok.output).toContain("done");
+
+    // Per-call short timeout applies over a long configured default.
+    const longDefault = new ToolRegistry({ commandTimeoutMs: 60_000 });
+    const started = Date.now();
+    const timedOut = await longDefault.execute(
+      "run_command",
+      { cmd: "sleep 5", timeoutMs: 200 },
+      ctx,
+    );
+    expect(timedOut.ok).toBe(false);
+    expect(timedOut.meta?.timedOut).toBe(true);
+    expect(timedOut.output).toContain("[timed out after 200ms]");
+    expect(Date.now() - started).toBeLessThan(3000);
+  });
+
+  it("run_command accepts a longer command when the timeout is raised", async () => {
+    const registry = new ToolRegistry({ commandTimeoutMs: 5000 });
+    const result = await registry.execute(
+      "run_command",
+      { cmd: "sleep 1.5 && echo long-ok" },
+      { workspaceDir: workspace, allowedTools: ["run_command"] },
+    );
+    expect(result.ok).toBe(true);
+    expect(result.output).toContain("long-ok");
+    expect(result.meta?.timedOut).toBe(false);
+  });
+
+  it("run_command rejects invalid per-call timeoutMs values", async () => {
+    const registry = new ToolRegistry();
+    const ctx = { workspaceDir: workspace, allowedTools: ["run_command"] };
+    for (const timeoutMs of [0, -1, 1.5, Number.NaN, "100", 999_999_999]) {
+      await expect(
+        registry.execute("run_command", { cmd: "echo nope", timeoutMs }, ctx),
+      ).rejects.toBeInstanceOf(ToolRejectedError);
+    }
+  });
+
+  it("uses a context commandTimeoutMs default when no registry default is configured", async () => {
+    const registry = new ToolRegistry();
+    const started = Date.now();
+    const result = await registry.execute(
+      "run_command",
+      { cmd: "sleep 5" },
+      { workspaceDir: workspace, allowedTools: ["run_command"], commandTimeoutMs: 200 },
+    );
+    expect(result.ok).toBe(false);
+    expect(result.meta?.timedOut).toBe(true);
+    expect(result.output).toContain("[timed out after 200ms]");
+    expect(Date.now() - started).toBeLessThan(3000);
+  });
+
+  it("run_command default timeout remains 60s when nothing is configured", async () => {
+    const registry = new ToolRegistry();
+    expect(registry.commandTimeoutMs).toBe(60_000);
+    const result = await registry.execute(
+      "run_command",
+      { cmd: "echo default-ok" },
+      { workspaceDir: workspace, allowedTools: ["run_command"] },
+    );
+    expect(result.ok).toBe(true);
+    expect(result.output).toContain("default-ok");
+  });
+
+  it("resolves command timeout priority: per-call > override > task > harness > 60s", async () => {
+    const exec = await import("../src/exec.js");
+    expect(exec.resolveCommandTimeoutMs()).toBe(60_000);
+    expect(exec.resolveCommandTimeoutMs({ override: 70_000, task: 80_000, harness: 90_000 })).toBe(
+      70_000,
+    );
+    expect(exec.resolveCommandTimeoutMs({ task: 80_000, harness: 90_000 })).toBe(80_000);
+    expect(exec.resolveCommandTimeoutMs({ harness: 90_000 })).toBe(90_000);
+    expect(exec.resolveCommandTimeoutMs({ perCall: 1234, override: 70_000 })).toBe(1234);
+    expect(() => exec.resolveCommandTimeoutMs({ override: 0 })).toThrow(/positive integer/);
+    expect(() =>
+      exec.resolveCommandTimeoutMs({ perCall: exec.MAX_COMMAND_TIMEOUT_MS + 1 }),
+    ).toThrow(/<=/);
+    expect(exec.commandTimeoutMsFromEnv({})).toBeUndefined();
+    expect(exec.commandTimeoutMsFromEnv({ LW_COMMAND_TIMEOUT_MS: " 120000 " })).toBe(120_000);
+    expect(() => exec.commandTimeoutMsFromEnv({ LW_COMMAND_TIMEOUT_MS: "abc" })).toThrow(
+      /LW_COMMAND_TIMEOUT_MS/,
+    );
+    expect(() => exec.commandTimeoutMsFromEnv({ LW_COMMAND_TIMEOUT_MS: "0" })).toThrow(
+      /LW_COMMAND_TIMEOUT_MS/,
+    );
+  });
+
+  it("exposes run_command timeoutMs in tool schema and documents timeout behavior", () => {
+    const registry = new ToolRegistry();
+    const def = registry.getDefinitions(["run_command"]).find((d) => d.name === "run_command");
+    expect(def?.description).toContain("60s");
+    expect(def?.description).toContain("timeoutMs");
+    const properties = ((def?.parameters ?? {}) as { properties?: Record<string, unknown> })
+      .properties;
+    const timeoutSchema = properties?.timeoutMs as
+      | { type?: string; minimum?: number; maximum?: number }
+      | undefined;
+    expect(timeoutSchema?.type).toBe("integer");
+    expect(timeoutSchema?.minimum).toBe(1);
+    expect(timeoutSchema?.maximum).toBeGreaterThan(60_000);
   });
 });

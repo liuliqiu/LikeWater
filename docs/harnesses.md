@@ -98,7 +98,7 @@ How you do this is up to you: there are no prescribed steps or checkpoints, and 
 | `glob` | `pattern` (string, 必填，如 `**/*.js`，支持 `*`、`**`、`?`、`[abc]`、`{a,b}`)；`path` (string, 可选，限定搜索子目录，默认 `.`) | 成功：`{ ok: true, output: "<相对路径>\\n...", meta: { count, truncated } }`，路径相对工作区根、字典序排序、最多返回 200 条（`MAX_GLOB_RESULTS`），超出时追加 `[results truncated to 200]`。目录不存在返回 `ok: false`；越界抛出 `ToolRejectedError`。 |
 | `grep` | `pattern` (string, 必填，正则)；`path` (string, 可选，文件或目录，默认 `.`)；`glob` (string, 可选，文件过滤如 `*.js`) | 成功：`{ ok: true, output: "<文件>:<行号>: <行内容>\\n...", meta: { matches, truncated } }`，按文件与行号顺序，最多返回 100 条（`MAX_GREP_MATCHES`），超出时追加 `[results truncated to 100]`。非法正则/路径不存在返回 `ok: false`；越界抛出 `ToolRejectedError`。 |
 
-原有 `read_file`、`write_file`、`list_dir`、`run_command` 行为保持不变。
+原有 `read_file`、`write_file`、`list_dir`、`run_command` 行为保持不变；其中 `run_command` 默认超时仍为 60s，但已支持可配置超时（per-call `timeoutMs`、任务/harness `commandTimeoutMs`、CLI `--command-timeout-ms`、`LW_COMMAND_TIMEOUT_MS`，详见 README“run_command 超时配置”）。
 
 ## 4. `matrix-harnesses.yaml` 用法
 
