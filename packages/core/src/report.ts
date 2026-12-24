@@ -1,8 +1,10 @@
 import type {
   ActualMetrics,
+  BudgetStopInfo,
   DispatchDecision,
   ExecutionReport,
   Outcome,
+  PartialResult,
   TaskEstimate,
   TaskSpec,
   TraceEvent,
@@ -182,6 +184,111 @@ export interface DeterministicReportInput {
   maxTurns: number;
   events: TraceEvent[];
   error?: string;
+  budgetStop?: BudgetStopInfo;
+  partial?: PartialResult;
+}
+
+/**
+ * Deterministically summarize partial progress from the trace so an aborted
+ * cost-budget run still produces a useful report (completed work, verification
+ * status, unfinished items) instead of an empty abort.
+ */
+export function buildPartialResult(input: {
+  events: TraceEvent[];
+  turns: number;
+  costUsd: number;
+  maxTurns: number;
+  lastAssistantText?: string;
+}): PartialResult {
+  const toolNames: string[] = [];
+  const filesTouched: string[] = [];
+  const completed: string[] = [];
+  const unfinished: string[] = [];
+  const verifications: PartialResult["verifications"] = [];
+  let toolCalls = 0;
+  let toolFailures = 0;
+  let lastToolOutput: string | undefined;
+  let lastSuccessOutput: string | undefined;
+
+  for (const event of input.events) {
+    if (event.type === "tool.called") {
+      toolCalls += 1;
+      if (!toolNames.includes(event.name)) toolNames.push(event.name);
+      if (!event.ok) {
+        toolFailures += 1;
+        unfinished.push(`tool-failed:${event.name}${event.error ? `:${event.error}` : ""}`);
+      } else {
+        lastSuccessOutput = event.output;
+      }
+      if (event.output !== undefined) lastToolOutput = event.output;
+      if (event.ok && (event.name === "write_file" || event.name === "edit_file")) {
+        try {
+          const args = JSON.parse(event.args) as { path?: unknown };
+          if (typeof args.path === "string" && args.path.length > 0) {
+            if (!filesTouched.includes(args.path)) filesTouched.push(args.path);
+            completed.push(`file-updated:${args.path}`);
+          }
+        } catch {
+          // Non-JSON args summary; skip file attribution.
+        }
+      }
+    } else if (event.type === "verification.result") {
+      const detail = event.checks
+        .map(
+          (check) =>
+            `${check.type}:${check.pass ? "ok" : "fail"}${check.detail ? ` (${check.detail})` : ""}`,
+        )
+        .join("; ");
+      verifications.push({ pass: event.pass, ...(detail ? { detail } : {}) });
+      if (event.pass) completed.push("verification-passed");
+      else unfinished.push(`verification-failed${detail ? `:${detail}` : ""}`);
+    }
+  }
+
+  if (input.lastAssistantText && input.lastAssistantText.trim().length > 0) {
+    completed.push(`assistant:${input.lastAssistantText.trim().slice(0, 200)}`);
+  }
+  const verificationStatus: PartialResult["verificationStatus"] =
+    verifications.length === 0
+      ? "not-run"
+      : verifications[verifications.length - 1]!.pass
+        ? "passed"
+        : "failed";
+  if (verificationStatus === "not-run") incompletePush(unfinished, "verification-not-run");
+  if (
+    input.lastAssistantText &&
+    input.lastAssistantText.trim().length > 0 &&
+    verificationStatus !== "passed"
+  ) {
+    incompletePush(unfinished, "final-answer-unverified");
+  }
+  if (completed.length === 0 && filesTouched.length === 0) {
+    incompletePush(unfinished, "no-completed-work-recorded");
+  }
+
+  const successOutput = lastSuccessOutput ?? lastToolOutput;
+  return {
+    reason: "budget",
+    toolCalls,
+    toolFailures,
+    toolNames,
+    filesTouched,
+    ...(successOutput ? { lastToolOutput: successOutput } : {}),
+    ...(input.lastAssistantText !== undefined
+      ? { lastAssistantText: input.lastAssistantText }
+      : {}),
+    verifications,
+    completed,
+    verificationStatus,
+    unfinished,
+    turns: input.turns,
+    costUsd: input.costUsd,
+    maxTurns: input.maxTurns,
+  };
+}
+
+function incompletePush(list: string[], item: string): void {
+  if (!list.includes(item)) list.push(item);
 }
 
 export function buildDeterministicReport(input: DeterministicReportInput): ExecutionReport {
@@ -216,6 +323,8 @@ export function buildDeterministicReport(input: DeterministicReportInput): Execu
   if (actual.verificationsFailed > 0) add("verification-failed");
   if (outcome === "failed" && maxTurns > 0 && actual.turns >= maxTurns) add("turns-exhausted");
   if (input.error && failed) add("model-error");
+  if (input.budgetStop?.singleCallOvershoot) add("single-call-overshoot");
+  if (input.partial) add("partial-report");
   if (outcome === "failed" && attribution.length === 0) add("unknown-failure");
 
   const recommendations: string[] = [];
@@ -246,6 +355,16 @@ export function buildDeterministicReport(input: DeterministicReportInput): Execu
   if (attribution.includes("model-error")) {
     recommendations.push("Check model endpoint/key configuration and adapter error details.");
   }
+  if (attribution.includes("single-call-overshoot")) {
+    recommendations.push(
+      "A single large-context call overshot the budget; shrink context or raise the cost budget.",
+    );
+  }
+  if (attribution.includes("partial-report")) {
+    recommendations.push(
+      "Inspect report.partial for completed work, verification status and unfinished items before resuming.",
+    );
+  }
   if (recommendations.length === 0 && outcome === "success") {
     recommendations.push("Keep the current model/harness pairing; no changes recommended.");
   }
@@ -264,6 +383,8 @@ export function buildDeterministicReport(input: DeterministicReportInput): Execu
     recommendations,
     taskClass: task.kind,
     reporter: "deterministic",
+    ...(input.budgetStop ? { budgetStop: input.budgetStop } : {}),
+    ...(input.partial ? { partial: input.partial } : {}),
   };
 }
 

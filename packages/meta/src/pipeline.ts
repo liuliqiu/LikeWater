@@ -33,6 +33,7 @@ import {
   type ModelPartition,
   type PricingOverrideFile,
   partitionAvailableModels,
+  resolveEffectivePricing,
 } from "@likewater/models";
 import { loadModelBlendedScores } from "./benchmarks.js";
 import { loadScoringConfig, type ScoringConfig } from "./config.js";
@@ -420,6 +421,12 @@ export class Pipeline {
             ? { cacheWritePremium: config.cacheWritePremium }
             : {}),
         };
+      },
+      getModelPricing: (modelId) => {
+        const config = this.models.models.find((model) => model.id === modelId);
+        if (!config) return undefined;
+        const pricing = resolveEffectivePricing(config, this.now ? { now: this.now() } : {});
+        return { costPerMTok: pricing.costPerMTok, version: pricing.version };
       },
       report: async (ctx: ReportContext) => {
         const reporterCfg = this.scoring.meta.reporter;

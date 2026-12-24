@@ -1,6 +1,17 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import {
+  BUDGET_WARNING_THRESHOLDS,
+  type BudgetEstimateAction,
+  budgetWarningMessage,
+  budgetWrapUpMessage,
+  estimateCallCostUsd,
+  estimateOutputTokens,
+  estimateRequestInputTokens,
+  hasKnownPricing,
+  shrinkMessagesForBudget,
+} from "./budget.js";
 import { loadYamlFile } from "./config.js";
 import {
   CONTEXT_QUERY_TOOL_NAME,
@@ -20,9 +31,16 @@ import {
   type PartialIsolationConfig,
   resolveIsolationConfig,
 } from "./isolation.js";
-import type { ModelAdapter, ModelMessage, ModelResponse, ModelToolCall } from "./model.js";
+import type {
+  ModelAdapter,
+  ModelMessage,
+  ModelPricingHint,
+  ModelResponse,
+  ModelToolCall,
+} from "./model.js";
 import {
   buildDeterministicReport,
+  buildPartialResult,
   DEFAULT_THOROUGH_TRIGGER,
   evaluateThoroughReview,
   fallbackEstimate,
@@ -31,11 +49,13 @@ import {
 } from "./report.js";
 import {
   type ActualMetrics,
+  type BudgetStopInfo,
   type DispatchDecision,
   type ExecutionReport,
   ExecutionReportSchema,
   type HarnessSpec,
   type Outcome,
+  type PartialResult,
   type PauseReason,
   type SessionCounters,
   type SessionState,
@@ -86,6 +106,10 @@ export interface ReportContext {
   events: TraceEvent[];
   reporterMode: "auto" | "deterministic";
   error?: string;
+  /** Present when the run stopped on a budget (used to avoid extra model calls). */
+  budgetStop?: BudgetStopInfo;
+  /** Deterministic partial results collected when stopped on a cost budget. */
+  partial?: PartialResult;
 }
 
 export interface EstimateOutput {
@@ -146,6 +170,8 @@ export interface RuntimeDeps {
   getAdapter: (modelId: string) => ModelAdapter;
   /** Optional cache pricing lookup for the context scheduler (defaults to 1/50, 0). */
   getModelCachePricing?: (modelId: string) => ModelCachePricing;
+  /** Optional effective per-token pricing lookup for pre-call cost estimation. */
+  getModelPricing?: (modelId: string) => ModelPricingHint | undefined;
 }
 
 export type WorkspaceMode = "copy" | "inPlace";
@@ -373,6 +399,10 @@ interface LoopOutcome {
   reportMaxTurns: number;
   /** True when the run stopped solely because the turn cap was reached. */
   paused: boolean;
+  /** Metadata about a budget stop (cost overshoot cause, warnings, wrap-up). */
+  budgetStop?: BudgetStopInfo;
+  /** Deterministic partial results when the run stopped on a cost budget. */
+  partial?: PartialResult;
 }
 
 type FinishFn = (
@@ -972,6 +1002,17 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
   let outcome: Outcome | undefined;
   let lastError: string | undefined;
   let budgetKind: "cost" | "turns" | "latency" | undefined;
+  let budgetStop: BudgetStopInfo | undefined;
+  let lastAssistantText: string | undefined;
+  let lastWarningThreshold: number | undefined;
+  const warnedThresholds = new Set<number>();
+  let wrapUpTurnUsed = false;
+  const observedPricing = new Map<string, ModelPricingHint>();
+  const pricingFor = (modelId: string): ModelPricingHint | undefined => {
+    const fromDeps = deps.getModelPricing?.(modelId);
+    if (fromDeps) return fromDeps;
+    return observedPricing.get(modelId);
+  };
 
   sessionState.messages = messages;
   sessionState.maxTurns = maxTurns;
@@ -1037,7 +1078,16 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
         kind: "cost",
         limit: task.budget.maxUsd,
         actual: round(cost, 6),
+        stage: "pre-turn",
       });
+      budgetStop = {
+        kind: "cost",
+        limit: task.budget.maxUsd,
+        actual: round(cost, 6),
+        singleCallOvershoot: false,
+        priorCostUsd: round(cost, 6),
+        stoppedModelCalls: true,
+      };
       return true;
     }
     if (task.budget?.maxLatencyMs !== undefined && elapsed > task.budget.maxLatencyMs) {
@@ -1048,6 +1098,13 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
         limit: task.budget.maxLatencyMs,
         actual: elapsed,
       });
+      budgetStop = {
+        kind: "latency",
+        limit: task.budget.maxLatencyMs,
+        actual: elapsed,
+        singleCallOvershoot: false,
+        stoppedModelCalls: true,
+      };
       return true;
     }
     if (task.budget?.maxTurns !== undefined) {
@@ -1060,6 +1117,13 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
           limit: task.budget.maxTurns,
           actual: segmentTurns,
         });
+        budgetStop = {
+          kind: "turns",
+          limit: task.budget.maxTurns,
+          actual: segmentTurns,
+          singleCallOvershoot: false,
+          stoppedModelCalls: true,
+        };
         return true;
       }
     }
@@ -1099,10 +1163,214 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
       emitContextEvents(compactResult.events, turns);
     }
 
+    const maxUsd = task.budget?.maxUsd;
+    let wrapUpRequest = false;
+    let requestTools = toolDefs;
+    let requestMessages: ModelMessage[] | undefined;
+    let estimatedCallCostUsd: number | undefined;
+
+    // Cost budget pre-call estimation: avoid starting a model call that would
+    // overshoot, inject convergence warnings near the limit, and keep one final
+    // wrap-up opportunity (tools disabled) when the budget cannot afford a full call.
+    if (maxUsd !== undefined) {
+      const spent = segmentCost();
+      const remaining = maxUsd - spent;
+      const pricing = pricingFor(currentModelId);
+      const outputTokens = estimateOutputTokens(adapter.capabilities.maxOutputTokens);
+      const estimatePreCall = (candidateMessages: ModelMessage[], tools: typeof toolDefs) => {
+        const inputTokens = estimateRequestInputTokens({
+          system: systemPrompt,
+          messages: candidateMessages,
+          tools,
+        });
+        const cost = hasKnownPricing(pricing)
+          ? estimateCallCostUsd(pricing, inputTokens, outputTokens)
+          : undefined;
+        return { inputTokens, cost };
+      };
+
+      let pre = estimatePreCall(messages, toolDefs);
+      estimatedCallCostUsd = pre.cost;
+      let action: BudgetEstimateAction = "proceed";
+      let warningThreshold: number | undefined;
+      let contextShrunk = false;
+      let wrapUpMessage: string | undefined;
+      const ratio = maxUsd > 0 ? spent / maxUsd : spent > 0 ? 1 : 0;
+
+      if (pre.cost !== undefined && pre.cost > remaining) {
+        // A full call (with tools) would overshoot. Try to shrink context for a
+        // final tools-disabled wrap-up call that fits the remaining budget.
+        const shrunk = hasKnownPricing(pricing)
+          ? shrinkMessagesForBudget({
+              messages,
+              system: systemPrompt,
+              tools: toolDefs,
+              pricing,
+              remainingBudgetUsd: remaining,
+              outputTokens,
+            })
+          : { fits: false, messages };
+        if (shrunk.fits) {
+          // Keep the session history intact; only the wrap-up request is shrunk.
+          requestMessages = shrunk.messages;
+          contextShrunk = true;
+          pre = estimatePreCall(requestMessages, []);
+          estimatedCallCostUsd = pre.cost;
+          wrapUpRequest = true;
+          action = "wrap-up";
+          wrapUpTurnUsed = true;
+          wrapUpMessage = budgetWrapUpMessage({
+            spentUsd: spent,
+            limitUsd: maxUsd,
+            remainingUsd: remaining,
+            estimatedCostUsd: shrunk.estimatedCostUsd,
+          });
+        } else {
+          action = "stop";
+        }
+      } else if (ratio >= BUDGET_WARNING_THRESHOLDS[0]) {
+        for (const threshold of BUDGET_WARNING_THRESHOLDS) {
+          if (ratio < threshold || warnedThresholds.has(threshold)) continue;
+          warnedThresholds.add(threshold);
+          lastWarningThreshold = Math.max(lastWarningThreshold ?? 0, threshold);
+          warningThreshold = threshold;
+          const warningText = budgetWarningMessage({
+            threshold,
+            spentUsd: spent,
+            limitUsd: maxUsd,
+            remainingUsd: remaining,
+          });
+          messages = [...messages, { role: "user", content: warningText }];
+          sessionState.messages = messages;
+          trace.emit({
+            type: "budget.warning",
+            modelId: currentModelId,
+            threshold,
+            spentUsd: round(spent, 6),
+            limitUsd: maxUsd,
+            remainingUsd: round(remaining, 6),
+            message: warningText,
+          });
+        }
+      }
+
+      trace.emit({
+        type: "budget.estimated",
+        modelId: currentModelId,
+        spentUsd: round(spent, 6),
+        limitUsd: maxUsd,
+        remainingUsd: round(remaining, 6),
+        ratio: round(ratio, 4),
+        inputTokens: pre.inputTokens,
+        outputTokens,
+        ...(pre.cost !== undefined ? { estimatedCostUsd: round(pre.cost, 8) } : {}),
+        action,
+        ...(warningThreshold !== undefined ? { warningThreshold } : {}),
+        wrapUp: wrapUpRequest,
+        ...(contextShrunk ? { contextShrunk: true } : {}),
+      });
+
+      if (action === "stop") {
+        budgetKind = "cost";
+        const projected =
+          estimatedCallCostUsd !== undefined
+            ? round(spent + estimatedCallCostUsd, 6)
+            : round(spent, 6);
+        trace.emit({
+          type: "budget.exceeded",
+          kind: "cost",
+          limit: maxUsd,
+          actual: projected,
+          ...(estimatedCallCostUsd !== undefined
+            ? { estimatedCallCostUsd: round(estimatedCallCostUsd, 8) }
+            : {}),
+          estimatedInputTokens: pre.inputTokens,
+          stage: "pre-call",
+          singleCallOvershoot: false,
+        });
+        budgetStop = {
+          kind: "cost",
+          limit: maxUsd,
+          actual: round(spent, 6),
+          singleCallOvershoot: false,
+          overshootCause: "pre-call-estimate-rejected",
+          priorCostUsd: round(spent, 6),
+          ...(estimatedCallCostUsd !== undefined
+            ? { estimatedCallCostUsd: round(estimatedCallCostUsd, 8) }
+            : {}),
+          ...(lastWarningThreshold !== undefined ? { warningThreshold: lastWarningThreshold } : {}),
+          wrapUpTurnUsed,
+          stoppedModelCalls: true,
+        };
+        outcome = "aborted";
+        persistTurn();
+        break;
+      }
+
+      if (wrapUpRequest) {
+        requestTools = [];
+        trace.emit({
+          type: "budget.wrapup",
+          modelId: currentModelId,
+          spentUsd: round(spent, 6),
+          limitUsd: maxUsd,
+          remainingUsd: round(remaining, 6),
+          ...(estimatedCallCostUsd !== undefined
+            ? { estimatedCallCostUsd: round(estimatedCallCostUsd, 8) }
+            : {}),
+          ...(contextShrunk ? { contextShrunk: true } : {}),
+          toolsDisabled: true,
+          message: wrapUpMessage ?? "",
+        });
+        const baseMessages = requestMessages ?? messages;
+        requestMessages = wrapUpMessage
+          ? [...baseMessages, { role: "user", content: wrapUpMessage }]
+          : baseMessages;
+        // Re-estimate including the wrap-up instruction message.
+        pre = estimatePreCall(requestMessages, requestTools);
+        estimatedCallCostUsd = pre.cost;
+      }
+
+      // Re-check after injecting the wrap-up instruction: if it no longer fits,
+      // stop deterministically without making another model call.
+      if (wrapUpRequest && pre.cost !== undefined && pre.cost > remaining) {
+        budgetKind = "cost";
+        trace.emit({
+          type: "budget.exceeded",
+          kind: "cost",
+          limit: maxUsd,
+          actual: round(spent + (estimatedCallCostUsd ?? 0), 6),
+          ...(estimatedCallCostUsd !== undefined
+            ? { estimatedCallCostUsd: round(estimatedCallCostUsd, 8) }
+            : {}),
+          estimatedInputTokens: pre.inputTokens,
+          stage: "pre-call",
+          singleCallOvershoot: false,
+        });
+        budgetStop = {
+          kind: "cost",
+          limit: maxUsd,
+          actual: round(spent, 6),
+          singleCallOvershoot: false,
+          overshootCause: "pre-call-estimate-rejected",
+          priorCostUsd: round(spent, 6),
+          ...(estimatedCallCostUsd !== undefined
+            ? { estimatedCallCostUsd: round(estimatedCallCostUsd, 8) }
+            : {}),
+          ...(lastWarningThreshold !== undefined ? { warningThreshold: lastWarningThreshold } : {}),
+          wrapUpTurnUsed,
+          stoppedModelCalls: true,
+        };
+        outcome = "aborted";
+        persistTurn();
+        break;
+      }
+    }
+
     const request = {
       system: systemPrompt,
-      messages: messages.map((m) => ({ ...m })),
-      tools: toolDefs,
+      messages: (requestMessages ?? messages).map((m) => ({ ...m })),
+      tools: requestTools,
       temperature: 0,
     };
 
@@ -1134,6 +1402,15 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
       typeof response.usage.costUsd === "number" && Number.isFinite(response.usage.costUsd)
         ? response.usage.costUsd
         : 0;
+    if (response.usage.pricing && response.usage.pricing.costPerMTok) {
+      observedPricing.set(currentModelId, {
+        costPerMTok: response.usage.pricing.costPerMTok,
+        version: response.usage.pricing.version,
+      });
+    }
+    if (response.text && response.text.trim().length > 0) {
+      lastAssistantText = response.text;
+    }
     const tokens = {
       input: inputTokens,
       output: outputTokens,
@@ -1153,14 +1430,77 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
     });
 
     if (task.budget?.maxUsd !== undefined && segmentCost() > task.budget.maxUsd) {
+      const limit = task.budget.maxUsd;
+      const actual = round(segmentCost(), 6);
+      const priorCost = round(Math.max(0, actual - round(costUsd, 8)), 6);
+      const singleCallOvershoot = priorCost <= limit;
       budgetKind = "cost";
       trace.emit({
         type: "budget.exceeded",
         kind: "cost",
-        limit: task.budget.maxUsd,
-        actual: round(segmentCost(), 6),
+        limit,
+        actual,
+        stage: "post-call",
+        singleCallOvershoot,
+        priorCostUsd: priorCost,
+        ...(estimatedCallCostUsd !== undefined
+          ? { estimatedCallCostUsd: round(estimatedCallCostUsd, 8) }
+          : {}),
       });
+      const overshootUsd = Math.max(0, actual - limit);
+      budgetStop = {
+        kind: "cost",
+        limit,
+        actual,
+        singleCallOvershoot,
+        overshootCause: singleCallOvershoot ? "single-call" : "cumulative",
+        priorCostUsd: priorCost,
+        ...(estimatedCallCostUsd !== undefined
+          ? { estimatedCallCostUsd: round(estimatedCallCostUsd, 8) }
+          : {}),
+        ...(limit > 0 ? { overshootRatio: round(overshootUsd / limit, 4) } : {}),
+        overshootUsd: round(overshootUsd, 6),
+        ...(lastWarningThreshold !== undefined ? { warningThreshold: lastWarningThreshold } : {}),
+        wrapUpTurnUsed,
+        stoppedModelCalls: true,
+      };
+      // Budget is now spent: no more tool calls or model calls. The deterministic
+      // reporter still summarizes partial results from the trace.
+      if (response.toolCalls.length === 0) {
+        messages.push({ role: "assistant", content: response.text ?? "" });
+      }
       outcome = "aborted";
+      persistTurn();
+      break;
+    }
+
+    if (wrapUpRequest) {
+      // Final wrap-up turn: tools are disabled and no new tasks may start; treat
+      // the response as the final answer and verify deterministically.
+      messages.push({ role: "assistant", content: response.text ?? "" });
+      const verification = await verify();
+      if (verification.pass) verificationsPassed += 1;
+      else verificationsFailed += 1;
+      trace.emit({
+        type: "verification.result",
+        pass: verification.pass,
+        checks: verification.checks,
+      });
+      if (verification.pass) {
+        outcome = escalations > 0 ? "escalated-success" : "success";
+      } else {
+        budgetStop = {
+          kind: "cost",
+          limit: task.budget?.maxUsd ?? 0,
+          actual: round(segmentCost(), 6),
+          singleCallOvershoot: false,
+          overshootCause: "cumulative",
+          ...(lastWarningThreshold !== undefined ? { warningThreshold: lastWarningThreshold } : {}),
+          wrapUpTurnUsed: true,
+          stoppedModelCalls: true,
+        };
+        outcome = "aborted";
+      }
       persistTurn();
       break;
     }
@@ -1419,7 +1759,29 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
     latencyMs: Date.now() - startedAt,
   };
 
-  return { outcome, turns, actual, lastError, reportMaxTurns: maxTurns, paused: hitTurnCap };
+  // Stopped on budget (cost/latency/turns): always produce a useful partial
+  // report from deterministic trace/workspace data, never an empty abort.
+  let partial: PartialResult | undefined;
+  if (budgetKind) {
+    partial = buildPartialResult({
+      events: trace.events,
+      turns,
+      costUsd: actual.costUsd,
+      maxTurns,
+      ...(lastAssistantText !== undefined ? { lastAssistantText } : {}),
+    });
+  }
+
+  return {
+    outcome,
+    turns,
+    actual,
+    lastError,
+    reportMaxTurns: maxTurns,
+    paused: hitTurnCap,
+    ...(budgetStop ? { budgetStop } : {}),
+    ...(partial ? { partial } : {}),
+  };
 }
 
 async function finalizeRun(
@@ -1430,7 +1792,7 @@ async function finalizeRun(
 ): Promise<RunResult> {
   const { rootDir, task, taskDir, trace, decision, estimate, harness, noReport, reporterMode } =
     setup;
-  const { outcome, turns, actual, lastError, reportMaxTurns } = loop;
+  const { outcome, turns, actual, lastError, reportMaxTurns, budgetStop, partial } = loop;
 
   let report: ExecutionReport | undefined;
   if (!noReport) {
@@ -1450,10 +1812,18 @@ async function finalizeRun(
       events: trace.events,
       reporterMode,
       error: lastError,
+      ...(budgetStop ? { budgetStop } : {}),
+      ...(partial ? { partial } : {}),
     };
-    try {
-      report = await deps.report(reportCtx);
-    } catch {
+    if (budgetStop) {
+      // Hard-budget semantics: never spend more on a model-generated report;
+      // use the deterministic reporter so the partial report is always produced.
+      trace.emit({
+        type: "budget.report",
+        reason: "budget",
+        ...(budgetStop.singleCallOvershoot ? { singleCallOvershoot: true } : {}),
+        partial: partial !== undefined,
+      });
       report = buildDeterministicReport({
         traceId: setup.sessionState.traceId,
         task,
@@ -1465,7 +1835,26 @@ async function finalizeRun(
         maxTurns: reportMaxTurns,
         events: trace.events,
         error: lastError,
+        ...(budgetStop ? { budgetStop } : {}),
+        ...(partial ? { partial } : {}),
       });
+    } else {
+      try {
+        report = await deps.report(reportCtx);
+      } catch {
+        report = buildDeterministicReport({
+          traceId: setup.sessionState.traceId,
+          task,
+          modelId: decision.modelId,
+          harnessId: decision.harnessId,
+          outcome,
+          estimate,
+          actual,
+          maxTurns: reportMaxTurns,
+          events: trace.events,
+          error: lastError,
+        });
+      }
     }
     const reportModelCalled = [...trace.events].reverse().find((e) => e.type === "model.called");
     const reportPricing =
@@ -1494,6 +1883,8 @@ async function finalizeRun(
       ...(reportPricing ? { pricing: reportPricing } : {}),
       ...(verificationLogs.length > 0 ? { verificationLogs } : {}),
       ...(loop.paused ? { pauseReason: "max-turns" as const } : {}),
+      ...(budgetStop ? { budgetStop } : {}),
+      ...(partial ? { partial } : {}),
     });
     const review = evaluateThoroughReview({
       outcome: report.outcome,
@@ -1547,6 +1938,8 @@ function appendReportArtifacts(
     outcome: report.outcome,
     needsThoroughReview: review.needsThoroughReview,
     reasons: review.reasons,
+    ...(report.budgetStop ? { budgetStop: report.budgetStop } : {}),
+    ...(report.partial ? { partialReport: true } : {}),
     // Legacy/extra fields kept for existing readers and reporting.
     estimate: report.estimate,
     actual: report.actual,

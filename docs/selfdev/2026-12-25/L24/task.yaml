@@ -1,0 +1,33 @@
+id: selfdev-20261225-lw24-budget-wrapup
+kind: feature
+difficulty: 3
+input: |
+  在 LikeWater 实现 GitHub issue #24：成本预算调用前估算、接近上限提醒/收尾、超预算仍产出 partial report。最多 50 轮；读必要文件后尽快动手；不要全仓 grep/读 docs/selfdev 大文件；grep 限定 path；最后统一验证。预算上限 $1.8。
+
+  先读 `packages/core/src/runtime.ts`（checkBudget、post-call 预算检查 abort 逻辑）、`packages/core/src/model*`/pricing、`packages/core/src/trace.ts`、`packages/core/src/report*.ts`、`packages/core/src/schema.ts`、`packages/core/test` 中 budget 相关测试。issue #24 要点：
+  - 现象：预算只在 turn 前和模型调用完成后检查；单次大上下文模型调用可超预算，runtime 立即 abort 无 warning/wrap-up，即使任务接近完成。证据 30 个 budget.exceeded cost 事件，28 reports attribution budget-exceeded；overshoot 例 $0.5→$0.623 (+24.6%)、$1.5→$1.569 等。
+  - 方案：
+    1. 调用模型前根据当前上下文/messages token 大小与模型价格估算下一次调用成本；若预计会超过预算，提前处理（避免/缩小上下文/提醒收敛/停止），并记录估算字段。
+    2. 接近上限（如 80%/90%）时向模型/消息注入 warning，要求收敛并总结（明确可测试），不破坏普通任务。
+    3. 预算允许时保留最终 wrap-up/verification turn（例如达到上限前一次收尾机会；超预算不再调用工具/发新任务）；超预算无法继续时仍尽量产出 partial report（报告已有结果/验证情况/未完成项），而不是空 abort；record 是否单次调用造成 overshoot（报告/metadata 字段）。
+    4. 不破坏硬预算上限语义：仍不能无限超支；只允许必要的收尾（如超支后不再发起新的模型调用/工具，只用确定性 reporter 生成 partial report）。注意不要把 total 成本算错。
+    5. 测试（FakeModel）：调用前估算触发、80%/90% warning、保留 wrap-up turn、单次调用 overshoot 记录、超预算仍生成 partial report/metadata 归因，普通成功运行不变；现有 484 tests 全绿。
+  文档 README/docs 如描述预算行为则更新。最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿。完成后列出改动文件 + 测试数。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.8
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace
