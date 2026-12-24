@@ -13,6 +13,7 @@ import {
   toSchedulerConfig,
 } from "./context/index.js";
 import { loadCustomTools } from "./custom-tools.js";
+import { resolveCommandTimeoutMs } from "./exec.js";
 import {
   type IsolationConfig,
   type IsolationMode,
@@ -177,6 +178,11 @@ export interface RunTaskOptions {
   isolation?: PartialIsolationConfig;
   /** Highest-priority isolation mode override (CLI --isolation or env LW_ISOLATION). */
   isolationMode?: IsolationMode | string;
+  /**
+   * Default run_command timeout (ms) override (CLI --command-timeout-ms or env
+   * LW_COMMAND_TIMEOUT_MS). Precedence: per-call timeoutMs > this > task > harness > 60s.
+   */
+  commandTimeoutMs?: number;
   /** Optional context_tool integration (default "off" preserves legacy behavior). */
   contextMode?: "off" | "on";
   /** Optional context_tool configuration (already merged; task.context still applies). */
@@ -208,6 +214,11 @@ export interface ResumeTaskOptions {
   isolation?: PartialIsolationConfig;
   /** Highest-priority isolation mode override (CLI --isolation or env LW_ISOLATION). */
   isolationMode?: IsolationMode | string;
+  /**
+   * Default run_command timeout (ms) override (CLI --command-timeout-ms or env
+   * LW_COMMAND_TIMEOUT_MS). Precedence: per-call timeoutMs > this > task > harness > 60s.
+   */
+  commandTimeoutMs?: number;
   /** Optional per-tool approval callback invoked before edit/command tools execute. */
   onToolApproval?: ToolApprovalHandler;
   /** Optional synchronous observer invoked after each trace event is persisted. */
@@ -313,6 +324,8 @@ interface ExecutionSetup {
   contextWindow: number;
   /** Resolved run_command isolation config for this run. */
   isolation: IsolationConfig;
+  /** Resolved default run_command timeout (ms) for this run. */
+  commandTimeoutMs: number;
   onToolApproval?: ToolApprovalHandler;
 }
 
@@ -604,6 +617,11 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
       task: task.isolation,
       modeOverride: options.isolationMode,
     }),
+    commandTimeoutMs: resolveCommandTimeoutMs({
+      override: options.commandTimeoutMs,
+      task: task.commandTimeoutMs,
+      harness: harness.spec.commandTimeoutMs,
+    }),
     onToolApproval: options.onToolApproval,
     contextManager:
       options.contextMode === "on"
@@ -782,6 +800,11 @@ export async function resumeTask(
       task: task.isolation,
       modeOverride: options.isolationMode,
     }),
+    commandTimeoutMs: resolveCommandTimeoutMs({
+      override: options.commandTimeoutMs,
+      task: task.commandTimeoutMs,
+      harness: harness.spec.commandTimeoutMs,
+    }),
     contextWindow: 200_000,
     onToolApproval: options.onToolApproval,
   };
@@ -815,7 +838,10 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
   } = setup;
   const taskVerifiersDir = path.join(setup.taskDir, "verifiers");
 
-  const registry = new ToolRegistry({ isolation: setup.isolation });
+  const registry = new ToolRegistry({
+    isolation: setup.isolation,
+    commandTimeoutMs: setup.commandTimeoutMs,
+  });
   const customTools = loadCustomTools(setup.rootDir);
   for (const def of customTools) registry.registerCustomTool(def);
   const customNames = customTools.map((def) => def.name);
@@ -1201,6 +1227,7 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
             workspaceDir,
             allowedTools,
             isolation: setup.isolation,
+            commandTimeoutMs: setup.commandTimeoutMs,
             ...(setup.signal ? { signal: setup.signal } : {}),
           });
           toolCalls += 1;

@@ -1,7 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { type CustomToolDefinition, customToolToDefinition } from "./custom-tools.js";
-import { runProcess, runShellCommand, type ShellResult } from "./exec.js";
+import {
+  commandTimeoutMsFromEnv,
+  DEFAULT_COMMAND_TIMEOUT_MS,
+  MAX_COMMAND_TIMEOUT_MS,
+  resolveCommandTimeoutMs,
+  runProcess,
+  runShellCommand,
+  type ShellResult,
+} from "./exec.js";
 import {
   buildDockerArgs,
   type EffectiveIsolation,
@@ -127,6 +135,8 @@ export interface ToolContext {
   allowedTools: string[];
   /** Resolved run_command isolation config (defaults to registry config / mode none). */
   isolation?: IsolationConfig;
+  /** Default run_command timeout (ms) resolved for this run (task/harness default). */
+  commandTimeoutMs?: number;
   /** Cancellation signal propagated to long-running commands. */
   signal?: AbortSignal;
 }
@@ -374,7 +384,11 @@ export class ToolRegistry {
       runProcess?: ProcessRunner;
     } = {},
   ) {
-    this.commandTimeoutMs = options.commandTimeoutMs ?? 60_000;
+    const configuredTimeout =
+      options.commandTimeoutMs ??
+      commandTimeoutMsFromEnv(process.env) ??
+      DEFAULT_COMMAND_TIMEOUT_MS;
+    this.commandTimeoutMs = resolveCommandTimeoutMs({ override: configuredTimeout });
     this.maxOutputBytes = options.maxOutputBytes ?? 8192;
     const envMaxOutputChars = Number(process.env.LW_MAX_TOOL_OUTPUT_CHARS);
     this.maxOutputChars =
@@ -493,6 +507,7 @@ export class ToolRegistry {
   private formatCommandResult(
     result: ShellResult,
     isolation: EffectiveIsolation,
+    timeoutMs: number,
     fallbackReason?: string,
   ): ToolResult {
     const parts: string[] = [];
@@ -500,7 +515,7 @@ export class ToolRegistry {
     if (result.stdout) parts.push(result.stdout);
     if (result.stderr) parts.push(`[stderr]\n${result.stderr}`);
     if (result.aborted) parts.push("[aborted]");
-    if (result.timedOut) parts.push(`[timed out after ${this.commandTimeoutMs}ms]`);
+    if (result.timedOut) parts.push(`[timed out after ${timeoutMs}ms]`);
     if (result.exitCode !== null) parts.push(`[exit code ${result.exitCode}]`);
     if (result.truncated) parts.push(`[output truncated to ${this.maxOutputBytes} bytes]`);
     return {
@@ -912,11 +927,18 @@ export class ToolRegistry {
     this.register(
       {
         name: "run_command",
-        description:
-          "Run a shell command in the workspace. 60s timeout; output truncated to 8KB; nonzero exit is a failure.",
+        description: `Run a shell command in the workspace. Default timeout 60s (configurable: per-call timeoutMs up to ${MAX_COMMAND_TIMEOUT_MS}ms, or task/harness/CLI/LW_COMMAND_TIMEOUT_MS defaults; per-call > config > 60s); output truncated to 8KB; nonzero exit is a failure. On timeout the process tree is killed and the error reports the timeoutMs used.`,
         parameters: {
           type: "object",
-          properties: { cmd: { type: "string", description: "Shell command to run in workspace" } },
+          properties: {
+            cmd: { type: "string", description: "Shell command to run in workspace" },
+            timeoutMs: {
+              type: "integer",
+              minimum: 1,
+              maximum: MAX_COMMAND_TIMEOUT_MS,
+              description: `Optional timeout in milliseconds for this call (positive integer, max ${MAX_COMMAND_TIMEOUT_MS}). Overrides configured defaults; default is 60s.`,
+            },
+          },
           required: ["cmd"],
           additionalProperties: false,
         },
@@ -924,16 +946,26 @@ export class ToolRegistry {
       async (args, ctx) => {
         const cmd = String(args.cmd ?? "");
         if (!cmd.trim()) return { ok: false, output: "ERROR: empty command" };
+        let timeoutMs: number;
+        try {
+          timeoutMs = resolveCommandTimeoutMs({
+            perCall: args.timeoutMs as number | undefined,
+            override: ctx.commandTimeoutMs,
+            fallback: this.commandTimeoutMs,
+          });
+        } catch (error) {
+          throw new ToolRejectedError((error as Error).message);
+        }
         assertShellCommandAllowed(cmd, ctx.workspaceDir);
         const isolation = ctx.isolation ?? this.isolationConfig;
 
         const runLocal = async (effective: EffectiveIsolation, reason?: string) => {
           const result = await runShellCommand(cmd, ctx.workspaceDir, {
-            timeoutMs: this.commandTimeoutMs,
+            timeoutMs,
             maxOutputBytes: this.maxOutputBytes,
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           });
-          return this.formatCommandResult(result, effective, reason);
+          return this.formatCommandResult(result, effective, timeoutMs, reason);
         };
 
         if (isolation.mode !== "container") {
@@ -966,7 +998,7 @@ export class ToolRegistry {
         const argv = buildDockerArgs(isolation, ctx.workspaceDir, cmd, containerName);
         const result = await this.runner("docker", argv, {
           cwd: ctx.workspaceDir,
-          timeoutMs: this.commandTimeoutMs,
+          timeoutMs,
           maxOutputBytes: this.maxOutputBytes,
         });
         if (result.timedOut) {
@@ -977,7 +1009,7 @@ export class ToolRegistry {
             maxOutputBytes: 4096,
           });
         }
-        return this.formatCommandResult(result, "container");
+        return this.formatCommandResult(result, "container", timeoutMs);
       },
     );
   }

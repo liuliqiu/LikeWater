@@ -1,0 +1,21 @@
+{
+  "task": "L29",
+  "traceId": "run-20261224185129-ba0f0f",
+  "outcome": "aborted",
+  "turns": 41,
+  "tokens": {
+    "input": 5259635,
+    "output": 41846
+  },
+  "costUsd": 1.535805,
+  "latencyMs": 480789,
+  "preEstimate": {
+    "source": "rules",
+    "difficulty": 5,
+    "expectedTurns": 37,
+    "expectedCostUsd": 1.3386595,
+    "expectedLatencyMs": 876547
+  },
+  "verification": "pnpm build && pnpm -r test (463 passed); biome check clean; tsc pre-existing baseline errors only",
+  "accepted": true
+}

@@ -1,0 +1,32 @@
+id: selfdev-20261225-lw29-run-command-timeout
+kind: bugfix
+difficulty: 3
+input: |
+  在 LikeWater 实现 GitHub issue #29：run_command 固定 60s 超时改为可配置，文档/tool description 更新。最多 40 轮；读必要文件后尽快动手；不要全仓 grep/读 docs/selfdev 大文件；grep 限定 path；最后统一验证。预算上限 $1.5。
+
+  先读 `packages/core/src/exec.ts`（默认 `timeoutMs ?? 60_000`）、`packages/core/src/tools.ts`（run_command 参数 schema/工具描述）、`packages/core/src/schema.ts`/runtime 任务/harness 配置结构、`packages/core/src/runtime.ts`、CLI/index 选项传递、相关测试（grep timeout 限定 packages/*/test）。issue #29 要点：
+  - 现象：run_command 硬编码 60s 超时，正常 `pnpm install && pnpm build && pnpm -r test` 超时（107 events / 56 sessions），迫使 agent 后台 sleep；任务说明应可配置。
+  - 方案：
+    1. run_command 支持 per-call `timeoutMs` 参数（工具 schema，正整数毫秒，允许更长；上限可设合理安全值/配置），以及/或 task/harness/tool 配置 `commandTimeoutMs` 默认值（两者优先级清晰：per-call > config > 60s 默认）。选择一种易测且向后兼容的实现，推荐同时支持 per-call 与 config 默认。
+    2. 工具描述/README/docs 明确 timeout 行为、默认与配置方式；任务 YAML/schema 若新增字段补校验与文档。
+    3. 超时后的错误信息清晰（含所用 timeoutMs），仍正确 kill 进程；后台/sleep workaround 不再是必须。
+    4. 测试：run_command 自定义 timeout 被接受（短命令 + 自定义 timeout 参数生效/配置阈值生效）；超过提高后的 timeout 的长命令成功（例如 ~1.5-2s 命令，默认/自定义 timeout 设 5s；不要超慢）；默认 60s 行为保持（可用 fake timers 或短命令验证默认值传递）；非法 timeout 拒绝；现有测试全绿。
+  最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿。完成后列出改动文件 + 测试数。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.5
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace
