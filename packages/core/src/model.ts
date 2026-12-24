@@ -67,6 +67,12 @@ export interface ModelResponse {
   raw?: unknown;
   /** Total number of underlying HTTP attempts (1 when no retry occurred). */
   attempts?: number;
+  /** Estimated input/context tokens for the request (used for adaptive timeout). */
+  contextTokens?: number;
+  /** Per-attempt timeout used for the successful attempt (ms). */
+  timeoutMs?: number;
+  /** True when the timeout was widened because of long context. */
+  timeoutAdaptive?: boolean;
 }
 
 export interface StructuredResult<T> {
@@ -84,11 +90,51 @@ export interface ModelRetryInfo {
   reason: string;
   /** HTTP status code when the failure came from an HTTP response. */
   statusCode?: number;
+  /** Normalized error code (e.g. timeout, rate_limited, server_error). */
+  code?: string;
+  /** Timeout used for the failed attempt (ms). */
+  timeoutMs?: number;
+  /** Timeout that will be used for the next attempt (ms, may be escalated). */
+  nextTimeoutMs?: number;
+  /** Wall-clock duration of the failed attempt (ms). */
+  elapsedMs?: number;
+  /** Estimated context tokens for the request. */
+  contextTokens?: number;
+}
+
+/** Per-attempt detail emitted after every attempt settles (success or failure). */
+export interface ModelAttemptInfo {
+  /** 1-based attempt number. */
+  attempt: number;
+  /** Per-attempt timeout applied to this attempt (ms). */
+  timeoutMs: number;
+  /** Wall-clock duration of this attempt (ms). */
+  elapsedMs: number;
+  /** Estimated context tokens for the request. */
+  contextTokens: number;
+  /** True when the timeout was widened because of long context. */
+  timeoutAdaptive: boolean;
+  outcome: "success" | "error";
+  /** Normalized error code on failure. */
+  code?: string;
+  statusCode?: number;
+  retryable?: boolean;
+  /** Which timer fired on a timeout failure. */
+  timeoutStage?: "total" | "connect";
+  error?: string;
+  /** Whether the adapter plans to retry after this failure. */
+  retryPlanned?: boolean;
+  /** Timeout that will be used for the planned retry (ms). */
+  nextTimeoutMs?: number;
+  /** Set when retrying was stopped by the total per-call duration budget. */
+  stopReason?: "max-attempts" | "non-retryable" | "call-budget";
 }
 
 export interface ModelCallHooks {
   /** Called after a retryable failure and before sleeping for the next attempt. */
   onRetry?: (info: ModelRetryInfo) => void;
+  /** Called once per underlying attempt after it settles. */
+  onAttempt?: (info: ModelAttemptInfo) => void;
 }
 
 export interface ModelAdapter {

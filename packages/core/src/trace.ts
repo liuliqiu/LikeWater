@@ -114,7 +114,9 @@ export function summarizeTrace(events: TraceEvent[]): string {
         case "turn.started":
           return `${base} turn=${event.turn} model=${event.modelId ?? ""}`;
         case "model.retry":
-          return `${base} model=${event.modelId} attempt=${event.attempt} delay=${event.delayMs}ms reason=${event.reason}${event.statusCode ? ` status=${event.statusCode}` : ""}`;
+          return `${base} model=${event.modelId} attempt=${event.attempt} delay=${event.delayMs}ms reason=${event.reason}${event.statusCode ? ` status=${event.statusCode}` : ""}${event.code ? ` code=${event.code}` : ""}${event.timeoutMs ? ` timeout=${event.timeoutMs}ms` : ""}${event.nextTimeoutMs ? ` nextTimeout=${event.nextTimeoutMs}ms` : ""}${event.elapsedMs !== undefined ? ` elapsed=${event.elapsedMs}ms` : ""}${event.contextTokens !== undefined ? ` ctx=${event.contextTokens}` : ""}`;
+        case "model.attempt":
+          return `${base} model=${event.modelId} attempt=${event.attempt} outcome=${event.outcome} ${event.elapsedMs}ms timeout=${event.timeoutMs}ms${event.timeoutAdaptive ? " adaptive" : ""} ctx=${event.contextTokens}${event.code ? ` code=${event.code}` : ""}${event.statusCode ? ` status=${event.statusCode}` : ""}${event.timeoutStage ? ` timeoutStage=${event.timeoutStage}` : ""}${event.retryPlanned ? ` retryPlanned=true${event.nextTimeoutMs ? ` nextTimeout=${event.nextTimeoutMs}ms` : ""}` : ""}${event.stopReason ? ` stop=${event.stopReason}` : ""}`;
         case "model.called":
           return `${base} model=${event.modelId} in=${event.tokens.input} out=${event.tokens.output} cost=${event.costUsd} latency=${event.latencyMs}ms finish=${event.finishReason}${event.attempts ? ` attempts=${event.attempts}` : ""}`;
         case "tool.called":

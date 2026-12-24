@@ -1,14 +1,15 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import type {
-  ModelAdapter,
-  ModelCallHooks,
-  ModelCapabilities,
-  ModelMessage,
-  ModelRequest,
-  ModelResponse,
-  ModelToolCall,
-  StructuredResult,
+import {
+  estimateRequestInputTokens,
+  type ModelAdapter,
+  type ModelCallHooks,
+  type ModelCapabilities,
+  type ModelMessage,
+  type ModelRequest,
+  type ModelResponse,
+  type ModelToolCall,
+  type StructuredResult,
 } from "@likewater/core";
 import {
   type ModelMessage as AiModelMessage,
@@ -26,18 +27,23 @@ import {
   type CircuitBreakerRegistry,
   circuitBreakerKey,
   computeBackoffDelayMs,
+  computeTimeoutRetryMs,
   createAbortError,
   createCircuitOpenError,
   createTimeoutError,
+  DEFAULT_ADAPTIVE_TIMEOUT_MAX_MULTIPLIER,
   DEFAULT_CIRCUIT_COOLDOWN_MS,
   DEFAULT_CIRCUIT_FAILURE_THRESHOLD,
+  DEFAULT_MAX_CALL_DURATION_MS,
   DEFAULT_RETRY_BASE_DELAY_MS,
   DEFAULT_RETRY_MAX_ATTEMPTS,
   DEFAULT_TIMEOUT_MS,
   defaultCircuitBreakerRegistry,
+  envBool,
   envInt,
   extractRetryAfterMs,
   ModelHttpError,
+  resolveCallTimeoutMs,
   translateModelError,
 } from "./reliability.js";
 
@@ -62,6 +68,7 @@ export interface AiSdkAdapterOptions {
 type AiLanguageModel = Parameters<typeof generateText>[0]["model"];
 
 interface AttemptState {
+  timeoutMs: number;
   connectTimeoutMs: number;
   connectTimedOut: boolean;
   totalTimedOut: boolean;
@@ -202,8 +209,17 @@ export class AiSdkAdapter implements ModelAdapter {
   private readonly retryMaxAttempts: number;
   private readonly retryBaseDelayMs: number;
   private readonly retryMaxDelayMs: number;
-  private readonly timeoutMs: number;
-  private readonly connectTimeoutMs: number;
+  /** Explicit base timeout (from config/env) or DEFAULT_TIMEOUT_MS. */
+  private readonly baseTimeoutMs: number;
+  /** True when timeoutMs came explicitly from model config or LW_MODEL_TIMEOUT_MS. */
+  private readonly explicitTimeout: boolean;
+  /** True when adaptive long-context scaling is enabled (default: when not explicit). */
+  private readonly adaptiveTimeout: boolean;
+  /** Hard cap for adaptive timeout (base * maxMultiplier). */
+  private readonly adaptiveMaxTimeoutMs: number;
+  /** Total wall-clock budget across attempts + backoff for one call. */
+  private readonly maxCallDurationMs: number;
+  private readonly connectTimeoutMs?: number;
   private readonly now: () => Date;
   private readonly breakerKey: string;
   private readonly breaker: ReturnType<CircuitBreakerRegistry["get"]>;
@@ -259,8 +275,19 @@ export class AiSdkAdapter implements ModelAdapter {
     this.retryBaseDelayMs =
       envInt(env, "LW_MODEL_RETRY_BASE_DELAY_MS", 0) ?? DEFAULT_RETRY_BASE_DELAY_MS;
     this.retryMaxDelayMs = envInt(env, "LW_MODEL_RETRY_MAX_DELAY_MS", 0) ?? 8000;
-    this.timeoutMs =
-      config.timeoutMs ?? envInt(env, "LW_MODEL_TIMEOUT_MS", 1) ?? DEFAULT_TIMEOUT_MS;
+    const explicitTimeoutMs = config.timeoutMs ?? envInt(env, "LW_MODEL_TIMEOUT_MS", 1);
+    this.explicitTimeout = explicitTimeoutMs !== undefined;
+    this.baseTimeoutMs = explicitTimeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const adaptiveEnv = envBool(env, "LW_MODEL_ADAPTIVE_TIMEOUT");
+    this.adaptiveTimeout = config.adaptiveTimeout ?? adaptiveEnv ?? !this.explicitTimeout;
+    const maxMultiplier =
+      envInt(env, "LW_MODEL_ADAPTIVE_TIMEOUT_MAX_MULTIPLIER", 1) ??
+      DEFAULT_ADAPTIVE_TIMEOUT_MAX_MULTIPLIER;
+    this.adaptiveMaxTimeoutMs = this.baseTimeoutMs * Math.max(1, maxMultiplier);
+    this.maxCallDurationMs =
+      config.maxCallDurationMs ??
+      envInt(env, "LW_MODEL_MAX_CALL_DURATION_MS", 1) ??
+      DEFAULT_MAX_CALL_DURATION_MS;
     const connectEnv = envInt(env, "LW_MODEL_CONNECT_TIMEOUT_MS", 1);
     // Default the connect timeout (time until response headers arrive) to the
     // overall per-attempt timeout instead of capping it at 60s. The AI SDK uses
@@ -268,8 +295,8 @@ export class AiSdkAdapter implements ModelAdapter {
     // arrive until the model finishes generating, so a shorter connect timer
     // would abort legitimate long generations well before timeoutMs.
     // config.connectTimeoutMs / LW_MODEL_CONNECT_TIMEOUT_MS still override it,
-    // and timeoutMs remains the hard upper bound for the whole attempt.
-    this.connectTimeoutMs = config.connectTimeoutMs ?? connectEnv ?? this.timeoutMs;
+    // and the per-attempt timeout remains the hard upper bound for the attempt.
+    this.connectTimeoutMs = config.connectTimeoutMs ?? connectEnv;
     this.now = options.now ?? (() => new Date());
     this.breakerKey = circuitBreakerKey(config);
     const registry = options.circuitBreakerRegistry ?? defaultCircuitBreakerRegistry;
@@ -325,7 +352,7 @@ export class AiSdkAdapter implements ModelAdapter {
       const onAbort = () => controller.abort(signal.reason);
       if (signal.aborted) {
         controller.abort(signal.reason);
-        if (ctx.state.totalTimedOut) throw createTimeoutError(this.timeoutMs, this.id);
+        if (ctx.state.totalTimedOut) throw createTimeoutError(ctx.state.timeoutMs, this.id);
         if (ctx.state.connectTimedOut) {
           throw createTimeoutError(ctx.state.connectTimeoutMs, this.id);
         }
@@ -333,11 +360,14 @@ export class AiSdkAdapter implements ModelAdapter {
       }
       signal.addEventListener("abort", onAbort, { once: true });
       let connectTimer: ReturnType<typeof setTimeout> | undefined;
-      if (ctx.state.connectTimeoutMs > 0) {
+      const connectTimeoutMs =
+        this.connectTimeoutMs !== undefined ? this.connectTimeoutMs : ctx.state.timeoutMs;
+      ctx.state.connectTimeoutMs = connectTimeoutMs;
+      if (connectTimeoutMs > 0) {
         connectTimer = setTimeout(() => {
           ctx.state.connectTimedOut = true;
-          controller.abort(createTimeoutError(ctx.state.connectTimeoutMs, this.id));
-        }, ctx.state.connectTimeoutMs);
+          controller.abort(createTimeoutError(connectTimeoutMs, this.id));
+        }, connectTimeoutMs);
       }
       // Race the underlying fetch against abort so a fetch implementation that
       // ignores its AbortSignal cannot keep the attempt waiting forever.
@@ -387,14 +417,23 @@ export class AiSdkAdapter implements ModelAdapter {
   }
 
   /**
-   * Execute one model operation with circuit breaker gating, per-attempt
-   * timeout, retry with exponential backoff + jitter, and error translation.
+   * Execute one model operation with circuit breaker gating, adaptive
+   * per-attempt timeout, a total per-call duration budget, retry with
+   * exponential backoff + jitter, and error translation. Emits per-attempt
+   * details via hooks.onAttempt and retry details via hooks.onRetry.
    */
   private async withReliability<T>(
     run: (attemptSignal: AbortSignal) => Promise<T>,
     signal: AbortSignal | undefined,
     hooks: ModelCallHooks | undefined,
-  ): Promise<{ value: T; attempts: number }> {
+    contextTokens: number,
+  ): Promise<{
+    value: T;
+    attempts: number;
+    timeoutMs: number;
+    timeoutAdaptive: boolean;
+    contextTokens: number;
+  }> {
     const gate = this.breaker.check();
     if (!gate.allowed) {
       throw createCircuitOpenError(
@@ -403,16 +442,39 @@ export class AiSdkAdapter implements ModelAdapter {
         gate.retryAfterMs ?? 0,
       );
     }
+    const callStartedAt = Date.now();
+    const resolvedTimeout = resolveCallTimeoutMs({
+      contextTokens,
+      baseTimeoutMs: this.baseTimeoutMs,
+      ...(this.explicitTimeout ? { explicitTimeoutMs: this.baseTimeoutMs } : {}),
+      adaptive: this.adaptiveTimeout,
+    });
+    let attemptTimeoutMs = resolvedTimeout.timeoutMs;
+    const normalizedContextTokens = resolvedTimeout.contextTokens;
+    const isAdaptiveTimeout = (timeoutMs: number): boolean =>
+      this.adaptiveTimeout && timeoutMs > this.baseTimeoutMs;
     let probeSettled = false;
     let attempt = 0;
     let lastError: ModelHttpError | undefined;
     try {
       while (attempt < this.retryMaxAttempts) {
         if (signal?.aborted) throw createAbortError(signal);
+        const elapsedBeforeAttempt = Date.now() - callStartedAt;
+        const remainingBudgetMs = this.maxCallDurationMs - elapsedBeforeAttempt;
+        if (this.maxCallDurationMs > 0 && remainingBudgetMs <= 0) {
+          // Total per-call budget exhausted before starting another attempt.
+          break;
+        }
+        const effectiveTimeoutMs =
+          this.maxCallDurationMs > 0
+            ? Math.min(attemptTimeoutMs, Math.max(1, remainingBudgetMs))
+            : attemptTimeoutMs;
         attempt += 1;
+        const attemptStartedAt = Date.now();
         const controller = new AbortController();
         const state: AttemptState = {
-          connectTimeoutMs: this.connectTimeoutMs,
+          timeoutMs: effectiveTimeoutMs,
+          connectTimeoutMs: this.connectTimeoutMs ?? effectiveTimeoutMs,
           connectTimedOut: false,
           totalTimedOut: false,
           callerAborted: false,
@@ -424,11 +486,11 @@ export class AiSdkAdapter implements ModelAdapter {
         if (signal?.aborted) onCallerAbort();
         else signal?.addEventListener("abort", onCallerAbort, { once: true });
         let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
-        if (this.timeoutMs > 0) {
+        if (effectiveTimeoutMs > 0) {
           timeoutTimer = setTimeout(() => {
             state.totalTimedOut = true;
-            controller.abort(createTimeoutError(this.timeoutMs, this.id));
-          }, this.timeoutMs);
+            controller.abort(createTimeoutError(effectiveTimeoutMs, this.id));
+          }, effectiveTimeoutMs);
         }
         this.attemptContexts.set(controller.signal, {
           state,
@@ -449,13 +511,32 @@ export class AiSdkAdapter implements ModelAdapter {
           const value = await Promise.race([run(controller.signal), attemptAborted]);
           this.breaker.recordSuccess();
           probeSettled = true;
-          return { value, attempts: attempt };
+          const elapsedMs = Date.now() - attemptStartedAt;
+          hooks?.onAttempt?.({
+            attempt,
+            timeoutMs: effectiveTimeoutMs,
+            elapsedMs,
+            contextTokens: normalizedContextTokens,
+            timeoutAdaptive: isAdaptiveTimeout(effectiveTimeoutMs),
+            outcome: "success",
+          });
+          return {
+            value,
+            attempts: attempt,
+            timeoutMs: effectiveTimeoutMs,
+            timeoutAdaptive: isAdaptiveTimeout(effectiveTimeoutMs),
+            contextTokens: normalizedContextTokens,
+          };
         } catch (rawError) {
+          const attemptElapsedMs = Date.now() - attemptStartedAt;
           let error: ModelHttpError;
+          let timeoutStage: "total" | "connect" | undefined;
           if (state.totalTimedOut) {
-            error = createTimeoutError(this.timeoutMs, this.id);
+            error = createTimeoutError(effectiveTimeoutMs, this.id);
+            timeoutStage = "total";
           } else if (state.connectTimedOut) {
-            error = createTimeoutError(this.connectTimeoutMs, this.id);
+            error = createTimeoutError(state.connectTimeoutMs, this.id);
+            timeoutStage = "connect";
           } else if (state.callerAborted || signal?.aborted) {
             const abortError = createAbortError(signal);
             this.breaker.releaseProbe();
@@ -465,24 +546,72 @@ export class AiSdkAdapter implements ModelAdapter {
           }
           lastError = this.withAttempts(error, attempt);
           const retryAfterMs = error.retryAfterMs ?? extractRetryAfterMs(rawError);
-          if (!error.retryable || attempt >= this.retryMaxAttempts) {
+          let stopReason: "max-attempts" | "non-retryable" | "call-budget" | undefined;
+          let delayMs = 0;
+          let nextTimeoutMs: number | undefined;
+          // After a timeout (slow generation), give the retry more room when
+          // adaptive timeouts are active; the total call budget still caps it.
+          const timedOut = error.code === "timeout";
+          const escalatedTimeoutMs =
+            timedOut && this.adaptiveTimeout
+              ? computeTimeoutRetryMs(attemptTimeoutMs, this.adaptiveMaxTimeoutMs)
+              : attemptTimeoutMs;
+          if (!error.retryable) {
+            stopReason = "non-retryable";
+          } else if (attempt >= this.retryMaxAttempts) {
+            stopReason = "max-attempts";
+          } else {
+            delayMs = computeBackoffDelayMs({
+              attempt,
+              baseDelayMs: this.retryBaseDelayMs,
+              maxDelayMs: this.retryMaxDelayMs,
+              retryAfterMs,
+              random: this.random,
+            });
+            if (this.maxCallDurationMs > 0) {
+              const elapsedAfterDelay = Date.now() - callStartedAt + delayMs;
+              const remainingAfterDelay = this.maxCallDurationMs - elapsedAfterDelay;
+              if (remainingAfterDelay <= 0) {
+                stopReason = "call-budget";
+              } else {
+                nextTimeoutMs = Math.max(1, Math.min(escalatedTimeoutMs, remainingAfterDelay));
+              }
+            } else {
+              nextTimeoutMs = escalatedTimeoutMs;
+            }
+          }
+          hooks?.onAttempt?.({
+            attempt,
+            timeoutMs: effectiveTimeoutMs,
+            elapsedMs: attemptElapsedMs,
+            contextTokens: normalizedContextTokens,
+            timeoutAdaptive: isAdaptiveTimeout(effectiveTimeoutMs),
+            outcome: "error",
+            code: error.code,
+            ...(error.statusCode !== undefined ? { statusCode: error.statusCode } : {}),
+            retryable: error.retryable,
+            ...(timeoutStage ? { timeoutStage } : {}),
+            error: error.message,
+            ...(nextTimeoutMs !== undefined ? { retryPlanned: true, nextTimeoutMs } : {}),
+            ...(stopReason ? { stopReason } : {}),
+          });
+          if (stopReason) {
             this.breaker.recordFailure();
             probeSettled = true;
             throw lastError;
           }
-          const delayMs = computeBackoffDelayMs({
-            attempt,
-            baseDelayMs: this.retryBaseDelayMs,
-            maxDelayMs: this.retryMaxDelayMs,
-            retryAfterMs,
-            random: this.random,
-          });
           hooks?.onRetry?.({
             attempt,
             delayMs,
             reason: error.message,
             statusCode: error.statusCode,
+            code: error.code,
+            timeoutMs: effectiveTimeoutMs,
+            ...(nextTimeoutMs !== undefined ? { nextTimeoutMs } : {}),
+            elapsedMs: attemptElapsedMs,
+            contextTokens: normalizedContextTokens,
           });
+          if (nextTimeoutMs !== undefined) attemptTimeoutMs = nextTimeoutMs;
           await this.sleep(delayMs, signal);
         } finally {
           if (timeoutTimer) clearTimeout(timeoutTimer);
@@ -541,13 +670,33 @@ export class AiSdkAdapter implements ModelAdapter {
     };
   }
 
+  /** Rough char/4 estimate of the request input tokens (drives adaptive timeout). */
+  private estimateContextTokens(req: ModelRequest): number {
+    try {
+      return estimateRequestInputTokens({
+        system: req.system,
+        messages: req.messages,
+        tools: req.tools,
+      });
+    } catch {
+      return 0;
+    }
+  }
+
   async call(
     req: ModelRequest,
     signal?: AbortSignal,
     hooks?: ModelCallHooks,
   ): Promise<ModelResponse> {
     const started = Date.now();
-    const { value: response, attempts } = await this.withReliability(
+    const contextTokens = this.estimateContextTokens(req);
+    const {
+      value: response,
+      attempts,
+      timeoutMs,
+      timeoutAdaptive,
+      contextTokens: ctx,
+    } = await this.withReliability(
       async (attemptSignal) => {
         const result = await this.generateTextFn({
           model: this.aiModel,
@@ -575,8 +724,15 @@ export class AiSdkAdapter implements ModelAdapter {
       },
       signal,
       hooks,
+      contextTokens,
     );
-    return { ...response, attempts };
+    return {
+      ...response,
+      attempts,
+      timeoutMs,
+      timeoutAdaptive,
+      contextTokens: ctx,
+    };
   }
 
   async generateObject<T>(
@@ -586,7 +742,14 @@ export class AiSdkAdapter implements ModelAdapter {
     hooks?: ModelCallHooks,
   ): Promise<StructuredResult<T>> {
     const started = Date.now();
-    const { value, attempts } = await this.withReliability(
+    const contextTokens = this.estimateContextTokens(req);
+    const {
+      value,
+      attempts,
+      timeoutMs,
+      timeoutAdaptive,
+      contextTokens: ctx,
+    } = await this.withReliability(
       async (attemptSignal) => {
         const result = await this.generateObjectFn({
           model: this.aiModel,
@@ -610,7 +773,17 @@ export class AiSdkAdapter implements ModelAdapter {
       },
       signal,
       hooks,
+      contextTokens,
     );
-    return { object: value.object, response: { ...value.response, attempts } };
+    return {
+      object: value.object,
+      response: {
+        ...value.response,
+        attempts,
+        timeoutMs,
+        timeoutAdaptive,
+        contextTokens: ctx,
+      },
+    };
   }
 }

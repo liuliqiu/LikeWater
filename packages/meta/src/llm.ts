@@ -1,4 +1,10 @@
-import type { ModelAdapter, ModelRequest, ModelResponse, TraceWriter } from "@likewater/core";
+import type {
+  ModelAdapter,
+  ModelCallHooks,
+  ModelRequest,
+  ModelResponse,
+  TraceWriter,
+} from "@likewater/core";
 import { round, toTokenCount } from "@likewater/core";
 import type { ZodType } from "zod";
 
@@ -37,22 +43,16 @@ function logModelCalled(
     stage,
     attempts: response.attempts,
     retries: response.attempts !== undefined ? Math.max(0, response.attempts - 1) : undefined,
+    ...(response.timeoutMs !== undefined ? { timeoutMs: response.timeoutMs } : {}),
+    ...(response.timeoutAdaptive !== undefined
+      ? { timeoutAdaptive: response.timeoutAdaptive }
+      : {}),
+    ...(response.contextTokens !== undefined ? { contextTokens: response.contextTokens } : {}),
     ...(response.usage.pricing ? { pricing: response.usage.pricing } : {}),
   });
 }
 
-function retryHook(
-  trace: TraceWriter | undefined,
-  modelId: string,
-  stage: string,
-): {
-  onRetry: (info: {
-    attempt: number;
-    delayMs: number;
-    reason: string;
-    statusCode?: number;
-  }) => void;
-} {
+function retryHook(trace: TraceWriter | undefined, modelId: string, stage: string): ModelCallHooks {
   return {
     onRetry: (info) => {
       trace?.emit({
@@ -62,6 +62,32 @@ function retryHook(
         delayMs: info.delayMs,
         reason: info.reason,
         statusCode: info.statusCode,
+        stage,
+        ...(info.code !== undefined ? { code: info.code } : {}),
+        ...(info.timeoutMs !== undefined ? { timeoutMs: info.timeoutMs } : {}),
+        ...(info.nextTimeoutMs !== undefined ? { nextTimeoutMs: info.nextTimeoutMs } : {}),
+        ...(info.elapsedMs !== undefined ? { elapsedMs: info.elapsedMs } : {}),
+        ...(info.contextTokens !== undefined ? { contextTokens: info.contextTokens } : {}),
+      });
+    },
+    onAttempt: (info) => {
+      trace?.emit({
+        type: "model.attempt",
+        modelId,
+        attempt: info.attempt,
+        timeoutMs: info.timeoutMs,
+        elapsedMs: info.elapsedMs,
+        contextTokens: info.contextTokens,
+        timeoutAdaptive: info.timeoutAdaptive,
+        outcome: info.outcome,
+        ...(info.code !== undefined ? { code: info.code } : {}),
+        ...(info.statusCode !== undefined ? { statusCode: info.statusCode } : {}),
+        ...(info.retryable !== undefined ? { retryable: info.retryable } : {}),
+        ...(info.timeoutStage !== undefined ? { timeoutStage: info.timeoutStage } : {}),
+        ...(info.error !== undefined ? { error: info.error } : {}),
+        ...(info.retryPlanned !== undefined ? { retryPlanned: info.retryPlanned } : {}),
+        ...(info.nextTimeoutMs !== undefined ? { nextTimeoutMs: info.nextTimeoutMs } : {}),
+        ...(info.stopReason !== undefined ? { stopReason: info.stopReason } : {}),
         stage,
       });
     },

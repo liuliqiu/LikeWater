@@ -1386,6 +1386,32 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
             reason: info.reason,
             statusCode: info.statusCode,
             stage: "execute",
+            ...(info.code !== undefined ? { code: info.code } : {}),
+            ...(info.timeoutMs !== undefined ? { timeoutMs: info.timeoutMs } : {}),
+            ...(info.nextTimeoutMs !== undefined ? { nextTimeoutMs: info.nextTimeoutMs } : {}),
+            ...(info.elapsedMs !== undefined ? { elapsedMs: info.elapsedMs } : {}),
+            ...(info.contextTokens !== undefined ? { contextTokens: info.contextTokens } : {}),
+          });
+        },
+        onAttempt: (info) => {
+          trace.emit({
+            type: "model.attempt",
+            modelId: currentModelId,
+            attempt: info.attempt,
+            timeoutMs: info.timeoutMs,
+            elapsedMs: info.elapsedMs,
+            contextTokens: info.contextTokens,
+            timeoutAdaptive: info.timeoutAdaptive,
+            outcome: info.outcome,
+            ...(info.code !== undefined ? { code: info.code } : {}),
+            ...(info.statusCode !== undefined ? { statusCode: info.statusCode } : {}),
+            ...(info.retryable !== undefined ? { retryable: info.retryable } : {}),
+            ...(info.timeoutStage !== undefined ? { timeoutStage: info.timeoutStage } : {}),
+            ...(info.error !== undefined ? { error: info.error } : {}),
+            ...(info.retryPlanned !== undefined ? { retryPlanned: info.retryPlanned } : {}),
+            ...(info.nextTimeoutMs !== undefined ? { nextTimeoutMs: info.nextTimeoutMs } : {}),
+            ...(info.stopReason !== undefined ? { stopReason: info.stopReason } : {}),
+            stage: "execute",
           });
         },
       });
@@ -1426,6 +1452,11 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
       stage: "execute",
       attempts: response.attempts,
       retries: response.attempts !== undefined ? Math.max(0, response.attempts - 1) : undefined,
+      ...(response.timeoutMs !== undefined ? { timeoutMs: response.timeoutMs } : {}),
+      ...(response.timeoutAdaptive !== undefined
+        ? { timeoutAdaptive: response.timeoutAdaptive }
+        : {}),
+      ...(response.contextTokens !== undefined ? { contextTokens: response.contextTokens } : {}),
       ...(response.usage.pricing ? { pricing: response.usage.pricing } : {}),
     });
 

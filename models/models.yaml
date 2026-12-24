@@ -13,6 +13,17 @@
 #   cacheWritePremium: w = one-time cache write premium per cached token
 #     relative to the miss price (default 0 for implicit caching).
 #     Explicit caching convention: 5m TTL ~0.25, 1h TTL ~1.0.
+#
+# Optional reliability knobs per model (defaults shown):
+#   timeoutMs: 60000            # explicit per-attempt timeout; disables adaptive scaling
+#   adaptiveTimeout: true       # default unless timeoutMs is explicitly set; widen
+#                               # timeout for long contexts (~60s at <=32k tokens,
+#                               # scaled up to 4x, ~160s at 85k tokens)
+#   maxCallDurationMs: 600000   # total budget across timeout retries + backoff
+#   retryMaxAttempts: 3         # max attempts (including first)
+#   connectTimeoutMs: timeoutMs # wait for response headers
+#   circuitBreakerFailureThreshold: 3
+#   circuitBreakerCooldownMs: 30000
 providers:
   # Alibaba Cloud Bailian Token Plan (personal subscription), OpenAI-compatible:
   # one base URL + one API key (starts with sk-sp-).

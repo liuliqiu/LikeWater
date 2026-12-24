@@ -171,7 +171,7 @@ likewater models list
 
 - 上下文缓存定价（供 context 调度回本计算）：`cacheHitRatio`（d，缓存命中价/未命中价，默认 `1/50`）、`cacheWritePremium`（w，显式缓存写入溢价，默认 `0`）；示例见 `models/models.yaml` 中 `strong-a`（0.02/0）与 `cheap-b`（0.2/0）。
 - 价格覆盖与反馈：`costOverride{in,out}`、`pricing: { override{in,out}, nightDiscount{start,end,factor,timezone?}, version }`、`pricingVersion`、`nightDiscount{start,end,factor,timezone?}`（详见下文“价格与延迟反馈”）。
-- 模型调用可靠性：`retryMaxAttempts`、`timeoutMs`、`connectTimeoutMs`、`circuitBreakerFailureThreshold`、`circuitBreakerCooldownMs`。
+- 模型调用可靠性：`retryMaxAttempts`、`timeoutMs`（显式覆盖）、`adaptiveTimeout`、`maxCallDurationMs`、`connectTimeoutMs`、`circuitBreakerFailureThreshold`、`circuitBreakerCooldownMs`。
 
 查看模型与凭据状态：
 
@@ -185,21 +185,27 @@ likewater models list
 
 `AiSdkAdapter` 对真实 HTTP 调用统一做可靠性包装，可在模型条目里按模型配置，也可用环境变量提供默认值：
 
-| 配置项                           | 环境变量                                                       | 默认           | 说明                                     |
-| -------------------------------- | -------------------------------------------------------------- | -------------- | ---------------------------------------- |
-| `retryMaxAttempts`               | `LW_MODEL_RETRY_MAX_ATTEMPTS`                                  | `3`            | 单次调用的最大尝试次数（含首次）         |
-| `timeoutMs`                      | `LW_MODEL_TIMEOUT_MS`                                          | `60000`        | 每次尝试的总超时                         |
-| `connectTimeoutMs`               | `LW_MODEL_CONNECT_TIMEOUT_MS`                                  | `timeoutMs`    | 等待响应头的连接超时（默认不再封顶 60s） |
-| `circuitBreakerFailureThreshold` | `LW_CIRCUIT_BREAKER_FAILURE_THRESHOLD`                         | `3`            | 连续失败多少次后熔断                     |
-| `circuitBreakerCooldownMs`       | `LW_CIRCUIT_BREAKER_COOLDOWN_MS`                               | `30000`        | 熔断打开后的冷却时间                     |
-| —                                | `LW_MODEL_RETRY_BASE_DELAY_MS` / `LW_MODEL_RETRY_MAX_DELAY_MS` | `500` / `8000` | 指数退避（带抖动）的基础/最大延迟        |
+| 配置项                           | 环境变量                                                       | 默认                             | 说明                                     |
+| -------------------------------- | -------------------------------------------------------------- | -------------------------------- | ---------------------------------------- |
+| `retryMaxAttempts`               | `LW_MODEL_RETRY_MAX_ATTEMPTS`                                  | `3`                              | 单次调用的最大尝试次数（含首次）         |
+| `timeoutMs`                      | `LW_MODEL_TIMEOUT_MS`                                          | 未设置                           | 显式单次尝试超时；设置后关闭自适应缩放   |
+| `adaptiveTimeout`                | `LW_MODEL_ADAPTIVE_TIMEOUT`                                    | 未显式设 `timeoutMs` 时为 `true` | 长上下文按估算 token 数放大单次尝试超时  |
+| `maxCallDurationMs`              | `LW_MODEL_MAX_CALL_DURATION_MS`                                | `600000`                         | 单次模型调用所有尝试+退避的总时间预算    |
+| —                                | `LW_MODEL_ADAPTIVE_TIMEOUT_MAX_MULTIPLIER`                     | `4`                              | 自适应超时相对基准的放大上限             |
+| `connectTimeoutMs`               | `LW_MODEL_CONNECT_TIMEOUT_MS`                                  | 当前尝试超时                     | 等待响应头的连接超时（默认不再封顶 60s） |
+| `circuitBreakerFailureThreshold` | `LW_CIRCUIT_BREAKER_FAILURE_THRESHOLD`                         | `3`                              | 连续失败多少次后熔断                     |
+| `circuitBreakerCooldownMs`       | `LW_CIRCUIT_BREAKER_COOLDOWN_MS`                               | `30000`                          | 熔断打开后的冷却时间                     |
+| —                                | `LW_MODEL_RETRY_BASE_DELAY_MS` / `LW_MODEL_RETRY_MAX_DELAY_MS` | `500` / `8000`                   | 指数退避（带抖动）的基础/最大延迟        |
 
 错误行为：
 
 - HTTP 错误被翻译为 `ModelHttpError`（保留 `statusCode`、`code`、`retryable`、`retryAfterMs`、`attempts`），消息可读：401 提示检查 API key、403 拒绝访问、404 检查模型名/base URL、429 限流（带 `Retry-After`）、5xx 可重试。
 - 仅可重试错误（429、5xx、网络/超时等）按指数退避 + 抖动重试，并遵循 `Retry-After`；401/403/404 及参数/SDK 校验错误不重试。每次重试前触发 `onRetry` hook。
-- 单次尝试超过 `timeoutMs` 会中止底层请求并抛出 `code: "timeout"` 的 `ModelHttpError`（消息含 `timed out after <timeoutMs>ms`）；调用方 `AbortSignal` 取消会立即中止且不计入熔断失败。
-- 非流式 `generateText`/`generateObject` 可能直到模型生成结束才收到响应头，因此 `connectTimeoutMs` 默认等于 `timeoutMs`（不再封顶 60s）。长生成任务通常只需提高 `LW_MODEL_TIMEOUT_MS`（或模型配置 `timeoutMs`）；`timeoutMs` 仍是单次尝试的总上限，除非确实需要更短的连接超时，再显式设置 `LW_MODEL_CONNECT_TIMEOUT_MS`（或 `connectTimeoutMs`）。
+- **自适应超时（长上下文）**：未显式设置 `timeoutMs`/`LW_MODEL_TIMEOUT_MS` 时，单次尝试超时按请求估算输入 token（system + tools + messages，char/4）自适应放大：基准 60s，32k token 以内保持 60s，超过后按 `tokens / 32k` 线性放大并封顶 `4x`（约 85k token → ~160s）；显式 `timeoutMs`/`LW_MODEL_TIMEOUT_MS` 优先并关闭自适应（如需在显式基准上仍放大，设 `adaptiveTimeout: true` / `LW_MODEL_ADAPTIVE_TIMEOUT=1`）。`connectTimeoutMs` 默认跟随当前尝试超时（不再封顶 60s）。
+- **超时重试有总预算**：每次超时后重试会把该次尝试超时放大 `1.5x`（封顶自适应上限），但单次模型调用所有尝试 + 退避受 `maxCallDurationMs`（默认 600s）约束：剩余预算不足时不再发起新尝试，直接抛出最后一次 `code: "timeout"` 的 `ModelHttpError`，避免在固定 60s 上无进展地重复完整超时。
+- 单次尝试超过当前尝试超时会中止底层请求并抛出 `code: "timeout"` 的 `ModelHttpError`（消息含 `timed out after <timeoutMs>ms`）；调用方 `AbortSignal` 取消会立即中止且不计入熔断失败。
+- **可观测性**：每次尝试结束都会触发 `onAttempt` hook，运行时/元流水线写入 `model.attempt` trace 事件（`attempt`、`timeoutMs`、`timeoutAdaptive`、`elapsedMs`、`contextTokens`、`outcome`、`code`、`statusCode`、`retryable`、`timeoutStage: total|connect`、`retryPlanned`、`nextTimeoutMs`、`stopReason: max-attempts|non-retryable|call-budget`、`error`）；`model.retry` 事件同样带 `code`、`timeoutMs`、`nextTimeoutMs`、`elapsedMs`、`contextTokens`；成功的 `model.called` 带 `timeoutMs`、`timeoutAdaptive`、`contextTokens`。可据此区分慢生成超时（`code=timeout`, `timeoutStage=total`）与 provider/网络错误。
+- 非流式 `generateText`/`generateObject` 可能直到模型生成结束才收到响应头，因此 `connectTimeoutMs` 默认等于当前尝试超时（不再封顶 60s）。
 - 熔断按 provider（`provider:baseUrlEnv`）共享：连续失败达到阈值后快速失败，错误 `code` 为 `circuit_open`，不发请求；冷却后进入半开态放行单个探测请求，成功则复位，失败则重新计时。
 
 ## 价格与延迟反馈
@@ -894,7 +900,7 @@ pnpm typecheck                   # 全部包 + 根 tsconfig 类型检查
 pnpm verify                      # build + test + typecheck + biome check 一条龙
 ```
 
-当前共约 **450** 个 vitest 测试（另有 5 个真实 Docker 容器隔离集成测试：无 Docker 权限或缺少本地 `node:22` 镜像时自动 skip，有 Docker 时运行通过），覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、run_command 可配置超时（per-call timeoutMs、task/harness/CLI/env 默认、优先级与非法值拒绝）、run_command 隔离（none/container/fallback、Docker argv、探测、超时清理、trace isolation，真实 Docker 集成测试）、自定义工具加载、runtime 逐工具审批允许/拒绝、context_tool 压缩/检索/驱逐（cacheHitRatio/cacheWritePremium、payback 优先于 forceAt、无 user 消息 `no-user-turn-groups`）、价格覆盖/夜间折扣与价格来源版本记录、观测延迟 p95 回填与使用、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter（OpenAI-compatible 与 Anthropic）本地 mock 服务与 cassette 回放、taskset 参考解（core-v0 与 extended-v1）、eval 矩阵与 `--max-usd` 成本护栏、CLI init/REPL/会话/后台/fork/btw/stats、ACP agent（stdio JSON-RPC、帧解析、session 生命周期/取消/权限）、ACP client/delegate（外部 mock agent 的 answer/工具 diff/权限 allow/deny/超时/取消/协议错误）、个人配置 `config init`/凭据优先级/`--config` 与 `models list`。
+当前共约 **502** 个 vitest 测试（另有 5 个真实 Docker 容器隔离集成测试：无 Docker 权限或缺少本地 `node:22` 镜像时自动 skip，有 Docker 时运行通过），覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、run_command 可配置超时（per-call timeoutMs、task/harness/CLI/env 默认、优先级与非法值拒绝）、run_command 隔离（none/container/fallback、Docker argv、探测、超时清理、trace isolation，真实 Docker 集成测试）、自定义工具加载、runtime 逐工具审批允许/拒绝、context_tool 压缩/检索/驱逐（cacheHitRatio/cacheWritePremium、payback 优先于 forceAt、无 user 消息 `no-user-turn-groups`）、价格覆盖/夜间折扣与价格来源版本记录、观测延迟 p95 回填与使用、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter（OpenAI-compatible 与 Anthropic）本地 mock 服务与 cassette 回放、模型自适应超时/超时重试总预算/attempt trace 字段、taskset 参考解（core-v0 与 extended-v1）、eval 矩阵与 `--max-usd` 成本护栏、CLI init/REPL/会话/后台/fork/btw/stats、ACP agent（stdio JSON-RPC、帧解析、session 生命周期/取消/权限）、ACP client/delegate（外部 mock agent 的 answer/工具 diff/权限 allow/deny/超时/取消/协议错误）、个人配置 `config init`/凭据优先级/`--config` 与 `models list`。
 
 ## 已知限制
 

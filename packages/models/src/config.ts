@@ -119,8 +119,19 @@ export const ModelConfigSchema = z.object({
   notes: z.string().optional(),
   /** Max attempts (including the first) for retryable HTTP failures. */
   retryMaxAttempts: z.number().int().min(1).optional(),
-  /** Total timeout per underlying model call attempt in milliseconds. */
+  /** Explicit total timeout per underlying model call attempt in milliseconds. */
   timeoutMs: z.number().int().positive().optional(),
+  /**
+   * Adaptive per-attempt timeout for long-context requests (default true when
+   * timeoutMs / LW_MODEL_TIMEOUT_MS is not explicitly set). Ignored when an
+   * explicit timeout is configured.
+   */
+  adaptiveTimeout: z.boolean().optional(),
+  /**
+   * Total wall-clock budget (ms) across attempts + backoff for one model call
+   * (default 600000). Prevents retrying full timeouts beyond the budget.
+   */
+  maxCallDurationMs: z.number().int().positive().optional(),
   /** Timeout for establishing a connection (waiting for response headers). */
   connectTimeoutMs: z.number().int().positive().optional(),
   /** Consecutive provider failures before the circuit breaker opens. */
