@@ -1,0 +1,38 @@
+id: selfdev-20261225-lw23-shell-path-guard
+kind: bugfix
+difficulty: 3
+input: |
+  在 LikeWater 实现 GitHub issue #23：run_command shell path guard 改为 quote-aware 解析，消除 grep 正则/URL/tmp/合法相对路径误报。最多 50 轮；读必要文件后尽快动手；不要全仓 grep/读 docs/selfdev 大文件；grep 限定 path；最后统一验证。预算上限 $1.5。
+
+  先读 `packages/core/src/tools.ts`（assertShellCommandAllowed / absPathPattern / traversal 检查）、`packages/core/src/schema.ts`（ToolContext/隔离/workspace 根）、相关测试（grep assertShellCommandAllowed / path guard / run_command 限定 packages/core/test）。issue #23 要点：
+  - 现象：best-effort path guard 对原始 shell 字符串做正则扫描，误杀：
+    * grep/awk 正则：`/Users\|/home`、`/[^`
+    * URL/API 路径：`/api/v1`、`/settings/plugins/automation/enable`、`/`
+    * `/tmp` 路径：`/tmp/verify.log`
+    * 合法相对路径：`npx vitest --config ../../vitest.config.ts`（解析后仍在 workspace 内）
+    统计：absolute path outside workspace 291 events/75 sessions；traversal 34/27。
+  - 方案：
+    1. 用 quote-aware 的 shell 分词/解析（不要简单 regex 扫全串）；只检查实际路径参数/重定向目标（命令名、参数中明显文件路径等；不要把 grep/awk 的正则参数、URL/API 字符串、heredoc/code 文本当文件路径）。
+    2. 对 `../../` 做词法解析：解析后仍在 workspace 内则允许；真正逃出 workspace 仍拒绝并给清晰 hint（含被拒 token 与允许根）。
+    3. 允许 temp-dir 前缀（如 `/tmp`、`$TMPDIR`）或提供清晰可配置 opt-in 策略；issue 要求允许 /tmp 路径。
+    4. 与 #22 无关（#22 未做也不影响此修复）；保持现有真正越界绝对路径/穿越命令拒绝行为，隔离容器/沙箱逻辑不变。
+    5. 测试覆盖 issue 例子：grep 正则 `/Users\|/home`、`/[^` 允许；`npx vitest --config ../../vitest.config.ts` 在 workspace 内允许；`/api/v1` 在 URL/字符串参数中允许；`/tmp/verify.log` 允许；真正外部绝对路径（如 `/etc/passwd`）与逃出 workspace 的 `../../..` 仍拒绝且错误含提示；引号/管道/重定向/变量等边界；现有测试全绿。
+  文档 README/docs 如描述 path guard 则同步。最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿。完成后列出改动文件 + 测试数。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.5
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

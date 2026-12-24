@@ -675,7 +675,7 @@ LW_COMMAND_TIMEOUT_MS=300000 likewater run --task task.yaml
 
 ## run_command 隔离（Docker 容器后端）
 
-`run_command` 默认 **不隔离**（`isolation: none`）：仍在 workspace cwd 下以 `sh -c` 运行，清理环境变量，并尽力拒绝 `../`、`..\` 和指向工作区外的绝对路径（记 `tool.rejected`），但 **shell 不是安全沙箱**。需要真正隔离时启用 Docker 容器后端：
+`run_command` 默认 **不隔离**（`isolation: none`）：仍在 workspace cwd 下以 `sh -c` 运行，清理环境变量，并用 quote-aware 的 shell 词法解析做 best-effort 路径守卫（`assertShellCommandAllowed`）：只检查实际路径参数/重定向目标，跟踪 `cd` 后的 cwd 并词法解析相对路径，拒绝真正逃出 workspace 的 `../`、`..\`、家目录（`~`/`$HOME`）以及工作区外的绝对路径（记 `tool.rejected`，错误信息包含被拒 token 与允许根）；`/tmp`、`$TMPDIR` 等临时目录允许，解析后仍在 workspace 内的相对路径（如 `packages/core` 下的 `--config ../../vitest.config.ts`）也允许；grep/awk/sed 正则参数、URL/API 路径、`-e` 内联代码和 heredoc 文本不当作文件路径。但 **shell 不是安全沙箱**。需要真正隔离时启用 Docker 容器后端：
 
 ### 配置与优先级
 
@@ -733,7 +733,7 @@ docker run --rm --name likewater-<pid>-<rand> \
   - `fallback: error`（默认，更安全）：`run_command` 返回 `ok=false`，输出 `ERROR: container isolation unavailable: <原因>`，`meta.isolation="unavailable"`、`meta.isolationReason=<原因>`，trace 的 `tool.called` 记录 `isolation: "unavailable"`。
   - `fallback: local`：回退原有本地执行，输出首行 `[isolation fallback to local: <原因>]`，`meta.isolation="fallback"`、`meta.isolationReason=<原因>`，trace 的 `tool.called` 记录 `isolation: "fallback"`。
 - **trace 记录**：`tool.called` 事件新增可选字段 `isolation: "none" | "container" | "fallback" | "unavailable"`（旧 trace 仍可解析）；工具结果的 `meta.isolation` 与之对应。
-- **路径守卫**：`assertShellCommandAllowed` 在启动容器前仍先执行（拒绝 `../` 和指向工作区外的绝对路径）；容器挂载边界是第二层隔离。
+- **路径守卫**：`assertShellCommandAllowed` 在启动容器前仍先执行（quote-aware 解析，拒绝逃出工作区的相对路径、家目录和工作区外绝对路径，允许 `/tmp`/`$TMPDIR` 与工作区内相对路径）；容器挂载边界是第二层隔离。
 
 ### Docker 环境要求
 
@@ -898,7 +898,7 @@ pnpm verify                      # build + test + typecheck + biome check 一条
 
 ## 已知限制
 
-见 [`docs/p1-report.md`](docs/p1-report.md) 的“已知限制”一节；要点：默认（`isolation: none`）下 `run_command` 只在工作区 cwd 运行并清理环境变量，会尽力拒绝 `../`、`..\` 和指向工作区外的绝对路径（记 `tool.rejected`），但 **shell 不是安全沙箱**。启用 `isolation: container` 后命令在 Docker 容器内运行（workspace 挂载 `/workspace`、默认 `--network none`、非 root、cap-drop ALL、不传宿主环境变量），是真正的隔离边界；但它仍**不是完美沙箱**：容器内可读镜像自带的系统文件（如容器自己的 `/etc/passwd`）、workspace 内的一切文件仍然可见/可写（不要把 secrets 放进 workspace）、Docker daemon 本身是高权限服务、且为 opt-in（默认 `none` 保持兼容）。容器模式需要 Docker 与本地 `node:22` 镜像，缺失时默认报错或按 `fallback: local` 回退并记录原因。
+见 [`docs/p1-report.md`](docs/p1-report.md) 的“已知限制”一节；要点：默认（`isolation: none`）下 `run_command` 只在工作区 cwd 运行并清理环境变量，会用 quote-aware 路径守卫尽力拒绝逃出工作区的相对路径、家目录和工作区外绝对路径（记 `tool.rejected`，允许 `/tmp`/`$TMPDIR` 与工作区内相对路径），但 **shell 不是安全沙箱**。启用 `isolation: container` 后命令在 Docker 容器内运行（workspace 挂载 `/workspace`、默认 `--network none`、非 root、cap-drop ALL、不传宿主环境变量），是真正的隔离边界；但它仍**不是完美沙箱**：容器内可读镜像自带的系统文件（如容器自己的 `/etc/passwd`）、workspace 内的一切文件仍然可见/可写（不要把 secrets 放进 workspace）、Docker daemon 本身是高权限服务、且为 opt-in（默认 `none` 保持兼容）。容器模式需要 Docker 与本地 `node:22` 镜像，缺失时默认报错或按 `fallback: local` 回退并记录原因。
 
 其它尚未实现/边界：
 

@@ -1,0 +1,21 @@
+{
+  "task": "L23",
+  "traceId": "run-20261224192026-9b2cc0",
+  "outcome": "aborted",
+  "turns": 60,
+  "tokens": {
+    "input": 4778030,
+    "output": 153348
+  },
+  "costUsd": 1.525619,
+  "latencyMs": 1131735,
+  "preEstimate": {
+    "source": "rules",
+    "difficulty": 5,
+    "expectedTurns": 37,
+    "expectedCostUsd": 1.3386595,
+    "expectedLatencyMs": 876547
+  },
+  "verification": "pnpm build && pnpm -r test (484 passed); biome check clean; tsc pre-existing baseline errors only",
+  "accepted": true
+}
