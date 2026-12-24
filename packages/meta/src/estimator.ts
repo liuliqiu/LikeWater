@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import {
+  DEFAULT_ESTIMATE_BASELINE,
   type EstimateContext,
-  fallbackEstimate,
+  kindBaseline,
   type ModelAdapter,
   type TaskEstimate,
   TaskEstimateSchema,
@@ -14,38 +15,18 @@ import { type ObservedLatencyFile, resolveModelLatency } from "./latency.js";
 import { callJsonWithRetry } from "./llm.js";
 import { type CalibrationFile, calibrationNote } from "./scoring.js";
 
-const KIND_BASELINES: Record<
-  string,
-  { difficulty: 1 | 2 | 3 | 4 | 5; expectedTurns: number; capabilities: string[] }
-> = {
-  "code-fix": { difficulty: 3, expectedTurns: 6, capabilities: ["code", "tools"] },
-  "data-extract": { difficulty: 2, expectedTurns: 4, capabilities: ["tools"] },
-  refactor: { difficulty: 3, expectedTurns: 7, capabilities: ["code", "tools", "planning"] },
-};
-
 const DEFAULT_ROUTER_CONFIG: RouterConfig = {
   qualityFloor: 0.8,
   qualityTolerance: 0.05,
   timeWeight: 0.01,
-  contextTokensPerTurn: 2000,
-  outputTokensPerTurn: 500,
+  contextTokensPerTurn: DEFAULT_ESTIMATE_BASELINE.contextTokensPerTurn,
+  outputTokensPerTurn: DEFAULT_ESTIMATE_BASELINE.outputTokensPerTurn,
   toolLatencyMs: 2000,
   utilityCostWeight: 2,
   utilityLatencyWeight: 0.005,
 };
 
-/**
- * Conservative fallback pricing/latency used when ruleEstimate is called
- * without a modelConfig. Mirrors the cheap-b model in models/models.yaml so
- * estimates are never silently $0.
- */
-const DEFAULT_MODEL_BASELINE = {
-  costPerMTok: { in: 0.14, out: 0.42 },
-  latencyP95Ms: 6000,
-};
-
-const UNKNOWN_MODEL_REASON =
-  "model:unknown (kind baseline using default pricing 0.14/0.42 USD per MTok, latency 6000ms)";
+const UNKNOWN_MODEL_REASON = `model:unknown (kind baseline using default pricing ${DEFAULT_ESTIMATE_BASELINE.costPerMTok.in}/${DEFAULT_ESTIMATE_BASELINE.costPerMTok.out} USD per MTok, latency ${DEFAULT_ESTIMATE_BASELINE.latencyP95Ms}ms)`;
 
 export function ruleEstimate(
   task: TaskSpec,
@@ -56,11 +37,7 @@ export function ruleEstimate(
     now?: Date;
   } = {},
 ): TaskEstimate {
-  const baseline = KIND_BASELINES[task.kind] ?? {
-    difficulty: 3 as const,
-    expectedTurns: 6,
-    capabilities: ["tools"],
-  };
+  const baseline = kindBaseline(task.kind);
   const risk =
     task.risk ??
     (task.sideEffect === "irreversible"
@@ -75,12 +52,12 @@ export function ruleEstimate(
   const router = options.routerConfig ?? DEFAULT_ROUTER_CONFIG;
   const latencyResolution = options.modelConfig
     ? resolveModelLatency(options.modelConfig, options.observedLatency)
-    : { latencyP95Ms: DEFAULT_MODEL_BASELINE.latencyP95Ms, source: "default" as const };
+    : { latencyP95Ms: DEFAULT_ESTIMATE_BASELINE.latencyP95Ms, source: "default" as const };
   const effectivePricing = options.modelConfig
     ? resolveEffectivePricing(options.modelConfig, options.now ? { now: options.now } : {})
     : undefined;
   const pricing = {
-    costPerMTok: effectivePricing?.costPerMTok ?? DEFAULT_MODEL_BASELINE.costPerMTok,
+    costPerMTok: effectivePricing?.costPerMTok ?? DEFAULT_ESTIMATE_BASELINE.costPerMTok,
     latencyP95Ms: latencyResolution.latencyP95Ms,
   };
   const perTurn =
@@ -382,11 +359,20 @@ export class Estimator {
       });
       return { ...estimate, source: "model" };
     } catch (error) {
-      const fallback = fallbackEstimate(ctx.task, [
-        "fallback",
-        `estimator-error: ${(error as Error).message}`,
-      ]);
-      return fallback;
+      // Keep rule-baseline (non-zero) cost/latency numbers in the fallback and
+      // mark estimate quality via source/confidence instead of returning $0.
+      const base = ruleEstimate(ctx.task, {
+        modelConfig: this.options.modelConfig,
+        routerConfig: this.options.routerConfig,
+        observedLatency: this.options.observedLatency,
+        ...(this.options.now ? { now: this.options.now() } : {}),
+      });
+      return {
+        ...base,
+        confidence: 0.2,
+        reasons: [...base.reasons, "fallback", `estimator-error: ${(error as Error).message}`],
+        source: "fallback",
+      };
     }
   }
 }

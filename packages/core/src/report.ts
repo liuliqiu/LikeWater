@@ -9,6 +9,62 @@ import type {
 } from "./schema.js";
 import { round } from "./util.js";
 
+export interface EstimateKindBaseline {
+  difficulty: TaskEstimate["difficulty"];
+  expectedTurns: number;
+  capabilities: string[];
+}
+
+/** Cold-start kind baselines shared by ruleEstimates and deterministic fallback. */
+export const KIND_BASELINES: Record<string, EstimateKindBaseline> = {
+  "code-fix": { difficulty: 3, expectedTurns: 6, capabilities: ["code", "tools"] },
+  "data-extract": { difficulty: 2, expectedTurns: 4, capabilities: ["tools"] },
+  refactor: { difficulty: 3, expectedTurns: 7, capabilities: ["code", "tools", "planning"] },
+};
+
+export const DEFAULT_KIND_BASELINE: EstimateKindBaseline = {
+  difficulty: 3,
+  expectedTurns: 6,
+  capabilities: ["tools"],
+};
+
+/** Conservative default pricing/latency/token assumptions for keyless baselines. */
+export const DEFAULT_ESTIMATE_BASELINE = {
+  costPerMTok: { in: 0.14, out: 0.42 },
+  latencyP95Ms: 6000,
+  contextTokensPerTurn: 2000,
+  outputTokensPerTurn: 500,
+};
+
+export function kindBaseline(kind: string): EstimateKindBaseline {
+  return KIND_BASELINES[kind] ?? DEFAULT_KIND_BASELINE;
+}
+
+export interface RuleBaselineNumbers {
+  difficulty: TaskEstimate["difficulty"];
+  expectedTurns: number;
+  capabilities: string[];
+  expectedCostUsd: number;
+  expectedLatencyMs: number;
+}
+
+/** Compute non-zero baseline numbers without requiring a model config. */
+export function ruleBaselineNumbers(task: Pick<TaskSpec, "kind">): RuleBaselineNumbers {
+  const baseline = kindBaseline(task.kind);
+  const perTurn =
+    (DEFAULT_ESTIMATE_BASELINE.contextTokensPerTurn / 1_000_000) *
+      DEFAULT_ESTIMATE_BASELINE.costPerMTok.in +
+    (DEFAULT_ESTIMATE_BASELINE.outputTokensPerTurn / 1_000_000) *
+      DEFAULT_ESTIMATE_BASELINE.costPerMTok.out;
+  return {
+    difficulty: baseline.difficulty,
+    expectedTurns: baseline.expectedTurns,
+    capabilities: [...baseline.capabilities],
+    expectedCostUsd: Number((perTurn * baseline.expectedTurns).toFixed(6)),
+    expectedLatencyMs: DEFAULT_ESTIMATE_BASELINE.latencyP95Ms * baseline.expectedTurns,
+  };
+}
+
 export function fallbackEstimate(
   task: TaskSpec,
   reasons: string[] = ["fallback"],
@@ -21,16 +77,21 @@ export function fallbackEstimate(
       : task.sideEffect === "reversible"
         ? "medium"
         : "low");
+  const baseline = ruleBaselineNumbers(task);
+  const neededCapabilities = [...baseline.capabilities];
+  if (task.verifiers.some((v) => v.type !== "command")) {
+    neededCapabilities.push("structured-output");
+  }
   return {
-    difficulty: 3,
+    difficulty: baseline.difficulty,
     risk,
     verifiability: task.verifiers.length > 0 ? "objective" : "none",
-    expectedTurns: 6,
-    neededCapabilities: task.tools && task.tools.length > 0 ? ["tools"] : [],
-    expectedCostUsd: 0,
-    expectedLatencyMs: 0,
+    expectedTurns: baseline.expectedTurns,
+    neededCapabilities,
+    expectedCostUsd: baseline.expectedCostUsd,
+    expectedLatencyMs: baseline.expectedLatencyMs,
     confidence: 0.2,
-    reasons,
+    reasons: [...reasons, `rule-baseline:${task.kind}`],
     source,
   };
 }
@@ -81,8 +142,14 @@ export function evaluateThoroughReview(input: {
 }): ThoroughReviewDecision {
   const trigger = input.trigger ?? DEFAULT_THOROUGH_TRIGGER;
   const difficultyError = input.calibration.difficultyError;
-  const costRatio = safeRatio(input.actual.costUsd, input.estimate.expectedCostUsd);
-  const latencyRatio = safeRatio(input.actual.latencyMs, input.estimate.expectedLatencyMs);
+  const costRatio =
+    input.estimate.source === "fallback"
+      ? undefined
+      : safeRatio(input.actual.costUsd, input.estimate.expectedCostUsd);
+  const latencyRatio =
+    input.estimate.source === "fallback"
+      ? undefined
+      : safeRatio(input.actual.latencyMs, input.estimate.expectedLatencyMs);
   const reasons: string[] = [];
   if (input.outcome !== "success") reasons.push(`outcome:${input.outcome}`);
   const absDifficultyError = Math.abs(difficultyError);
@@ -124,8 +191,13 @@ export function buildDeterministicReport(input: DeterministicReportInput): Execu
   if (actual.turns > estimate.expectedTurns * 1.5) observedDifficulty += 1;
   observedDifficulty = Math.max(1, Math.min(5, Math.round(observedDifficulty)));
 
-  const costRatio = safeRatio(actual.costUsd, estimate.expectedCostUsd);
-  const latencyRatio = safeRatio(actual.latencyMs, estimate.expectedLatencyMs);
+  // Fallback estimates use cold-start baselines rather than a real prediction,
+  // so ratios against them are omitted instead of emitting misleading values.
+  const skipRatios = estimate.source === "fallback";
+  const costRatio = skipRatios ? undefined : safeRatio(actual.costUsd, estimate.expectedCostUsd);
+  const latencyRatio = skipRatios
+    ? undefined
+    : safeRatio(actual.latencyMs, estimate.expectedLatencyMs);
   const calibration = {
     difficultyError: round(observedDifficulty - estimate.difficulty, 4),
     ...(costRatio !== undefined ? { costRatio: round(costRatio, 4) } : {}),

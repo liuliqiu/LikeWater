@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
   buildDeterministicReport,
   DispatchDecisionSchema,
@@ -95,6 +96,46 @@ describe("zod schemas", () => {
       latencyMs: [500, 4000],
     });
     expect(TaskEstimateSchema.parse(SAMPLE_ESTIMATE).ranges).toBeUndefined();
+    expect(() =>
+      TaskEstimateSchema.parse({
+        ...SAMPLE_ESTIMATE,
+        ranges: { costUsd: [0.01] },
+      }),
+    ).toThrow();
+    expect(() =>
+      TaskEstimateSchema.parse({
+        ...SAMPLE_ESTIMATE,
+        ranges: { costUsd: [-1, 0.05] },
+      }),
+    ).toThrow();
+  });
+
+  it("converts TaskEstimate ranges to provider-compatible array schema (no tuple items)", () => {
+    const schema = z.toJSONSchema(TaskEstimateSchema) as Record<string, unknown>;
+    const assertCompatible = (node: unknown): void => {
+      if (Array.isArray(node)) {
+        for (const entry of node) assertCompatible(entry);
+        return;
+      }
+      if (typeof node !== "object" || node === null) return;
+      const record = node as Record<string, unknown>;
+      if ("items" in record) expect(Array.isArray(record.items)).toBe(false);
+      expect(record.prefixItems).toBeUndefined();
+      for (const value of Object.values(record)) assertCompatible(value);
+    };
+    assertCompatible(schema);
+    const properties = schema.properties as Record<string, Record<string, unknown>>;
+    const ranges = properties.ranges;
+    expect(ranges?.type).toBe("object");
+    const rangeProps = (ranges?.properties ?? {}) as Record<string, Record<string, unknown>>;
+    for (const key of ["costUsd", "turns", "latencyMs"]) {
+      const range = rangeProps[key] ?? {};
+      expect(range.type).toBe("array");
+      expect(range.minItems).toBe(2);
+      expect(range.maxItems).toBe(2);
+      expect(Array.isArray(range.items)).toBe(false);
+      expect((range.items as { type?: string } | undefined)?.type).toBe("number");
+    }
   });
 
   it("parses DispatchDecision and HarnessSpec", () => {
@@ -321,12 +362,44 @@ describe("trace writer/reader", () => {
 });
 
 describe("deterministic fallback helpers", () => {
-  it("fallbackEstimate marks source fallback and uses defaults", () => {
+  it("fallbackEstimate marks source fallback and uses non-zero rule baselines", () => {
     const estimate = fallbackEstimate(SAMPLE_TASK);
     expect(estimate.difficulty).toBe(3);
     expect(estimate.confidence).toBe(0.2);
     expect(estimate.reasons).toContain("fallback");
+    expect(estimate.reasons).toContain("rule-baseline:code-fix");
     expect(estimate.source).toBe("fallback");
+    expect(estimate.expectedCostUsd).toBeGreaterThan(0);
+    expect(estimate.expectedLatencyMs).toBeGreaterThan(0);
+    expect(estimate.expectedTurns).toBe(6);
+  });
+
+  it("omits cost/latency ratios for fallback estimates even if expected values are zero", () => {
+    const estimate = { ...fallbackEstimate(SAMPLE_TASK), expectedCostUsd: 0, expectedLatencyMs: 0 };
+    const actual = {
+      turns: 2,
+      toolCalls: 1,
+      toolFailures: 0,
+      verificationsPassed: 1,
+      verificationsFailed: 0,
+      escalations: 0,
+      costUsd: 0.02,
+      latencyMs: 5000,
+    };
+    const report = buildDeterministicReport({
+      traceId: "tr",
+      task: SAMPLE_TASK,
+      modelId: "m1",
+      harnessId: "execute-medium@1",
+      outcome: "success",
+      estimate,
+      actual,
+      maxTurns: 8,
+      events: [],
+    });
+    expect(report.calibration.costRatio).toBeUndefined();
+    expect(report.calibration.latencyRatio).toBeUndefined();
+    expect(JSON.stringify(report)).not.toContain("999");
   });
 
   it("buildDeterministicReport applies difficulty and attribution rules", () => {

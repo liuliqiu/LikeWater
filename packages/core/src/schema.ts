@@ -85,7 +85,12 @@ export const DifficultySchema = z.union([
 export const RiskSchema = z.enum(["low", "medium", "high"]);
 export const VerifiabilitySchema = z.enum(["objective", "weak", "none"]);
 
-const NonNegativeRangeSchema = z.tuple([z.number().nonnegative(), z.number().nonnegative()]);
+/**
+ * A closed non-negative [min, max] interval. Encoded as a fixed-size array
+ * (object `items` + minItems/maxItems) rather than a zod tuple: tuple JSON
+ * Schema produces `items: [...]`, which OpenAI-compatible providers reject.
+ */
+const NonNegativeRangeSchema = z.array(z.number().nonnegative()).min(2).max(2);
 
 /** Optional p25-p75 credible intervals for history-calibrated estimates. */
 export const TaskEstimateRangesSchema = z.object({

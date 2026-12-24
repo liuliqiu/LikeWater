@@ -1,5 +1,6 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import { TaskEstimateSchema } from "@likewater/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import type { ModelConfig } from "../src/index.js";
@@ -80,6 +81,28 @@ beforeAll(async () => {
         typeof last?.content === "string" ? last.content : JSON.stringify(last?.content ?? "");
       if (contentText.includes("CALL_TOOL")) {
         replyToolCall(res, "read_file", JSON.stringify({ path: "a.txt" }));
+        return;
+      }
+      if (contentText.includes("ESTIMATE_OBJECT")) {
+        replyText(
+          res,
+          JSON.stringify({
+            difficulty: 3,
+            risk: "medium",
+            verifiability: "objective",
+            expectedTurns: 4,
+            neededCapabilities: ["tools"],
+            expectedCostUsd: 0.01,
+            expectedLatencyMs: 2000,
+            confidence: 0.6,
+            reasons: ["mock estimate"],
+            ranges: {
+              costUsd: [0.005, 0.02],
+              turns: [2, 6],
+              latencyMs: [1000, 3000],
+            },
+          }),
+        );
         return;
       }
       if (contentText.includes("JSON_OBJECT") || body.response_format) {
@@ -200,6 +223,67 @@ describe("AiSdkAdapter against a local mock OpenAI-compatible server", () => {
     );
     expect(result.object).toEqual({ answer: 42, label: "ok" });
     expect(result.response.usage.inputTokens).toBeGreaterThan(0);
+  });
+
+  it("sends a provider-compatible TaskEstimate JSON schema (no tuple items arrays)", async () => {
+    const adapter = new AiSdkAdapter(config(), {
+      LW_MOCK_BASE_URL: baseUrl,
+      LW_MOCK_API_KEY: "local-dummy",
+    });
+    const result = await adapter.generateObject!(
+      {
+        system: "Return JSON.",
+        messages: [{ role: "user", content: "ESTIMATE_OBJECT" }],
+        temperature: 0,
+      },
+      TaskEstimateSchema,
+    );
+    expect(result.object.difficulty).toBe(3);
+    expect(result.object.ranges?.costUsd).toEqual([0.005, 0.02]);
+    expect(result.object.ranges?.turns).toEqual([2, 6]);
+
+    const body = captured[captured.length - 1];
+    const responseFormat = body?.response_format as
+      | { type?: string; json_schema?: { schema?: unknown } }
+      | undefined;
+    expect(responseFormat?.type).toBe("json_schema");
+    const jsonSchema = responseFormat?.json_schema?.schema;
+    expect(jsonSchema).toBeTypeOf("object");
+    expect(jsonSchema).not.toBeNull();
+
+    // Providers reject tuple JSON schemas where `items` is an array.
+    const assertNoTupleItems = (node: unknown): void => {
+      if (Array.isArray(node)) {
+        for (const entry of node) assertNoTupleItems(entry);
+        return;
+      }
+      if (typeof node !== "object" || node === null) return;
+      const record = node as Record<string, unknown>;
+      if ("items" in record) {
+        expect(Array.isArray(record.items)).toBe(false);
+      }
+      expect(record.prefixItems).toBeUndefined();
+      for (const value of Object.values(record)) assertNoTupleItems(value);
+    };
+    assertNoTupleItems(jsonSchema);
+
+    const root = jsonSchema as {
+      type?: string;
+      properties?: Record<string, unknown>;
+    };
+    expect(root.type).toBe("object");
+    const ranges = root.properties?.ranges as
+      | { type?: string; properties?: Record<string, Record<string, unknown>> }
+      | undefined;
+    expect(ranges?.type).toBe("object");
+    for (const key of ["costUsd", "turns", "latencyMs"]) {
+      const range = ranges?.properties?.[key] ?? {};
+      expect(range.type).toBe("array");
+      expect(range.minItems).toBe(2);
+      expect(range.maxItems).toBe(2);
+      expect(Array.isArray(range.items)).toBe(false);
+      expect((range.items as { type?: string } | undefined)?.type).toBe("number");
+    }
   });
 });
 
