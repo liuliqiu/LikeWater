@@ -1,0 +1,21 @@
+{
+  "task": "L25",
+  "traceId": "run-20261224201506-452a74",
+  "outcome": "success",
+  "turns": 42,
+  "tokens": {
+    "input": 3237644,
+    "output": 123226
+  },
+  "costUsd": 1.055622,
+  "latencyMs": 1029524,
+  "preEstimate": {
+    "source": "rules",
+    "difficulty": 5,
+    "expectedTurns": 37,
+    "expectedCostUsd": 1.3386595,
+    "expectedLatencyMs": 876547
+  },
+  "verification": "pnpm build && pnpm -r test (502 passed); biome check clean; tsc pre-existing baseline errors only",
+  "accepted": true
+}

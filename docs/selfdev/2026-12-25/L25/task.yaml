@@ -1,0 +1,32 @@
+id: selfdev-20261225-lw25-model-timeout
+kind: bugfix
+difficulty: 3
+input: |
+  在 LikeWater 实现 GitHub issue #25：模型 adapter 60s 超时可配置/自适应，长上下文不因固定超时反复失败。最多 50 轮；读必要文件后尽快动手；不要全仓 grep/读 docs/selfdev 大文件；grep 限定 path；最后统一验证。预算上限 $1.8。
+
+  先读 `packages/models/src/*`（model adapter / timeoutMs / retry / LW_MODEL_* env）、`packages/core/src/model.ts`、`packages/core/src/runtime.ts`、`packages/models/test` 中 reliability/timeout 测试、README/docs 相关。issue #25 要点：
+  - 现象：长上下文调用超过 60s provider timeout，retry 循环重复同样超时导致 run failed。证据：run-20261219164422-ebb641 turn 20 60s 超时 retry 2 次失败，turn 19 第一次 60s 超时后 retry 总 93.8s 成功（85k input tokens）；run-20261219165753-24989e 类似；共 12 model.retry timeout events / 2 sessions failed。错误 `Model provider "strong-a" timed out after 60000ms (timeoutMs=60000); request aborted.`。
+  - 方案：
+    1. 模型超时可配置/自适应（按模型与上下文大小，或 env/模型配置/LW_MODEL_TIMEOUT_MS 已有？先检查已有实现），长上下文默认更宽或按 token 估算放大；保持显式显式配置优先级。
+    2. 优先 streaming 或 idle-timeout 语义而非硬总 60s（若流式不可用，则至少提高长上下文超时并对超时重试有总时间/成本约束）；避免无进展重复完整超时重试（可降低重试次数/退避/区分第一次超时与大上下文）。
+    3. trace 清晰记录每次 attempt/timeout 细节（timeoutMs、attempt、elapsedMs、是否 retry/成功、context tokens 等），可区分慢生成 vs provider 错误。
+    4. 测试：长上下文估算提高超时/配置覆盖生效、retry 循环不在同一总预算内无限重复、attempt/timeout trace 字段、普通快速调用不变；用 fake fetch/timer/mock 不真实等待几十秒；现有 490 tests 全绿。
+  文档 README/docs 更新超时/重试配置说明。最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿。完成后列出改动文件 + 测试数。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.8
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

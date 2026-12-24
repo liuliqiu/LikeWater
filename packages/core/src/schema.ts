@@ -389,6 +389,36 @@ export const TraceEventSchema = z.discriminatedUnion("type", [
     reason: z.string(),
     statusCode: z.number().int().optional(),
     stage: z.string().optional(),
+    /** Normalized error code (timeout, rate_limited, server_error, ...). */
+    code: z.string().optional(),
+    /** Timeout used for the failed attempt (ms). */
+    timeoutMs: z.number().int().positive().optional(),
+    /** Timeout that will be used for the next attempt (ms, escalated after timeout). */
+    nextTimeoutMs: z.number().int().positive().optional(),
+    /** Wall-clock duration of the failed attempt (ms). */
+    elapsedMs: z.number().nonnegative().optional(),
+    /** Estimated context tokens for the request. */
+    contextTokens: z.number().int().nonnegative().optional(),
+  }),
+  z.object({
+    ...traceBase,
+    type: z.literal("model.attempt"),
+    modelId: z.string(),
+    attempt: z.number().int().positive(),
+    timeoutMs: z.number().int().positive(),
+    elapsedMs: z.number().nonnegative(),
+    contextTokens: z.number().int().nonnegative(),
+    timeoutAdaptive: z.boolean(),
+    outcome: z.enum(["success", "error"]),
+    code: z.string().optional(),
+    statusCode: z.number().int().optional(),
+    retryable: z.boolean().optional(),
+    timeoutStage: z.enum(["total", "connect"]).optional(),
+    error: z.string().optional(),
+    retryPlanned: z.boolean().optional(),
+    nextTimeoutMs: z.number().int().positive().optional(),
+    stopReason: z.enum(["max-attempts", "non-retryable", "call-budget"]).optional(),
+    stage: z.string().optional(),
   }),
   z.object({
     ...traceBase,
@@ -407,6 +437,12 @@ export const TraceEventSchema = z.discriminatedUnion("type", [
     attempts: z.number().int().positive().optional(),
     /** Number of retries before the successful call (attempts - 1). */
     retries: z.number().int().nonnegative().optional(),
+    /** Per-attempt timeout used for the successful attempt (ms). */
+    timeoutMs: z.number().int().positive().optional(),
+    /** True when timeoutMs was widened because of long context. */
+    timeoutAdaptive: z.boolean().optional(),
+    /** Estimated context tokens for the request. */
+    contextTokens: z.number().int().nonnegative().optional(),
     /** Effective pricing provenance used for this call (optional for legacy traces). */
     pricing: PricingMetadataSchema.optional(),
   }),
@@ -620,6 +656,7 @@ export const TRACE_EVENT_TYPES: TraceEventType[] = [
   "harness.loaded",
   "turn.started",
   "model.retry",
+  "model.attempt",
   "model.called",
   "tool.called",
   "tool.rejected",

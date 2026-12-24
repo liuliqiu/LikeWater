@@ -6,9 +6,14 @@ import {
   abortableSleep,
   CircuitBreaker,
   CircuitBreakerRegistry,
+  computeAdaptiveTimeoutMs,
   computeBackoffDelayMs,
+  computeTimeoutRetryMs,
+  DEFAULT_ADAPTIVE_TIMEOUT_THRESHOLD_TOKENS,
+  DEFAULT_TIMEOUT_MS,
   ModelHttpError,
   parseRetryAfterMs,
+  resolveCallTimeoutMs,
   translateModelError,
 } from "../src/index.js";
 
@@ -382,5 +387,311 @@ describe("circuit breaker", () => {
     const third = makeAdapter([okResponse("back")], { config, registry });
     const response = await third.adapter.call(REQ);
     expect(response.text).toBe("back");
+  });
+});
+
+describe("adaptive model timeout", () => {
+  it("keeps the base timeout for short/ordinary contexts", () => {
+    const resolved = resolveCallTimeoutMs({
+      contextTokens: 1000,
+      baseTimeoutMs: DEFAULT_TIMEOUT_MS,
+      adaptive: true,
+    });
+    expect(resolved.timeoutMs).toBe(DEFAULT_TIMEOUT_MS);
+    expect(resolved.adaptive).toBe(false);
+    expect(
+      computeAdaptiveTimeoutMs({
+        contextTokens: DEFAULT_ADAPTIVE_TIMEOUT_THRESHOLD_TOKENS,
+        baseTimeoutMs: DEFAULT_TIMEOUT_MS,
+      }),
+    ).toBe(DEFAULT_TIMEOUT_MS);
+  });
+
+  it("widens the timeout for long contexts proportional to token estimate and caps it", () => {
+    // 85k input tokens: ~2.65x of the 60s base.
+    const long = resolveCallTimeoutMs({
+      contextTokens: 85_000,
+      baseTimeoutMs: 60_000,
+      adaptive: true,
+    });
+    expect(long.adaptive).toBe(true);
+    expect(long.timeoutMs).toBeGreaterThan(150_000);
+    expect(long.timeoutMs).toBeLessThan(180_000);
+    // Capped at maxMultiplier (4x default).
+    const huge = computeAdaptiveTimeoutMs({
+      contextTokens: 1_000_000,
+      baseTimeoutMs: 60_000,
+    });
+    expect(huge).toBe(240_000);
+    // Disabled adaptive falls back to the base timeout.
+    expect(
+      resolveCallTimeoutMs({
+        contextTokens: 200_000,
+        baseTimeoutMs: 60_000,
+        adaptive: false,
+      }).timeoutMs,
+    ).toBe(60_000);
+  });
+
+  it("honors explicit timeout config/env over adaptive scaling unless explicitly enabled", () => {
+    const explicit = resolveCallTimeoutMs({
+      contextTokens: 200_000,
+      baseTimeoutMs: 60_000,
+      explicitTimeoutMs: 45_000,
+    });
+    expect(explicit).toEqual({ timeoutMs: 45_000, adaptive: false, contextTokens: 200_000 });
+    const explicitAdaptive = resolveCallTimeoutMs({
+      contextTokens: 200_000,
+      explicitTimeoutMs: 30_000,
+      adaptive: true,
+    });
+    expect(explicitAdaptive.timeoutMs).toBe(120_000);
+    expect(explicitAdaptive.adaptive).toBe(true);
+    // Retry escalation multiplies but respects the cap.
+    expect(computeTimeoutRetryMs(60_000, 240_000)).toBe(90_000);
+    expect(computeTimeoutRetryMs(200_000, 240_000)).toBe(240_000);
+  });
+
+  it("long-context call is not aborted at the fixed 60s default and reports the widened timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const hanging: FetchImpl = (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
+      const { adapter, fetchMock } = makeAdapter([hanging], {
+        config: { retryMaxAttempts: 1 },
+      });
+      // ~85k estimated tokens (chars/4).
+      const longReq = {
+        system: "You are a model.",
+        messages: [{ role: "user" as const, content: "x".repeat(340_000) }],
+        temperature: 0,
+      };
+      const attempts: Array<{
+        attempt: number;
+        timeoutMs: number;
+        timeoutAdaptive: boolean;
+        contextTokens: number;
+        timeoutStage?: string;
+      }> = [];
+      let settled = false;
+      const call = adapter
+        .call(longReq, undefined, { onAttempt: (info) => attempts.push(info) })
+        .catch((error) => error)
+        .finally(() => {
+          settled = true;
+        });
+      await vi.advanceTimersByTimeAsync(60_001);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(120_000);
+      const error = (await call) as ModelHttpErrorType;
+      expect(error.code).toBe("timeout");
+      expect(error.message).toMatch(/timed out after \d+ms/);
+      const usedMs = Number(/timed out after (\d+)ms/.exec(error.message)?.[1]);
+      expect(usedMs).toBeGreaterThan(60_000);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(attempts).toHaveLength(1);
+      expect(attempts[0]?.timeoutAdaptive).toBe(true);
+      expect(attempts[0]?.contextTokens).toBeGreaterThan(80_000);
+      expect(attempts[0]?.timeoutStage).toBe("total");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("explicit LW_MODEL_TIMEOUT_MS overrides adaptive scaling for long contexts", async () => {
+    vi.useFakeTimers();
+    try {
+      const hanging: FetchImpl = (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
+      const { adapter } = makeAdapter([hanging], {
+        config: { retryMaxAttempts: 1 },
+        env: { ...ENV, LW_MODEL_TIMEOUT_MS: "5000" },
+      });
+      const longReq = {
+        messages: [{ role: "user" as const, content: "x".repeat(340_000) }],
+      };
+      let settled = false;
+      const call = adapter.call(longReq).finally(() => {
+        settled = true;
+      });
+      const expectation = expect(call).rejects.toMatchObject({
+        code: "timeout",
+        message: expect.stringMatching(/timed out after 5000ms/),
+      });
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1001);
+      await expectation;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("fast ordinary call is unchanged: single attempt, base timeout, no adaptive flag", async () => {
+    const { adapter, fetchMock } = makeAdapter([okResponse("quick")]);
+    const attempts: Array<{ timeoutMs: number; timeoutAdaptive: boolean; outcome: string }> = [];
+    const response = await adapter.call(REQ, undefined, {
+      onAttempt: (info) => attempts.push(info),
+    });
+    expect(response.text).toBe("quick");
+    expect(response.attempts).toBe(1);
+    expect(response.timeoutMs).toBe(DEFAULT_TIMEOUT_MS);
+    expect(response.timeoutAdaptive).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]?.timeoutMs).toBe(DEFAULT_TIMEOUT_MS);
+    expect(attempts[0]?.timeoutAdaptive).toBe(false);
+    expect(attempts[0]?.outcome).toBe("success");
+  });
+});
+
+describe("timeout retry budget and attempt tracing", () => {
+  it("escalates the timeout on retry after a timeout and reports attempt details", async () => {
+    const hanging: FetchImpl = (_input, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          reject(new DOMException("Aborted", "AbortError"));
+        });
+      });
+    const { adapter, fetchMock, sleeps } = makeAdapter([hanging], {
+      config: { timeoutMs: 25, retryMaxAttempts: 2, adaptiveTimeout: true },
+      env: { ...ENV, LW_MODEL_RETRY_BASE_DELAY_MS: "1" },
+    });
+    const attempts: Array<{
+      attempt: number;
+      timeoutMs: number;
+      nextTimeoutMs?: number;
+      code?: string;
+      stopReason?: string;
+      retryPlanned?: boolean;
+      elapsedMs: number;
+    }> = [];
+    const retries: Array<{
+      attempt: number;
+      code?: string;
+      timeoutMs?: number;
+      nextTimeoutMs?: number;
+      elapsedMs?: number;
+      contextTokens?: number;
+    }> = [];
+    await expect(
+      adapter.call(REQ, undefined, {
+        onAttempt: (info) => attempts.push(info),
+        onRetry: (info) => retries.push(info),
+      }),
+    ).rejects.toMatchObject({ code: "timeout", attempts: 2 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(sleeps).toHaveLength(1);
+    expect(attempts).toHaveLength(2);
+    expect(attempts[0]?.attempt).toBe(1);
+    expect(attempts[0]?.timeoutMs).toBe(25);
+    expect(attempts[0]?.code).toBe("timeout");
+    expect(attempts[0]?.retryPlanned).toBe(true);
+    const escalated = attempts[0]?.nextTimeoutMs;
+    expect(escalated).toBeGreaterThan(25);
+    expect(attempts[1]?.timeoutMs).toBe(escalated);
+    expect(attempts[1]?.stopReason).toBe("max-attempts");
+    expect(retries).toHaveLength(1);
+    expect(retries[0]).toMatchObject({ attempt: 1, code: "timeout", timeoutMs: 25 });
+    expect(retries[0]?.nextTimeoutMs).toBe(escalated);
+    expect(retries[0]?.elapsedMs).toBeGreaterThanOrEqual(0);
+    expect(retries[0]?.contextTokens).toBeGreaterThan(0);
+  });
+
+  it("stops retrying timeouts once the total per-call duration budget is exhausted", async () => {
+    const hanging: FetchImpl = (_input, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          reject(new DOMException("Aborted", "AbortError"));
+        });
+      });
+    const { adapter, fetchMock, sleeps } = makeAdapter([hanging], {
+      config: {
+        timeoutMs: 20,
+        retryMaxAttempts: 5,
+        maxCallDurationMs: 30,
+      },
+      env: { ...ENV, LW_MODEL_RETRY_BASE_DELAY_MS: "50" },
+    });
+    const attempts: Array<{
+      attempt: number;
+      stopReason?: string;
+      retryPlanned?: boolean;
+      elapsedMs: number;
+    }> = [];
+    const started = Date.now();
+    await expect(
+      adapter.call(REQ, undefined, { onAttempt: (info) => attempts.push(info) }),
+    ).rejects.toMatchObject({ code: "timeout", attempts: 1 });
+    expect(Date.now() - started).toBeLessThan(2000);
+    // Would have retried 4 more times without the per-call budget cap.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(sleeps).toHaveLength(0);
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]?.retryPlanned).toBeUndefined();
+    expect(attempts[0]?.stopReason).toBe("call-budget");
+  });
+
+  it("caps the next attempt timeout by the remaining call budget", async () => {
+    const hanging: FetchImpl = (_input, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          reject(new DOMException("Aborted", "AbortError"));
+        });
+      });
+    const { adapter, fetchMock } = makeAdapter([hanging], {
+      config: {
+        timeoutMs: 25,
+        adaptiveTimeout: true,
+        retryMaxAttempts: 3,
+        maxCallDurationMs: 120,
+      },
+      env: { ...ENV, LW_MODEL_RETRY_BASE_DELAY_MS: "1" },
+    });
+    const attempts: Array<{ attempt: number; timeoutMs: number; nextTimeoutMs?: number }> = [];
+    const started = Date.now();
+    await expect(
+      adapter.call(REQ, undefined, { onAttempt: (info) => attempts.push(info) }),
+    ).rejects.toMatchObject({ code: "timeout" });
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(3);
+    expect(attempts.length).toBeLessThanOrEqual(3);
+    for (const info of attempts) {
+      expect(info.timeoutMs).toBeLessThanOrEqual(120);
+    }
+    if (attempts.length > 1) {
+      expect(attempts[0]?.nextTimeoutMs).toBeLessThanOrEqual(120);
+    }
+  });
+
+  it("does not retry non-timeout 429 beyond backoff policy and marks onAttempt as non-retryable on failure", async () => {
+    const { adapter, fetchMock } = makeAdapter([errorResponse(401)]);
+    const attempts: Array<{
+      outcome: string;
+      code?: string;
+      statusCode?: number;
+      retryable?: boolean;
+      stopReason?: string;
+    }> = [];
+    await expect(
+      adapter.call(REQ, undefined, { onAttempt: (info) => attempts.push(info) }),
+    ).rejects.toMatchObject({ statusCode: 401 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]).toMatchObject({
+      outcome: "error",
+      code: "unauthorized",
+      statusCode: 401,
+      retryable: false,
+      stopReason: "non-retryable",
+    });
   });
 });

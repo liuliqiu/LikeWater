@@ -9,6 +9,14 @@ export const DEFAULT_RETRY_MAX_DELAY_MS = 8000;
 export const DEFAULT_TIMEOUT_MS = 60_000;
 export const DEFAULT_CIRCUIT_FAILURE_THRESHOLD = 3;
 export const DEFAULT_CIRCUIT_COOLDOWN_MS = 30_000;
+/** Context size (estimated input tokens) at or below which the base timeout is used. */
+export const DEFAULT_ADAPTIVE_TIMEOUT_THRESHOLD_TOKENS = 32_000;
+/** Maximum factor applied to the base timeout for very long contexts. */
+export const DEFAULT_ADAPTIVE_TIMEOUT_MAX_MULTIPLIER = 4;
+/** Total wall-clock budget (ms) across all attempts + backoff for one model call. */
+export const DEFAULT_MAX_CALL_DURATION_MS = 600_000;
+/** Timeout escalation factor used when retrying after a timeout (slow generation). */
+export const DEFAULT_TIMEOUT_RETRY_MULTIPLIER = 1.5;
 
 export type ModelErrorCode =
   | "unauthorized"
@@ -578,4 +586,84 @@ export function envInt(
   const parsed = Number(raw);
   if (!Number.isInteger(parsed) || parsed < min) return undefined;
   return parsed;
+}
+
+export function envBool(env: NodeJS.ProcessEnv | undefined, name: string): boolean | undefined {
+  const raw = env?.[name]?.trim().toLowerCase();
+  if (!raw) return undefined;
+  if (raw === "1" || raw === "true" || raw === "yes" || raw === "on") return true;
+  if (raw === "0" || raw === "false" || raw === "no" || raw === "off") return false;
+  return undefined;
+}
+
+export interface AdaptiveTimeoutOptions {
+  /** Estimated input tokens for the request (system + tools + messages). */
+  contextTokens: number;
+  /** Base timeout applied to normal-sized contexts (default 60000ms). */
+  baseTimeoutMs?: number;
+  /** Context size at or below which the base timeout is used. */
+  thresholdTokens?: number;
+  /** Maximum multiplier applied to the base timeout for long contexts. */
+  maxMultiplier?: number;
+  /** Explicit per-attempt timeout (config or LW_MODEL_TIMEOUT_MS); always wins. */
+  explicitTimeoutMs?: number;
+  /** Set false to disable adaptive scaling (explicit fixed base timeout). */
+  adaptive?: boolean;
+}
+
+export interface ResolvedCallTimeout {
+  timeoutMs: number;
+  /** True when the timeout was raised above the base because of long context. */
+  adaptive: boolean;
+  contextTokens: number;
+}
+
+/** Scale the base timeout up for long-context requests, bounded by maxMultiplier. */
+export function computeAdaptiveTimeoutMs(options: {
+  contextTokens: number;
+  baseTimeoutMs?: number;
+  thresholdTokens?: number;
+  maxMultiplier?: number;
+}): number {
+  const base = options.baseTimeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const threshold = options.thresholdTokens ?? DEFAULT_ADAPTIVE_TIMEOUT_THRESHOLD_TOKENS;
+  const maxMultiplier = options.maxMultiplier ?? DEFAULT_ADAPTIVE_TIMEOUT_MAX_MULTIPLIER;
+  const tokens = Math.max(0, options.contextTokens);
+  if (base <= 0 || threshold <= 0 || tokens <= threshold) return base;
+  const multiplier = Math.min(maxMultiplier, tokens / threshold);
+  return Math.max(base, Math.ceil(base * multiplier));
+}
+
+/**
+ * Resolve the per-attempt timeout for a model call. Explicit config/env
+ * timeout always wins; otherwise (adaptive enabled by default) long-context
+ * requests get a proportionally wider timeout so 85k-token generations are not
+ * aborted at a fixed 60s.
+ */
+export function resolveCallTimeoutMs(options: AdaptiveTimeoutOptions): ResolvedCallTimeout {
+  const contextTokens = Math.max(0, Math.round(options.contextTokens));
+  const base = options.baseTimeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const explicit = options.explicitTimeoutMs;
+  // An explicit timeout (model config or LW_MODEL_TIMEOUT_MS) is used as-is
+  // unless adaptive scaling was explicitly enabled on top of it.
+  if (explicit !== undefined && options.adaptive !== true) {
+    return { timeoutMs: explicit, adaptive: false, contextTokens };
+  }
+  const effectiveBase = explicit ?? base;
+  if (options.adaptive === false) {
+    return { timeoutMs: effectiveBase, adaptive: false, contextTokens };
+  }
+  const timeoutMs = computeAdaptiveTimeoutMs({
+    contextTokens,
+    baseTimeoutMs: effectiveBase,
+    ...(options.thresholdTokens !== undefined ? { thresholdTokens: options.thresholdTokens } : {}),
+    ...(options.maxMultiplier !== undefined ? { maxMultiplier: options.maxMultiplier } : {}),
+  });
+  return { timeoutMs, adaptive: timeoutMs > effectiveBase, contextTokens };
+}
+
+/** Timeout for a retry after a timeout failure (slow generation gets more room). */
+export function computeTimeoutRetryMs(previousTimeoutMs: number, maxTimeoutMs: number): number {
+  const escalated = Math.round(previousTimeoutMs * DEFAULT_TIMEOUT_RETRY_MULTIPLIER);
+  return Math.max(previousTimeoutMs, Math.min(maxTimeoutMs, escalated));
 }
