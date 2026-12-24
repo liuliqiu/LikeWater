@@ -875,7 +875,7 @@ data/ traces/ runs/ results/         # 运行产物（gitignore）
 ### 数据与产物
 
 - trace：`traces/<YYYY-MM-DD>/<traceId>.jsonl`（JSONL 事件，含 5 种 context 事件）
-- 运行工作区：`runs/<traceId>/workspace/`（默认 `copy` 模式）；`inPlace`/ACP 模式直接在真实 cwd 上运行，仅创建运行记录 `runs/<traceId>/`（`session.json`、trace、report），不复制 workspace；隐藏测试只在模型结束后由 verifier 从 taskset 源目录读入临时目录执行并清理
+- 运行工作区：`runs/<traceId>/workspace/`（默认 `copy` 模式）；`inPlace`/ACP 模式直接在真实 cwd 上运行，仅创建运行记录 `runs/<traceId>/`（`session.json`、trace、report、`verification.log`），不复制 workspace；隐藏测试只在模型结束后由 verifier 从 taskset 源目录读入临时目录执行并清理；staging 副本排除依赖/缓存目录（`node_modules`、`.venv`、`__pycache__`、`.pytest_cache`、`.vitest`、`coverage` 等，见 `STAGING_EXCLUDE_DIRS`），command verifier 完整输出写入 `runs/<traceId>/verification.log`，失败 detail 保留 head+tail 并优先提取错误行
 - 会话：`<LW_HOME or ~/.likewater>/sessions/<id>/`（`session.json`、`trace.jsonl`、`summary.md`、`report.json`、`workspace/`、后台 `status.json`/`result.json`/`run.log`、`btw.jsonl`；ACP in-place 会话无 `workspace/` 快照，`workspaceDir` 指向真实 cwd）
 - 复盘/估计对照：`data/reports.jsonl`、`data/estimates.jsonl`
 - 评分/校准缓存：`data/scores/models.json`、`data/calibration.json`（均可从 reports.jsonl 重算）

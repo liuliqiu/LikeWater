@@ -264,6 +264,8 @@ export const ExecutionReportSchema = z.object({
   thoroughReasons: z.array(z.string()).optional(),
   /** Effective pricing provenance used for this run's cost accounting. */
   pricing: PricingMetadataSchema.optional(),
+  /** Paths to full verifier logs saved for this run's command verifiers. */
+  verificationLogs: z.array(z.string()).optional(),
   /** Present when the run stopped early on a resumable pause (e.g. maxTurns exhausted). */
   pauseReason: PauseReasonSchema.optional(),
 });
@@ -403,6 +405,8 @@ export const TraceEventSchema = z.discriminatedUnion("type", [
         type: z.string(),
         pass: z.boolean(),
         detail: z.string().optional(),
+        /** Full verifier log file path (relative to run dir or absolute), if saved. */
+        logPath: z.string().optional(),
       }),
     ),
   }),

@@ -143,6 +143,11 @@ export function formatReportSummary(
     `- verifications: passed=${act.verificationsPassed} failed=${act.verificationsFailed}`,
   );
   lines.push(`- escalations: ${act.escalations}`);
+  if (report.verificationLogs && report.verificationLogs.length > 0) {
+    for (const logPath of report.verificationLogs) {
+      lines.push(`- verificationLog: ${logPath}`);
+    }
+  }
   if (extra.tokens) {
     const total = extra.tokens.total ?? extra.tokens.input + extra.tokens.output;
     lines.push(

@@ -1,0 +1,32 @@
+id: selfdev-20261225-lw30-verifier-detail-staging
+kind: bugfix
+difficulty: 3
+input: |
+  在 LikeWater 实现 GitHub issue #30：verifier 失败详情保留 tail/错误行、完整日志存文件、staging 排除依赖/缓存目录。最多 50 轮；读必要文件后尽快动手；不要全仓 grep/读 docs/selfdev 大文件；grep 限定 path；最后统一验证。预算上限 $1.8。
+
+  先读 `packages/core/src/verifier.ts`（truncate(output, 600)）、`packages/core/src/runtime.ts`（verify / copyDirIfExists / stagingWorkspace / tmp lw-verify）、`packages/core/src/report*.ts`、相关测试（grep verifier/staging 限定 packages/core/test）。issue #30 要点：
+  - 现象：run-20261221181818-62be21 workspace 435 passed，但最终 verifier 在 /tmp staging copy 失败；失败 detail 截断到前 600 字符只显示 pnpm 警告，实际错误看不到；同时 staging 复制整个 workspace 包含 node_modules/caches，导致 pnpm store-location 重建/假失败。
+  - 方案：
+    1. 失败 detail 不再只保留 head 600：保留 head+tail、优先保留 FAIL/Error/AssertionError/实际失败命令行，或结构化摘要；总长度可控（例如 head 300 + tail 1000 或可配置），加入 truncation 标记说明中间省略；无输出仍清晰。
+    2. 将 verifier 完整 stdout/stderr 保存到 run 目录文件（如 verification.log 或 verify-<name>.log），report/trace 的 verification.result 引用该相对/绝对路径并保留摘要/detail；失败时可追溯完整输出。
+    3. staging 复制排除依赖/缓存目录：node_modules、.venv、.pytest_cache、.mypy_cache、.ruff_cache、__pycache__、.vitest、coverage、dist?（注意 dist 可能需要或重新 build；至少排除依赖/store 缓存，保留源码与 lockfile；确保 verifier 命令在 staging 可重新安装/构建，不破坏现有测试/真实任务）；如适用保留 package manager store 或改用硬链接/复制策略；提供显式排除列表可配置/常量。
+    4. 新增回归测试：命令输出长 warning + 末尾 FAIL/error 时 detail 保留关键错误行并标注省略；完整输出写入日志文件且 report/trace 可引用；staging 不复制 node_modules/.venv/caches（用假目录/文件断言）且不因 store 状态造成假失败；现有测试全绿。
+  文档 README/docs 如描述 verifier/staging 则同步。最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿。完成后列出改动文件 + 测试数。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.8
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace
