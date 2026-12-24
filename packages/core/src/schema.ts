@@ -245,6 +245,58 @@ export const PricingMetadataSchema = z.object({
 });
 export type PricingMetadata = z.infer<typeof PricingMetadataSchema>;
 
+/** Cause of a single-call cost overshoot (cost before the call vs budget limit). */
+export const OvershootCauseSchema = z.enum([
+  "single-call",
+  "pre-call-estimate-rejected",
+  "cumulative",
+]);
+export type OvershootCause = z.infer<typeof OvershootCauseSchema>;
+
+export const BudgetStopInfoSchema = z.object({
+  kind: z.enum(["cost", "turns", "latency"]),
+  limit: z.number(),
+  actual: z.number(),
+  /** True when one model call pushed spend from within budget to over budget. */
+  singleCallOvershoot: z.boolean(),
+  overshootCause: OvershootCauseSchema.optional(),
+  /** Cost spent immediately before the overshooting call (when attributable). */
+  priorCostUsd: z.number().nonnegative().optional(),
+  /** Pre-call estimate produced before the overshooting call, if any. */
+  estimatedCallCostUsd: z.number().nonnegative().optional(),
+  overshootUsd: z.number().nonnegative().optional(),
+  overshootRatio: z.number().nonnegative().optional(),
+  /** Highest budget warning threshold (0.8 / 0.9) injected before stopping. */
+  warningThreshold: z.number().optional(),
+  /** True when a final wrap-up turn (or shrink attempt) was used before stopping. */
+  wrapUpTurnUsed: z.boolean().optional(),
+  /** True when no model/tool call was made after the budget stop. */
+  stoppedModelCalls: z.boolean().optional(),
+});
+export type BudgetStopInfo = z.infer<typeof BudgetStopInfoSchema>;
+
+export const PartialResultSchema = z.object({
+  reason: z.literal("budget"),
+  /** Events observed before the stop, by category (deterministic summary). */
+  toolCalls: z.number().int().nonnegative(),
+  toolFailures: z.number().int().nonnegative(),
+  toolNames: z.array(z.string()),
+  filesTouched: z.array(z.string()),
+  lastToolOutput: z.string().optional(),
+  lastAssistantText: z.string().optional(),
+  verifications: z.array(z.object({ pass: z.boolean(), detail: z.string().optional() })),
+  /** Completed work markers seen in the trace (model text / tool successes). */
+  completed: z.array(z.string()),
+  /** Verification status summary ("passed" | "failed" | "not-run"). */
+  verificationStatus: z.enum(["passed", "failed", "not-run"]),
+  /** Unfinished work markers (unverified assistant output / pending errors). */
+  unfinished: z.array(z.string()),
+  turns: z.number().int().nonnegative(),
+  costUsd: z.number().nonnegative(),
+  maxTurns: z.number().int().nonnegative(),
+});
+export type PartialResult = z.infer<typeof PartialResultSchema>;
+
 export const ExecutionReportSchema = z.object({
   traceId: z.string(),
   taskId: z.string(),
@@ -268,6 +320,14 @@ export const ExecutionReportSchema = z.object({
   verificationLogs: z.array(z.string()).optional(),
   /** Present when the run stopped early on a resumable pause (e.g. maxTurns exhausted). */
   pauseReason: PauseReasonSchema.optional(),
+  /**
+   * Present when a cost budget stopped the run: records whether the overshoot
+   * was caused by a single model call (pre-call estimate could not prevent it)
+   * and how much warning/wrap-up the runtime injected before stopping.
+   */
+  budgetStop: BudgetStopInfoSchema.optional(),
+  /** Partial results collected when the run stopped on a budget before finishing. */
+  partial: PartialResultSchema.optional(),
 });
 export type ExecutionReport = z.infer<typeof ExecutionReportSchema>;
 
@@ -423,6 +483,59 @@ export const TraceEventSchema = z.discriminatedUnion("type", [
     kind: z.enum(["cost", "turns", "latency"]),
     limit: z.number(),
     actual: z.number(),
+    /** Pre-call estimate fields (present when the stop involved cost estimation). */
+    estimatedCallCostUsd: z.number().nonnegative().optional(),
+    estimatedInputTokens: z.number().int().nonnegative().optional(),
+    stage: z.enum(["pre-call", "post-call", "pre-turn"]).optional(),
+    /** True when a single call moved spend from within budget to over budget. */
+    singleCallOvershoot: z.boolean().optional(),
+    priorCostUsd: z.number().nonnegative().optional(),
+  }),
+  z.object({
+    ...traceBase,
+    type: z.literal("budget.estimated"),
+    modelId: z.string(),
+    spentUsd: z.number().nonnegative(),
+    limitUsd: z.number().nonnegative(),
+    remainingUsd: z.number(),
+    ratio: z.number(),
+    inputTokens: z.number().int().nonnegative(),
+    outputTokens: z.number().int().nonnegative(),
+    estimatedCostUsd: z.number().nonnegative().optional(),
+    action: z.enum(["proceed", "wrap-up", "shrink", "stop"]),
+    warningThreshold: z.number().optional(),
+    wrapUp: z.boolean(),
+    contextShrunk: z.boolean().optional(),
+  }),
+  z.object({
+    ...traceBase,
+    type: z.literal("budget.warning"),
+    modelId: z.string(),
+    threshold: z.number(),
+    spentUsd: z.number().nonnegative(),
+    limitUsd: z.number().nonnegative(),
+    remainingUsd: z.number(),
+    message: z.string(),
+  }),
+  z.object({
+    ...traceBase,
+    type: z.literal("budget.wrapup"),
+    modelId: z.string(),
+    spentUsd: z.number().nonnegative(),
+    limitUsd: z.number().nonnegative(),
+    remainingUsd: z.number(),
+    estimatedCallCostUsd: z.number().nonnegative().optional(),
+    contextShrunk: z.boolean().optional(),
+    toolsDisabled: z.boolean(),
+    message: z.string(),
+  }),
+  z.object({
+    ...traceBase,
+    type: z.literal("budget.report"),
+    reason: z.literal("budget"),
+    attribution: z.string().optional(),
+    singleCallOvershoot: z.boolean().optional(),
+    partial: z.boolean(),
   }),
   z.object({
     ...traceBase,
@@ -513,6 +626,10 @@ export const TRACE_EVENT_TYPES: TraceEventType[] = [
   "verification.result",
   "escalated",
   "budget.exceeded",
+  "budget.estimated",
+  "budget.warning",
+  "budget.wrapup",
+  "budget.report",
   "context.checked",
   "context.compacted",
   "context.queried",

@@ -133,7 +133,15 @@ export function summarizeTrace(events: TraceEvent[]): string {
         case "escalated":
           return `${base} ${event.fromModelId}→${event.toModelId}: ${event.reason}`;
         case "budget.exceeded":
-          return `${base} ${event.kind} actual=${event.actual} limit=${event.limit}`;
+          return `${base} ${event.kind} actual=${event.actual} limit=${event.limit}${event.stage ? ` stage=${event.stage}` : ""}${event.singleCallOvershoot ? " singleCallOvershoot=true" : ""}${event.estimatedCallCostUsd !== undefined ? ` estimated=${event.estimatedCallCostUsd}` : ""}`;
+        case "budget.estimated":
+          return `${base} model=${event.modelId} spent=${event.spentUsd} limit=${event.limitUsd} ratio=${event.ratio} est=${event.estimatedCostUsd ?? "n/a"} action=${event.action}${event.warningThreshold !== undefined ? ` warning=${event.warningThreshold}` : ""}${event.wrapUp ? " wrapUp=true" : ""}`;
+        case "budget.warning":
+          return `${base} model=${event.modelId} threshold=${event.threshold} spent=${event.spentUsd} limit=${event.limitUsd} remaining=${event.remainingUsd}`;
+        case "budget.wrapup":
+          return `${base} model=${event.modelId} spent=${event.spentUsd} limit=${event.limitUsd} remaining=${event.remainingUsd} toolsDisabled=${event.toolsDisabled}`;
+        case "budget.report":
+          return `${base} reason=${event.reason} partial=${event.partial}${event.singleCallOvershoot ? " singleCallOvershoot=true" : ""}`;
         case "context.checked":
           return `${base} ratio=${event.ratio} threshold=${event.threshold} probability=${event.probability} rolled=${event.rolled} paybackOk=${event.paybackOk}${event.cacheHitRatio !== undefined ? ` d=${event.cacheHitRatio}` : ""}${event.cacheWritePremium !== undefined ? ` w=${event.cacheWritePremium}` : ""}${event.reason ? ` reason=${event.reason}` : ""}`;
         case "context.compacted":

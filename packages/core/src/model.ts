@@ -43,6 +43,12 @@ export interface PricingUsageMetadata {
   nightDiscountFactor: number;
 }
 
+/** Effective per-token pricing hint used for pre-call budget estimation. */
+export interface ModelPricingHint {
+  costPerMTok: { in: number; out: number };
+  version?: string;
+}
+
 export interface ModelUsage {
   inputTokens: number;
   outputTokens: number;
