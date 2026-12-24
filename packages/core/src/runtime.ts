@@ -1211,6 +1211,32 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
             | "fallback"
             | "unavailable"
             | undefined;
+          const rawTruncation =
+            result.meta && typeof result.meta === "object"
+              ? (result.meta as Record<string, unknown>)
+              : undefined;
+          const truncation =
+            rawTruncation && typeof rawTruncation.truncated === "boolean"
+              ? {
+                  truncated: rawTruncation.truncated,
+                  ...(typeof rawTruncation.originalSize === "number"
+                    ? { originalSize: rawTruncation.originalSize }
+                    : {}),
+                  ...(typeof rawTruncation.shownSize === "number"
+                    ? { shownSize: rawTruncation.shownSize }
+                    : {}),
+                  ...(rawTruncation.lineTruncated === true ? { lineTruncated: true } : {}),
+                  ...(Array.isArray(rawTruncation.skippedFiles)
+                    ? {
+                        skippedFiles: rawTruncation.skippedFiles as Array<{
+                          path: string;
+                          reason: string;
+                          sizeBytes?: number;
+                        }>,
+                      }
+                    : {}),
+                }
+              : undefined;
           const outputSummary = summarizeToolOutput(result.output);
           trace.emit({
             type: "tool.called",
@@ -1223,6 +1249,7 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
             toolCallId: call.id,
             sideEffect,
             ...(isolation ? { isolation } : {}),
+            ...(truncation ? { truncation } : {}),
           });
           messages.push({
             role: "tool",

@@ -352,6 +352,9 @@ describe("likewater TUI (piped stdin)", () => {
     expect(auto.status, auto.stderr).toBe(0);
     expect(auto.stdout).not.toContain("Approve ");
     expect(auto.stdout).toContain("✓ write_file");
+    const autoSession = fs
+      .readdirSync(path.join(lwHome, "sessions"))
+      .find((id) => id !== deniedSession && id !== acceptedSession)!;
 
     // --task-auto skips the task-level prompt but still asks per tool (deny path).
     const taskAutoDenied = await run("task auto denied\nn\n/quit\n", {
@@ -364,7 +367,7 @@ describe("likewater TUI (piped stdin)", () => {
     expect(taskAutoDenied.stdout).toContain("rejected: user-denied");
     const taskAutoDeniedSession = fs
       .readdirSync(path.join(lwHome, "sessions"))
-      .find((id) => id !== deniedSession && id !== acceptedSession)!;
+      .find((id) => id !== deniedSession && id !== acceptedSession && id !== autoSession)!;
     expect(
       fs.existsSync(
         path.join(lwHome, "sessions", taskAutoDeniedSession, "workspace", "approved.txt"),
@@ -384,7 +387,11 @@ describe("likewater TUI (piped stdin)", () => {
     const taskAutoAcceptedSession = fs
       .readdirSync(path.join(lwHome, "sessions"))
       .find(
-        (id) => id !== deniedSession && id !== acceptedSession && id !== taskAutoDeniedSession,
+        (id) =>
+          id !== deniedSession &&
+          id !== acceptedSession &&
+          id !== autoSession &&
+          id !== taskAutoDeniedSession,
       )!;
     expect(
       fs.existsSync(
