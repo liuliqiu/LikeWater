@@ -1,8 +1,20 @@
 import path from "node:path";
-import { buildDeterministicReport, evaluateThoroughReview, type TaskSpec } from "@likewater/core";
+import {
+  buildDeterministicReport,
+  evaluateThoroughReview,
+  type ModelAdapter,
+  type ModelRequest,
+  type ModelResponse,
+  type StructuredResult,
+  type TaskEstimate,
+  TaskEstimateSchema,
+  type TaskSpec,
+} from "@likewater/core";
+import { HarnessLibrary } from "@likewater/harness";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { cleanupTempRoot, createTempRoot } from "../../../tests/helpers/temp-root.js";
-import { loadTaskFile, ruleEstimate } from "../src/index.js";
+import { Estimator, loadTaskFile, ruleEstimate } from "../src/index.js";
 
 let root: string;
 
@@ -104,5 +116,98 @@ describe("ruleEstimate cost/latency baseline fallback", () => {
     expect(report.calibration.costRatio).toBeUndefined();
     expect(report.calibration.latencyRatio).toBeUndefined();
     expect(JSON.stringify(report)).not.toContain("999");
+  });
+
+  it("estimator requests a provider-compatible schema and parses ranged estimates", async () => {
+    const loaded = loadTaskFile(TASK_PATH());
+    let capturedSchema: unknown;
+    const modelEstimate: TaskEstimate = TaskEstimateSchema.parse({
+      difficulty: 4,
+      risk: "medium",
+      verifiability: "objective",
+      expectedTurns: 5,
+      neededCapabilities: ["code", "tools"],
+      expectedCostUsd: 0.012,
+      expectedLatencyMs: 3000,
+      confidence: 0.7,
+      reasons: ["model estimate"],
+      ranges: {
+        costUsd: [0.006, 0.02],
+        turns: [3, 7],
+        latencyMs: [1500, 4500],
+      },
+    });
+    const adapter: ModelAdapter = {
+      id: "schema-check",
+      capabilities: { tools: true, structuredOutput: true, contextWindow: 128000 },
+      async call(_req: ModelRequest): Promise<ModelResponse> {
+        throw new Error("text call should not be used for structured estimates");
+      },
+      async generateObject<T>(
+        _req: ModelRequest,
+        schema: z.ZodType<T>,
+      ): Promise<StructuredResult<T>> {
+        capturedSchema = z.toJSONSchema(schema);
+        return {
+          object: schema.parse(modelEstimate),
+          response: {
+            text: JSON.stringify(modelEstimate),
+            toolCalls: [],
+            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15, costUsd: 0.0001 },
+            latencyMs: 1,
+            finishReason: "stop",
+          },
+        };
+      },
+    };
+    const estimator = new Estimator({
+      adapter,
+      harness: new HarnessLibrary({ dir: path.join(root, "harnesses") }).load("estimate-tight@1"),
+    });
+    const estimate = await estimator.estimate({ task: loaded.task, taskDir: loaded.taskDir });
+    expect(estimate.source).toBe("model");
+    expect(estimate.expectedCostUsd).toBe(0.012);
+    expect(estimate.ranges?.costUsd).toEqual([0.006, 0.02]);
+    expect(estimate.ranges?.turns).toEqual([3, 7]);
+
+    // OpenAI-compatible providers reject tuple JSON schemas where items is an array.
+    const assertCompatible = (node: unknown): void => {
+      if (Array.isArray(node)) {
+        for (const entry of node) assertCompatible(entry);
+        return;
+      }
+      if (typeof node !== "object" || node === null) return;
+      const record = node as Record<string, unknown>;
+      if ("items" in record) expect(Array.isArray(record.items)).toBe(false);
+      expect(record.prefixItems).toBeUndefined();
+      for (const value of Object.values(record)) assertCompatible(value);
+    };
+    expect(capturedSchema).toBeTypeOf("object");
+    assertCompatible(capturedSchema);
+  });
+
+  it("estimator fallback keeps rule-baseline cost/latency and marks fallback quality", async () => {
+    const loaded = loadTaskFile(TASK_PATH());
+    let calls = 0;
+    const adapter: ModelAdapter = {
+      id: "always-fails",
+      capabilities: { tools: true, structuredOutput: true, contextWindow: 128000 },
+      async call(): Promise<ModelResponse> {
+        calls += 1;
+        throw new Error("provider 400");
+      },
+    };
+    const estimator = new Estimator({
+      adapter,
+      harness: new HarnessLibrary({ dir: path.join(root, "harnesses") }).load("estimate-tight@1"),
+    });
+    const estimate = await estimator.estimate({ task: loaded.task, taskDir: loaded.taskDir });
+    expect(calls).toBe(2);
+    expect(estimate.source).toBe("fallback");
+    expect(estimate.confidence).toBe(0.2);
+    expect(estimate.expectedCostUsd).toBeGreaterThan(0);
+    expect(estimate.expectedLatencyMs).toBeGreaterThan(0);
+    expect(estimate.reasons).toContain("rule-baseline:code-fix");
+    expect(estimate.reasons.join(" ")).toContain("estimator-error: provider 400");
   });
 });

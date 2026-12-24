@@ -1,0 +1,33 @@
+id: selfdev-20261225-lw26-estimator-schema
+kind: bugfix
+difficulty: 3
+input: |
+  在 LikeWater 实现 GitHub issue #26：estimator 结构化输出 tuple range schema 被 provider 400 拒绝并回退零成本/延迟，修复 schema 与 fallback/ratio 逻辑。最多 50 轮；读必要文件后尽快动手；不要全仓 grep/读 docs/selfdev 大文件；grep 限定 path；最后统一验证。预算上限 $1.5。
+
+  先读 `packages/core/src/schema.ts`（TaskEstimateRangesSchema / NonNegativeRangeSchema / TaskEstimateSchema）、`packages/meta/src/pipeline.ts` / estimator 调用与 fallback 逻辑、`packages/core/src/model*`（OpenAI-compatible response_format 转换）、`packages/core/src/report*` 或 calibration 中 costRatio/latencyRatio 计算、相关测试（grep estimate / schema / calibration 限定 test 目录）。issue #26 原文要点：
+  - Summary: estimator structured-output request rejected by OpenAI-compatible provider with 400 schema error involving tuple ranges: `[{'type': 'number', 'minimum': 0}, {'type': 'number', 'minimum': 0}] is not of type 'object', 'boolean'`. Runtime silently falls back to fallback estimate with expectedCostUsd: 0, expectedLatencyMs: 0, confidence: 0.2, producing bogus calibration costRatio: 999 / latencyRatio: 999. Code: `NonNegativeRangeSchema = z.tuple([z.number().nonnegative(), z.number().nonnegative()])` in `TaskEstimateRangesSchema` (`packages/core/src/schema.ts`) converts to tuple JSON schema (`items: [...]`) rejected by provider.
+  - Proposal:
+    1. Replace tuple ranges with a provider-compatible schema, e.g. `{ min: number, max: number }` objects or `z.array(z.number()).min(2).max(2)` (object `items` + `minItems`/`maxItems`). Choose one and update all internal consumers/tests/fixtures consistently.
+    2. Add keyless adapter/schema tests verifying the estimator JSON schema against the OpenAI-compatible client (assert no tuple items arrays; valid JSON schema object).
+    3. Do not use zero expected cost/latency in fallback; use rule-baseline numbers (existing baseline logic) and mark estimate quality separately (source/confidence etc as existing schema allows).
+    4. Avoid emitting `costRatio: 999` / `latencyRatio: 999` when expected values are zero/fallback (skip/NaN/null or bounded indicator; update tests/README if described).
+  测试：新增/更新单测覆盖 schema 转换、estimator 不再因 schema 400 回退零、fallback 使用 rule baseline、零 expected 不产生 999 ratio；现有测试全部适配。
+  最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec tsc --noEmit -p tsconfig.json && pnpm exec biome check .` 全绿（Docker 测试按环境 skip）；文档/README 如提及 estimate schema/fallback 则同步。完成后列出改动文件 + 测试数。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.5
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

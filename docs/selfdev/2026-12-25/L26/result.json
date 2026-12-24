@@ -1,0 +1,35 @@
+{
+  "task": "L26",
+  "traceId": "run-20261224174937-e97681",
+  "outcome": "aborted",
+  "turns": 49,
+  "tokens": {
+    "input": 4931215,
+    "output": 100572
+  },
+  "costUsd": 1.509281,
+  "latencyMs": 839943,
+  "preEstimate": {
+    "difficulty": 5,
+    "risk": "medium",
+    "verifiability": "objective",
+    "expectedTurns": 37,
+    "neededCapabilities": [
+      "tools"
+    ],
+    "expectedCostUsd": 1.3386595,
+    "expectedLatencyMs": 876547,
+    "confidence": 0.6,
+    "reasons": [
+      "rule-baseline:bugfix",
+      "cold-start kind average",
+      "latency-source:observed(p95=21040ms,n=64)",
+      "history:bugfix:n=2",
+      "median(turns=37,costUsd=1.3386595,latencyMs=876547)",
+      "difficulty=clamp(round(mean=4.50))"
+    ],
+    "source": "rules"
+  },
+  "verification": "pnpm build && pnpm -r test (440 passed; known flaky TUI test passed on rerun); biome ok; tsc baseline errors in untouched tests",
+  "accepted": true
+}

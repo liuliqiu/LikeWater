@@ -375,6 +375,8 @@ likewater stats --json               # 纯 JSON 输出到 stdout（无额外文�
 
 **估算回退说明（Issue #6）**：`ruleEstimate()` 在未提供 `modelConfig` 时不再返回 `expectedCostUsd: 0` / `expectedLatencyMs: 0`，而是使用 kind 基线 + 默认价格/延迟（`0.14/0.42 USD per MTok`、`6000ms`）计算非零估计，并在 `reasons` 中追加 `model:unknown (...)` 说明。提供 `modelConfig` 时行为与原公式一致。校准比率在预期成本/延迟为 0 或缺失时会被跳过（`costRatio`/`latencyRatio` 省略，summary 显示 `n/a`），不再产生误导性的 `$0`、`999`、`Infinity` 或 `NaN`。
 
+**估算 schema 与回退说明（Issue #26）**：`TaskEstimate.ranges` 使用固定长度 2 的数组（`z.array(number).min(2).max(2)`），序列化为对象形式 `items` + `minItems`/`maxItems`，不再使用 zod tuple（`items: [...]` 会被 OpenAI-compatible provider 以 400 拒绝）。Estimator 模型调用失败时回退到规则基线（非零 `expectedCostUsd`/`expectedLatencyMs`），以 `source: "fallback"`、`confidence: 0.2` 标记估计质量；`source: "fallback"` 或预期值为 0 时不计算 `costRatio`/`latencyRatio`。
+
 ## 交互式 TUI（REPL）
 
 ```sh

@@ -373,6 +373,11 @@ describe("FakeModel pipeline integration", () => {
     expect(result.estimate.difficulty).toBe(3);
     expect(result.estimate.confidence).toBe(0.2);
     expect(result.estimate.reasons.join(" ")).toContain("fallback");
+    expect(result.estimate.reasons.join(" ")).toContain("rule-baseline:code-fix");
+    expect(result.estimate.expectedCostUsd).toBeGreaterThan(0);
+    expect(result.estimate.expectedLatencyMs).toBeGreaterThan(0);
+    expect(result.report?.calibration.costRatio).toBeUndefined();
+    expect(result.report?.calibration.latencyRatio).toBeUndefined();
     const estimateEvent = result.events.find((e) => e.type === "estimate.produced");
     expect(
       estimateEvent && estimateEvent.type === "estimate.produced" && estimateEvent.estimate.source,
@@ -452,6 +457,8 @@ describe("Estimator", () => {
     expect(estimate.difficulty).toBe(3);
     expect(estimate.confidence).toBe(0.2);
     expect(estimate.reasons.join(" ")).toContain("fallback");
+    expect(estimate.expectedCostUsd).toBeGreaterThan(0);
+    expect(estimate.expectedLatencyMs).toBeGreaterThan(0);
   });
 });
 
