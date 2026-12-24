@@ -276,10 +276,46 @@ function cleanToolCall(call: ModelToolCall): ModelToolCall {
   return { id: call.id, name: call.name, arguments: call.arguments };
 }
 
-function copyDirIfExists(src: string, dest: string): void {
+/**
+ * Dependency/cache directories never copied into the verifier staging workspace.
+ * Copying them causes store-location churn (pnpm rebuilds store metadata) and
+ * fake failures, and wastes time on large artifacts. Source and lockfiles stay.
+ * NOTE: `dist`/`build` are intentionally kept because some verifier commands
+ * test prebuilt artifacts; add them to `exclude` in copyDirIfExists if needed.
+ */
+export const STAGING_EXCLUDE_DIRS: readonly string[] = [
+  "node_modules",
+  ".venv",
+  "venv",
+  ".pytest_cache",
+  ".mypy_cache",
+  ".ruff_cache",
+  "__pycache__",
+  ".vitest",
+  ".cache",
+  ".pnpm-store",
+  ".turbo",
+  ".nyc_output",
+  "coverage",
+];
+
+export function copyDirIfExists(
+  src: string,
+  dest: string,
+  options: { exclude?: readonly string[] } = {},
+): void {
   fs.rmSync(dest, { recursive: true, force: true });
   if (!fs.existsSync(src)) return;
-  fs.cpSync(src, dest, { recursive: true });
+  const exclude = new Set(options.exclude ?? STAGING_EXCLUDE_DIRS);
+  const resolvedSrc = path.resolve(src);
+  fs.cpSync(src, dest, {
+    recursive: true,
+    filter: (source) => {
+      if (path.resolve(source) === resolvedSrc) return true;
+      const parts = path.relative(resolvedSrc, source).split(path.sep);
+      return !parts.some((part) => exclude.has(part));
+    },
+  });
 }
 
 interface MutableSessionState {
@@ -981,6 +1017,10 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
       return await runVerifiers(task.verifiers, {
         workspaceDir: stagingWorkspace,
         runDir: stagingRoot,
+        // Full verifier output is persisted under the real run directory so it
+        // survives the staging temp dir cleanup and is traceable after failure.
+        logDir: setup.runDir,
+        logFileName: "verification.log",
       });
     } finally {
       fs.rmSync(stagingRoot, { recursive: true, force: true });
@@ -1432,6 +1472,15 @@ async function finalizeRun(
       reportModelCalled && reportModelCalled.type === "model.called"
         ? reportModelCalled.pricing
         : undefined;
+    const verificationLogs = [
+      ...new Set(
+        trace.events.flatMap((event) =>
+          event.type === "verification.result"
+            ? event.checks.flatMap((check) => (check.logPath ? [check.logPath] : []))
+            : [],
+        ),
+      ),
+    ];
     report = ExecutionReportSchema.parse({
       ...report,
       traceId: setup.sessionState.traceId,
@@ -1443,6 +1492,7 @@ async function finalizeRun(
       actual,
       taskClass: task.kind,
       ...(reportPricing ? { pricing: reportPricing } : {}),
+      ...(verificationLogs.length > 0 ? { verificationLogs } : {}),
       ...(loop.paused ? { pauseReason: "max-turns" as const } : {}),
     });
     const review = evaluateThoroughReview({

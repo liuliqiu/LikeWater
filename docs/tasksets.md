@@ -36,6 +36,8 @@ tasksets/<taskset>/<task-id>/
 - **workspace/**：任务初始状态的完整快照。可包含多文件、子目录、可见测试（如 `test/*.test.js`、`tests/test_*.py`）与输入数据。初始状态应当**无法通过验收**（可见测试失败，或 data-extract 任务缺少 `final.json`），这样任务才有区分度。
 - **solution/**：参考解。目录结构与 workspace 相同，**只放需要新增/修改的文件**，按相对路径覆盖到 workspace 上即得到通过验收的终态。FakeModel 的离线演示/测试会把 `solution/` 下的文件逐一 `write_file` 到工作区；因此 solution 里不要放依赖本机绝对路径或不可复现的产物（Python 任务若需生成 `out/audit.json`，可把确定性产物一并放在 `solution/` 中）。
 - **verifiers/**：隐藏测试/脚本。runtime 会在模型停止后，把 workspace 与 verifiers 复制到临时目录再执行 verifier（工作区里的 verifier 命令通常写 `../verifiers/hidden.test.js` 来引用），模型执行期间拿不到这些文件。verifier 生成的临时文件（如 `.hidden.test.js`）应在命令结束时清理。
+  - 临时 staging 复制会排除依赖/缓存目录（`STAGING_EXCLUDE_DIRS`：`node_modules`、`.venv`、`.pytest_cache`、`.mypy_cache`、`.ruff_cache`、`__pycache__`、`.vitest`、`coverage`、`.cache` 等），避免 pnpm store 重建等假失败；源码、`package-lock.json`/`pnpm-lock.yaml` 与 `dist` 等构建产物仍会保留。
+  - command verifier 失败时 detail 会保留 head + tail，并优先提取中间的实际错误行（`FAIL`/`Error`/`AssertionError` 等），带省略标记；完整 stdout/stderr 写入运行目录的 `verification.log`，`verification.result` 的 check 通过 `logPath` 引用，report 通过 `verificationLogs` 引用。
 
 ## 三种 verifier
 

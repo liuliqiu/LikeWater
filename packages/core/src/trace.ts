@@ -122,7 +122,14 @@ export function summarizeTrace(events: TraceEvent[]): string {
         case "tool.rejected":
           return `${base} ${event.name} rejected: ${event.reason}`;
         case "verification.result":
-          return `${base} pass=${event.pass} checks=${event.checks.map((c) => `${c.type}:${c.pass ? "ok" : "fail"}`).join(",")}`;
+          return `${base} pass=${event.pass} checks=${event.checks.map((c) => `${c.type}:${c.pass ? "ok" : "fail"}`).join(",")}${
+            event.checks.some((c) => c.logPath)
+              ? ` logs=${event.checks
+                  .filter((c) => c.logPath)
+                  .map((c) => c.logPath)
+                  .join(",")}`
+              : ""
+          }`;
         case "escalated":
           return `${base} ${event.fromModelId}→${event.toModelId}: ${event.reason}`;
         case "budget.exceeded":

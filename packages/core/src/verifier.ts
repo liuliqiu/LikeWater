@@ -2,17 +2,134 @@ import fs from "node:fs";
 import path from "node:path";
 import type { VerifierSpec } from "./schema.js";
 import { runShellCommand } from "./tools.js";
-import { deepEqual, getByPath, truncate } from "./util.js";
+import { deepEqual, ensureDir, getByPath } from "./util.js";
 
 export interface VerificationCheck {
   type: string;
   pass: boolean;
   detail?: string;
+  /** Path to the saved full verifier log (command verifiers). */
+  logPath?: string;
 }
 
 export interface VerificationResult {
   pass: boolean;
   checks: VerificationCheck[];
+}
+
+export interface CommandOutputSummaryOptions {
+  /** Leading output characters kept (default 300). */
+  headChars?: number;
+  /** Trailing output characters kept (default 1000). */
+  tailChars?: number;
+  /** Maximum characters kept for extracted error/key lines (default 500). */
+  keyLinesChars?: number;
+  /** Maximum number of extracted key error lines (default 6). */
+  maxKeyLines?: number;
+  /** Full log file path referenced in the truncation marker. */
+  logPath?: string;
+}
+
+export const COMMAND_SUMMARY_DEFAULTS = {
+  headChars: 300,
+  tailChars: 1000,
+  keyLinesChars: 500,
+  maxKeyLines: 6,
+} as const;
+
+/** Lines that look like an actual failure rather than warnings/noise. */
+const FAILURE_LINE_PATTERN =
+  /\b(?:FAIL|FAILED|ERROR|AssertionError|Exception|Traceback|ERR_[A-Z0-9_]+|error:|failed|failure|not ok)\b|(?:^|\s)(?:Error|TypeError|ReferenceError|SyntaxError|RangeError|panic:)|✖|✗/;
+
+function collectFailureLines(output: string, maxLines: number): string[] {
+  const lines = output.split(/\r?\n/);
+  const picked: string[] = [];
+  for (let i = lines.length - 1; i >= 0 && picked.length < maxLines; i--) {
+    const line = lines[i]?.trim();
+    if (!line || !FAILURE_LINE_PATTERN.test(line)) continue;
+    const clipped = line.length > 240 ? `${line.slice(0, 240)}…` : line;
+    if (!picked.includes(clipped)) picked.push(clipped);
+  }
+  return picked.reverse();
+}
+
+/**
+ * Summarize command output for a failed verifier detail: keep head + tail,
+ * prioritize actual failure/error lines from the omitted middle, and mark
+ * clearly how much was omitted. Total size stays bounded by the options.
+ */
+export function summarizeCommandFailure(
+  output: string,
+  options: CommandOutputSummaryOptions = {},
+): string {
+  const headChars = options.headChars ?? COMMAND_SUMMARY_DEFAULTS.headChars;
+  const tailChars = options.tailChars ?? COMMAND_SUMMARY_DEFAULTS.tailChars;
+  const keyLinesChars = options.keyLinesChars ?? COMMAND_SUMMARY_DEFAULTS.keyLinesChars;
+  const maxKeyLines = options.maxKeyLines ?? COMMAND_SUMMARY_DEFAULTS.maxKeyLines;
+  const text = output.trimEnd();
+  if (text.trim().length === 0) return "(no output)";
+  const maxInline = headChars + tailChars;
+  if (text.length <= maxInline) return text;
+
+  const head = text.slice(0, headChars);
+  const tail = text.slice(text.length - tailChars);
+  const omittedChars = text.length - head.length - tail.length;
+  const keyLines: string[] = [];
+  let keyChars = 0;
+  for (const line of collectFailureLines(text, maxKeyLines)) {
+    if (head.includes(line) || tail.includes(line)) continue;
+    const remaining = keyLinesChars - keyChars;
+    if (remaining <= 0) break;
+    const clipped =
+      line.length > remaining ? `${line.slice(0, Math.max(0, remaining - 1))}…` : line;
+    if (!clipped.trim()) break;
+    keyLines.push(clipped);
+    keyChars += clipped.length + 1;
+  }
+
+  const parts = [
+    `…[truncated ${omittedChars} chars; kept head ${head.length} + tail ${tail.length}${keyLines.length > 0 ? " + key error lines" : ""}${options.logPath ? `; full log: ${options.logPath}` : ""}]…`,
+    head,
+  ];
+  if (keyLines.length > 0) {
+    parts.push("--- key error lines ---", ...keyLines, "--- tail ---");
+  } else {
+    parts.push("--- tail ---");
+  }
+  parts.push(tail);
+  return parts.join("\n");
+}
+
+export function writeVerificationLog(
+  logDir: string,
+  fileName: string,
+  verifier: { cmd: string },
+  result: {
+    exitCode: number | null;
+    timedOut: boolean;
+    truncated: boolean;
+    latencyMs: number;
+    stdout: string;
+    stderr: string;
+  },
+): string {
+  const logPath = path.resolve(logDir, fileName);
+  ensureDir(path.dirname(logPath));
+  const content = [
+    `=== verification at ${new Date().toISOString()} ===`,
+    `command: ${verifier.cmd}`,
+    `exitCode: ${result.exitCode}`,
+    `timedOut: ${result.timedOut}`,
+    `truncated: ${result.truncated}`,
+    `latencyMs: ${result.latencyMs}`,
+    "--- stdout ---",
+    result.stdout,
+    "--- stderr ---",
+    result.stderr,
+    "",
+  ].join("\n");
+  fs.appendFileSync(logPath, content, "utf8");
+  return logPath;
 }
 
 type JsonSchema = Record<string, unknown>;
@@ -150,25 +267,60 @@ function resolveSchemaText(schema: string, workspaceDir: string, runDir?: string
   throw new Error(`schema file not found: ${schema}`);
 }
 
+export interface RunVerifiersOptions {
+  workspaceDir: string;
+  /** Directory used to resolve schema file paths (staging root by default). */
+  runDir?: string;
+  /**
+   * Directory where full command verifier logs are persisted (defaults to runDir).
+   * In runtime this is the real runs/<traceId>/ directory, not the ephemeral staging root.
+   */
+  logDir?: string;
+  /** Log file name inside logDir (default "verification.log"). */
+  logFileName?: string;
+  /** Bounds for the summarized failure detail. */
+  summaryOptions?: CommandOutputSummaryOptions;
+}
+
+/** High cap for capturing verifier output in logs without unbounded memory use (16MB). */
+export const VERIFIER_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+
 export async function runVerifiers(
   verifiers: VerifierSpec[],
-  options: { workspaceDir: string; runDir?: string },
+  options: RunVerifiersOptions,
 ): Promise<VerificationResult> {
   const checks: VerificationCheck[] = [];
+  const logDir = options.logDir ?? options.runDir;
   for (const verifier of verifiers) {
     if (verifier.type === "command") {
       const result = await runShellCommand(verifier.cmd, options.workspaceDir, {
         timeoutMs: verifier.timeoutMs ?? 30_000,
-        maxOutputBytes: 8192,
+        maxOutputBytes: VERIFIER_MAX_OUTPUT_BYTES,
       });
+      let logPath: string | undefined;
+      if (logDir) {
+        logPath = writeVerificationLog(
+          logDir,
+          options.logFileName ?? "verification.log",
+          { cmd: verifier.cmd },
+          result,
+        );
+      }
       const output = [result.stdout, result.stderr].filter(Boolean).join("\n");
       const pass = result.ok;
       checks.push({
         type: "command",
         pass,
+        ...(logPath ? { logPath } : {}),
         detail: pass
           ? "exit 0"
-          : `exit=${result.exitCode}${result.timedOut ? " timeout" : ""} ${truncate(output, 600)}`,
+          : `exit=${result.exitCode}${result.timedOut ? " timeout" : ""} ${summarizeCommandFailure(
+              output,
+              {
+                ...options.summaryOptions,
+                ...(logPath ? { logPath } : {}),
+              },
+            )}`,
       });
     } else if (verifier.type === "json_schema") {
       const final = readFinalJson(options.workspaceDir);
