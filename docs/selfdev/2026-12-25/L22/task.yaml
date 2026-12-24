@@ -1,0 +1,33 @@
+id: selfdev-20261225-lw22-workspace-provenance-worktree
+kind: feature
+difficulty: 5
+input: |
+  在 LikeWater 实现 GitHub issue #22：workspace copy 模式记录 provenance/支持 origin 路径映射 + 新增 git worktree workspace 模式。最多 100 轮；读必要文件后尽快动手；不要全仓 grep/读 docs/selfdev 大文件；grep 限定 path；最后统一验证。预算上限 $3.5。
+
+  前置：HEAD 0e3ff30（502 tests 全绿；#23 quote-aware shell guard 已实现，勿重做；#24/#25/#27/#28/#29/#30 已完成）。先读 `packages/core/src/runtime.ts`（copy mode fs.cpSync、workspaceDir）、`packages/core/src/schema.ts`（TaskSchema/workspace/workspaceOrigin/tool context 等）、`packages/core/src/tools.ts`、`packages/core/src/shell-guard.ts`、`packages/core/src/exec.ts`、`packages/core/src/trace.ts`、`packages/core/src/report.ts`/`report-summary.ts`、`packages/cli/src/index.ts`（run flags/workspace-mode）、`packages/meta/src/pipeline.ts`、`sessions` 相关代码、README/docs/tasksets.md、相关测试。issue #22 要点：
+  - Summary：copy 模式复制 fixture 到 runs/<traceId>/workspace 但只记 workspaceDir；不记录来源、origin 绝对路径映射、git baseline/可验证 diff。证据 run-20261221160558-39013f：fixture 从旧 task_center 复制无 .git；prompt 引用 /home/omar/code/task_center；agent 访问被 path guard 拒；无法证明未改 origin；report 把 3 次 guard 拒绝 + 1 次 ruff 失败合并 toolFailures=4。
+  - Proposal：
+    1. **Workspace provenance**：在 session.json、metadata.json、trace、report 记录 `workspaceOrigin`：mode `copy|worktree|inPlace`、workspaceDir、sourceWorkspaceDir?、originWorkspaceDir?、baseCommit?、sourceDirty?、baseSnapshot?（按实际 schema 设计合理字段）。Task 定义支持 `workspaceOrigin: /path` 声明逻辑来源。
+    2. **copy 模式绝对路径映射**：把位于 originWorkspaceDir / sourceWorkspaceDir 下的路径映射到 workspaceDir 内对应路径（run_command 与 file tools 都要）；例如 `git -C /home/omar/code/task_center ...` 改写到 run copy，不碰原仓库；真正外部绝对路径仍拒绝并给提示。复用/扩展 #23 quote-aware guard（不要退回 regex scan）。report 计数器拆分 `toolRejected` vs `commandFailed`（含 commandTimeout 等，保留旧字段兼容或更新 tests/README）。
+    3. **git worktree workspace 模式**：新增 `--workspace-mode worktree` 与 task-schema 支持（保留 copy 默认/兼容非 git fixture）。`runs/<traceId>/workspace` 用 `git worktree add --detach <path> <baseCommit>`；source dirty 时用临时 GIT_INDEX_FILE + git add -A + write-tree + commit-tree 创建 snapshot commit 再 worktree add，绝不修改/重置源仓库；记录 baseCommit/baseSnapshot/sourceDirty；清理/复用/删除 run dir 时正确 `git worktree remove`/prune；适配 sessions show/fork/resume 与 verifier staging；report 用 git status --short/git diff 摘要，并可选 allow/deny 变更路径校验（如禁止修改 src/tests）——至少 provenance + diff 展示/测试。
+    4. **测试**：copy 模式 provenance 写入 session/metadata/trace/report；origin 绝对路径命令映射到副本且原仓库不变；外部路径仍拒绝；report toolRejected vs commandFailed 计数正确；git worktree 模式创建 detached worktree、dirty source 用 snapshot 不改源仓库、记录 baseCommit/sourceSnapshot、清理后 worktree metadata 干净、非 git 仓库回退/明确报错、CLI flag/task schema 校验；sessions/resume/staging 适配；现有 502 tests 全绿。
+    5. 文档 README/docs/tasksets.md/CLI help 更新 workspace 模式与 provenance/映射说明。
+  最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿（Docker 测试可 skip）。完成后列出改动文件 + 测试数。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 3.5
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

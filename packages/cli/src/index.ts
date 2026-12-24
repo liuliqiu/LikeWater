@@ -707,16 +707,21 @@ async function cmdRun(
   if (
     workspaceModeFlag !== undefined &&
     workspaceModeFlag !== "copy" &&
+    workspaceModeFlag !== "worktree" &&
     workspaceModeFlag !== "in-place"
   ) {
-    throw new Error(`Invalid --workspace-mode: ${workspaceModeFlag} (expected copy|in-place)`);
+    throw new Error(
+      `Invalid --workspace-mode: ${workspaceModeFlag} (expected copy|worktree|in-place)`,
+    );
   }
-  const workspaceMode: "copy" | "inPlace" | undefined =
+  const workspaceMode: "copy" | "worktree" | "inPlace" | undefined =
     workspaceModeFlag === undefined
       ? undefined
       : workspaceModeFlag === "in-place"
         ? "inPlace"
-        : "copy";
+        : workspaceModeFlag === "worktree"
+          ? "worktree"
+          : "copy";
   let textTask: ReturnType<typeof createTextTaskDir> | undefined;
   if (textFlag !== undefined) {
     textTask = createTextTaskDir({
@@ -1664,6 +1669,24 @@ function cmdSessionsShow(parsed: ParsedArgs, idArg?: string): void {
   console.log(`updatedAt: ${session.updatedAt}`);
   console.log(`trace: ${session.traceFile}`);
   console.log(`workspace: ${session.workspaceDir}`);
+  if (session.workspaceOrigin) {
+    console.log(`workspaceMode: ${session.workspaceOrigin.mode}`);
+    if (session.workspaceOrigin.originWorkspaceDir) {
+      console.log(`workspaceOrigin: ${session.workspaceOrigin.originWorkspaceDir}`);
+    }
+    if (session.workspaceOrigin.baseCommit) {
+      console.log(`baseCommit: ${session.workspaceOrigin.baseCommit}`);
+    }
+    if (session.workspaceOrigin.baseSnapshot) {
+      console.log(`baseSnapshot: ${session.workspaceOrigin.baseSnapshot}`);
+    }
+    if (session.workspaceOrigin.sourceWorkspaceDir) {
+      console.log(`sourceWorkspaceDir: ${session.workspaceOrigin.sourceWorkspaceDir}`);
+    }
+    if (session.workspaceOrigin.sourceDirty !== undefined) {
+      console.log(`sourceDirty: ${session.workspaceOrigin.sourceDirty}`);
+    }
+  }
   console.log(`sessionFile: ${session.sessionFile}`);
   if (session.reportFile) console.log(`reportFile: ${session.reportFile}`);
   console.log(`summaryFile: ${session.summaryFile}`);
@@ -1849,9 +1872,12 @@ Usage:
                      [--acp-timeout-ms n] [--workspace dir] [--kind k] [--json]
                                          Alias for: run --text ... --acp ... (also reads
                                          LW_ACP_COMMAND when --acp is omitted).
-  likewater run --text "<task>" --workspace-mode in-place [--workspace dir]
-                                         Edit the target workspace directly instead of copying
-                                         into runs/<traceId>/workspace (default: copy).
+  likewater run --workspace-mode copy|worktree|in-place [--workspace dir]
+                                         copy (default): copy the task fixture into
+                                         runs/<traceId>/workspace (origin paths remapped);
+                                         worktree: detached git worktree of the fixture
+                                         (dirty source snapshotted, source untouched);
+                                         in-place: edit the target workspace directly.
   likewater run ... --bg                 Run in the background (prints session id)
   likewater ps                           List background/recent sessions
   likewater status <id>                  Show background session status/result

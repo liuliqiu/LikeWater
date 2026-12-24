@@ -7,6 +7,7 @@ import type {
   RunResult,
   SessionState,
   TaskEstimate,
+  WorkspaceOrigin,
 } from "@likewater/core";
 import {
   ensureDir,
@@ -16,7 +17,7 @@ import {
   writeTextFile,
 } from "@likewater/core";
 
-const EXCLUDED_DIRS = new Set(["node_modules", "dist"]);
+const EXCLUDED_DIRS = new Set(["node_modules", "dist", ".git"]);
 
 export interface SessionMetadata {
   id: string;
@@ -36,6 +37,8 @@ export interface SessionMetadata {
   traceFile: string;
   sessionFile: string;
   workspaceDir: string;
+  /** Workspace provenance (mode, origin, git baseline) for the run. */
+  workspaceOrigin?: WorkspaceOrigin;
   reportFile?: string;
   summaryFile: string;
   /** Working directory recorded by ACP session/new (optional). */
@@ -103,6 +106,20 @@ function formatSessionHeader(input: {
     `- costUsd: ${metadata.costUsd}`,
     `- trace: ${metadata.traceFile}`,
     `- workspace: ${metadata.workspaceDir}`,
+    ...(metadata.workspaceOrigin
+      ? [
+          `- workspaceMode: ${metadata.workspaceOrigin.mode}`,
+          ...(metadata.workspaceOrigin.originWorkspaceDir
+            ? [`- workspaceOrigin: ${metadata.workspaceOrigin.originWorkspaceDir}`]
+            : []),
+          ...(metadata.workspaceOrigin.baseCommit
+            ? [`- baseCommit: ${metadata.workspaceOrigin.baseCommit}`]
+            : []),
+          ...(metadata.workspaceOrigin.baseSnapshot
+            ? [`- baseSnapshot: ${metadata.workspaceOrigin.baseSnapshot}`]
+            : []),
+        ]
+      : []),
     `- session: ${metadata.sessionFile}`,
     ...(metadata.status === "paused" ? [`- resume: likewater sessions resume ${id}`] : []),
     "",
@@ -245,9 +262,27 @@ export function persistSession(options: PersistSessionOptions): SessionMetadata 
     outcome,
     traceFile,
   };
+  const runOrigin: WorkspaceOrigin | undefined =
+    result.workspaceOrigin ?? runSession?.workspaceOrigin;
+  // In-place runs keep pointing at the real target; copy/worktree runs persist
+  // a snapshot copy (node_modules/dist/.git excluded), so the persisted session
+  // workspace is a plain copy while retaining origin/baseline provenance.
+  const workspaceOrigin: WorkspaceOrigin | undefined = runOrigin
+    ? inPlace
+      ? {
+          ...runOrigin,
+          workspaceDir: path.resolve(snapshotWorkspaceDir),
+        }
+      : {
+          ...runOrigin,
+          workspaceDir: path.resolve(snapshotWorkspaceDir),
+          runWorkspaceDir: path.resolve(result.workspaceDir),
+        }
+    : undefined;
   const persistedSession: SessionState = SessionStateSchema.parse({
     ...baseState,
     workspaceDir: path.resolve(snapshotWorkspaceDir),
+    ...(workspaceOrigin ? { workspaceOrigin } : {}),
     traceFile: path.resolve(traceFile),
     status,
     outcome,
@@ -270,12 +305,18 @@ export function persistSession(options: PersistSessionOptions): SessionMetadata 
     }
   }
 
-  // Report + summary.
+  // Report + summary (+ git diff summary when the run workspace is a repo).
   const reportFile = path.join(sessionDir, "report.json");
   if (result.report) {
     writeJsonFileAtomic(reportFile, result.report);
   } else if (fs.existsSync(reportFile)) {
     fs.rmSync(reportFile, { force: true });
+  }
+  const diffFile = path.join(sessionDir, "workspace-diff.json");
+  if (result.report?.workspaceDiff?.available) {
+    writeJsonFileAtomic(diffFile, result.report.workspaceDiff);
+  } else if (fs.existsSync(diffFile)) {
+    fs.rmSync(diffFile, { force: true });
   }
   const metadata: SessionMetadata = {
     id: sessionId,
@@ -299,6 +340,7 @@ export function persistSession(options: PersistSessionOptions): SessionMetadata 
     traceFile: path.resolve(traceFile),
     sessionFile,
     workspaceDir: path.resolve(snapshotWorkspaceDir),
+    ...(workspaceOrigin ? { workspaceOrigin } : {}),
     ...(result.report ? { reportFile } : {}),
     summaryFile: path.join(sessionDir, "summary.md"),
     ...((options.cwd ?? previousMetadata?.cwd)

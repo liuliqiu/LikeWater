@@ -54,6 +54,53 @@ export const VerifierSpecSchema = z.discriminatedUnion("type", [
 ]);
 export type VerifierSpec = z.infer<typeof VerifierSpecSchema>;
 
+/** Workspace handling mode for a run. */
+export const WorkspaceModeSchema = z.enum(["copy", "worktree", "inPlace"]);
+export type WorkspaceMode = z.infer<typeof WorkspaceModeSchema>;
+
+/** task.yaml `workspaceMode` (accepts "in-place" as an alias for "inPlace"). */
+export const TaskWorkspaceModeSchema = z.preprocess(
+  (value) => (value === "in-place" ? "inPlace" : value),
+  WorkspaceModeSchema,
+);
+
+/**
+ * Provenance for the workspace a run executed against: how it was created,
+ * where it came from and (when available) the git baseline/diff anchor.
+ */
+export const WorkspaceOriginSchema = z.object({
+  mode: WorkspaceModeSchema,
+  /** Effective workspace directory used by the run. */
+  workspaceDir: z.string(),
+  /** Original run workspace path when the persisted session workspace is a snapshot copy. */
+  runWorkspaceDir: z.string().optional(),
+  /** Directory the workspace was copied from (copy fixture / git repo root). */
+  sourceWorkspaceDir: z.string().optional(),
+  /** Declared logical origin (task.yaml `workspaceOrigin`) or git repo root. */
+  originWorkspaceDir: z.string().optional(),
+  /** Git HEAD commit of the origin/source at run start. */
+  baseCommit: z.string().optional(),
+  /** Synthetic commit created from a dirty source (worktree mode snapshot). */
+  baseSnapshot: z.string().optional(),
+  /** True when the origin/source had uncommitted changes at run start. */
+  sourceDirty: z.boolean().optional(),
+});
+export type WorkspaceOrigin = z.infer<typeof WorkspaceOriginSchema>;
+
+/** Summary of changes made inside a run workspace (git status/diff). */
+export const WorkspaceDiffSchema = z.object({
+  available: z.boolean(),
+  baseCommit: z.string().optional(),
+  baseSnapshot: z.string().optional(),
+  changedFiles: z.array(z.string()).optional(),
+  statusShort: z.array(z.string()).optional(),
+  diffStat: z.string().optional(),
+  diff: z.string().optional(),
+  truncated: z.boolean().optional(),
+  note: z.string().optional(),
+});
+export type WorkspaceDiff = z.infer<typeof WorkspaceDiffSchema>;
+
 export const TaskSpecSchema = z.object({
   id: z.string().min(1),
   kind: z.string().min(1),
@@ -63,6 +110,14 @@ export const TaskSpecSchema = z.object({
   budget: BudgetSchema.optional(),
   /** Workspace fixture path relative to the task directory (default: "workspace"). */
   workspace: z.string().optional(),
+  /**
+   * Optional logical origin for the workspace (absolute path, or relative to the
+   * task directory). Copy/worktree runs record it as provenance and remap
+   * absolute paths under it to the run workspace; the origin is never mutated.
+   */
+  workspaceOrigin: z.string().min(1).optional(),
+  /** Optional workspace mode for this task (copy default; worktree requires git). */
+  workspaceMode: TaskWorkspaceModeSchema.optional(),
   verifiers: z.array(VerifierSpecSchema).default([]),
   /** Ground-truth difficulty annotation used by calibration/eval, not shown to the model. */
   difficulty: z.number().int().min(1).max(5).optional(),
@@ -211,7 +266,12 @@ export type PauseReason = z.infer<typeof PauseReasonSchema>;
 export const ActualMetricsSchema = z.object({
   turns: z.number().int().nonnegative(),
   toolCalls: z.number().int().nonnegative(),
+  /** Total failures (toolFailures = toolRejected + commandFailed). */
   toolFailures: z.number().int().nonnegative(),
+  /** Tool calls rejected before execution (path guard, approval denial, ...). */
+  toolRejected: z.number().int().nonnegative().optional(),
+  /** Executed tool calls that failed (nonzero command exit, timeout, tool error). */
+  commandFailed: z.number().int().nonnegative().optional(),
   verificationsPassed: z.number().int().nonnegative(),
   verificationsFailed: z.number().int().nonnegative(),
   escalations: z.number().int().nonnegative(),
@@ -328,6 +388,10 @@ export const ExecutionReportSchema = z.object({
   budgetStop: BudgetStopInfoSchema.optional(),
   /** Partial results collected when the run stopped on a budget before finishing. */
   partial: PartialResultSchema.optional(),
+  /** Workspace provenance (mode, origin, baseline) for this run. */
+  workspaceOrigin: WorkspaceOriginSchema.optional(),
+  /** Git status/diff summary of the run workspace after execution (when available). */
+  workspaceDiff: WorkspaceDiffSchema.optional(),
 });
 export type ExecutionReport = z.infer<typeof ExecutionReportSchema>;
 
@@ -354,6 +418,8 @@ export const TraceEventSchema = z.discriminatedUnion("type", [
     maxTurns: z.number().int().positive().optional(),
     /** Effective workspace directory used by the run (real cwd in in-place mode). */
     workspaceDir: z.string().optional(),
+    /** Workspace provenance (mode, origin, baseline). */
+    workspaceOrigin: WorkspaceOriginSchema.optional(),
   }),
   z.object({
     ...traceBase,
@@ -694,6 +760,8 @@ export type SessionMessage = z.infer<typeof SessionMessageSchema>;
 export const SessionCountersSchema = z.object({
   toolCalls: z.number().int().nonnegative(),
   toolFailures: z.number().int().nonnegative(),
+  toolRejected: z.number().int().nonnegative().optional(),
+  commandFailed: z.number().int().nonnegative().optional(),
   verificationsPassed: z.number().int().nonnegative(),
   verificationsFailed: z.number().int().nonnegative(),
   escalations: z.number().int().nonnegative(),
@@ -706,6 +774,8 @@ export const SessionStateSchema = z.object({
   taskId: z.string(),
   taskDir: z.string(),
   workspaceDir: z.string(),
+  /** Workspace provenance recorded for this session (optional for legacy sessions). */
+  workspaceOrigin: WorkspaceOriginSchema.optional(),
   modelId: z.string(),
   harnessId: z.string(),
   turns: z.number().int().nonnegative(),

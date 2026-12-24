@@ -1,0 +1,21 @@
+{
+  "task": "L22",
+  "traceId": "run-20261224203541-dfda1d",
+  "outcome": "success",
+  "turns": 75,
+  "tokens": {
+    "input": 11542208,
+    "output": 196013
+  },
+  "costUsd": 3.488136,
+  "latencyMs": 2057021,
+  "preEstimate": {
+    "source": "rules",
+    "difficulty": 4,
+    "expectedTurns": 71,
+    "expectedCostUsd": 2.439021,
+    "expectedLatencyMs": 1278389
+  },
+  "verification": "pnpm build && pnpm -r test (519 passed); biome check clean; tsc pre-existing baseline errors only",
+  "accepted": true
+}
