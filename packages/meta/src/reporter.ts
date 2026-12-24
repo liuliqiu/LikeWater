@@ -37,6 +37,7 @@ export class Reporter {
       maxTurns: ctx.maxTurns,
       events: ctx.events,
       error: ctx.error,
+      ...(ctx.workspaceOrigin ? { workspaceOrigin: ctx.workspaceOrigin } : {}),
     });
     if (ctx.reporterMode === "deterministic" || !this.options.adapter || !this.options.harness) {
       return deterministic;
@@ -54,6 +55,7 @@ export class Reporter {
           actual: ctx.actual,
           maxTurns: ctx.maxTurns,
           error: ctx.error,
+          ...(ctx.workspaceOrigin ? { workspaceOrigin: ctx.workspaceOrigin } : {}),
           events: summarizeTrace(ctx.events),
         },
         null,

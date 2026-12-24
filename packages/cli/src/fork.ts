@@ -205,12 +205,31 @@ export function createForkSession(options: CreateForkSessionOptions): ForkSessio
   }
   const estimate = cloneJson(source.estimate);
 
+  // The forked workspace is a snapshot copy of the source workspace (with .git
+  // excluded), so its provenance mode is "copy" while retaining the original
+  // origin/baseline links for traceability.
+  const sourceOrigin = source.workspaceOrigin;
+  const forkedOrigin = sourceOrigin
+    ? {
+        mode: "copy" as const,
+        workspaceDir: path.resolve(newWorkspaceDir),
+        sourceWorkspaceDir: sourceWorkspace,
+        ...(sourceOrigin.originWorkspaceDir
+          ? { originWorkspaceDir: sourceOrigin.originWorkspaceDir }
+          : {}),
+        ...(sourceOrigin.baseCommit ? { baseCommit: sourceOrigin.baseCommit } : {}),
+        ...(sourceOrigin.sourceDirty !== undefined
+          ? { sourceDirty: sourceOrigin.sourceDirty }
+          : {}),
+      }
+    : undefined;
   const newSession: SessionState = SessionStateSchema.parse({
     version: 1,
     traceId: newTraceId,
     taskId: source.taskId,
     taskDir,
     workspaceDir: path.resolve(newWorkspaceDir),
+    ...(forkedOrigin ? { workspaceOrigin: forkedOrigin } : {}),
     modelId: newModelId,
     harnessId: newHarnessId,
     turns,
@@ -239,6 +258,7 @@ export function createForkSession(options: CreateForkSessionOptions): ForkSessio
     traceFile: path.resolve(newTraceFile),
     sessionFile: newSessionFile,
     workspaceDir: path.resolve(newWorkspaceDir),
+    ...(forkedOrigin ? { workspaceOrigin: forkedOrigin } : {}),
     summaryFile: path.join(newSessionDir, "summary.md"),
   };
 

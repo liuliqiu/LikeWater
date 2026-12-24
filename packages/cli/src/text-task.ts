@@ -16,7 +16,7 @@ export interface TextTaskOptions {
    * Optional workspace mode: "copy" (default) copies into runs/<traceId>/workspace;
    * "inPlace" runs directly against `workspaceDir`.
    */
-  workspaceMode?: "copy" | "inPlace";
+  workspaceMode?: "copy" | "worktree" | "inPlace";
 }
 
 /**

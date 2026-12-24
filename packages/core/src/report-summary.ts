@@ -138,11 +138,25 @@ export function formatReportSummary(
   lines.push(`- turns: ${act.turns}`);
   lines.push(`- costUsd: ${fmtUsd(act.costUsd)}`);
   lines.push(`- latencyMs: ${fmtNumber(act.latencyMs)}`);
-  lines.push(`- toolCalls: ${act.toolCalls} (failures: ${act.toolFailures})`);
+  const splitFailures =
+    act.toolRejected !== undefined || act.commandFailed !== undefined
+      ? ` (rejected: ${act.toolRejected ?? 0}, commandFailed: ${act.commandFailed ?? 0})`
+      : "";
+  lines.push(`- toolCalls: ${act.toolCalls} (failures: ${act.toolFailures})${splitFailures}`);
   lines.push(
     `- verifications: passed=${act.verificationsPassed} failed=${act.verificationsFailed}`,
   );
   lines.push(`- escalations: ${act.escalations}`);
+  const origin = report.workspaceOrigin;
+  if (origin) {
+    lines.push(`- workspaceMode: ${origin.mode}`);
+    lines.push(`- workspaceDir: ${origin.workspaceDir}`);
+    if (origin.sourceWorkspaceDir) lines.push(`- sourceWorkspaceDir: ${origin.sourceWorkspaceDir}`);
+    if (origin.originWorkspaceDir) lines.push(`- originWorkspaceDir: ${origin.originWorkspaceDir}`);
+    if (origin.baseCommit) lines.push(`- baseCommit: ${origin.baseCommit}`);
+    if (origin.baseSnapshot) lines.push(`- baseSnapshot: ${origin.baseSnapshot}`);
+    if (origin.sourceDirty !== undefined) lines.push(`- sourceDirty: ${origin.sourceDirty}`);
+  }
   if (report.verificationLogs && report.verificationLogs.length > 0) {
     for (const logPath of report.verificationLogs) {
       lines.push(`- verificationLog: ${logPath}`);
@@ -155,6 +169,26 @@ export function formatReportSummary(
     );
   }
   lines.push("");
+
+  const diff = report.workspaceDiff;
+  if (diff) {
+    lines.push("## Workspace Diff");
+    lines.push("");
+    if (!diff.available) {
+      lines.push(`- unavailable: ${diff.note ?? "not a git repository"}`);
+    } else {
+      if (diff.baseCommit && !diff.baseSnapshot) lines.push(`- baseCommit: ${diff.baseCommit}`);
+      if (diff.baseSnapshot) lines.push(`- baseSnapshot: ${diff.baseSnapshot}`);
+      lines.push(`- changedFiles: ${(diff.changedFiles ?? []).length}`);
+      for (const file of diff.changedFiles ?? []) lines.push(`  - ${file}`);
+      if (diff.diffStat) {
+        lines.push("- diffStat:");
+        for (const line of diff.diffStat.split("\n")) lines.push(`  ${line}`);
+      }
+      if (diff.truncated) lines.push("- diff: (truncated)");
+    }
+    lines.push("");
+  }
 
   const thoroughReasons = report.thoroughReasons ?? [];
   if (report.needsThoroughReview !== undefined || thoroughReasons.length > 0) {

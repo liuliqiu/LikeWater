@@ -64,11 +64,22 @@ import {
   type TaskSpec,
   TaskSpecSchema,
   type TraceEvent,
+  type WorkspaceMode,
+  type WorkspaceOrigin,
 } from "./schema.js";
 import { ALL_TOOL_NAMES, ToolRegistry, ToolRejectedError } from "./tools.js";
 import { generateTraceId, TraceWriter, traceCost } from "./trace.js";
 import { appendJsonl, ensureDir, round, toTokenCount, writeJsonFileAtomic } from "./util.js";
 import { runVerifiers } from "./verifier.js";
+import {
+  buildCopyPathMappings,
+  buildCopyWorkspaceOrigin,
+  collectWorkspaceDiff,
+  createWorktreeWorkspace,
+  removeWorktreeMetadata,
+  resolveTaskWorkspaceOrigin,
+  resolveTaskWorkspaceSource,
+} from "./workspace.js";
 
 export interface CompiledHarnessView {
   spec: HarnessSpec;
@@ -110,6 +121,8 @@ export interface ReportContext {
   budgetStop?: BudgetStopInfo;
   /** Deterministic partial results collected when stopped on a cost budget. */
   partial?: PartialResult;
+  /** Workspace provenance for this run (mode, origin, baseline). */
+  workspaceOrigin?: WorkspaceOrigin;
 }
 
 export interface EstimateOutput {
@@ -174,7 +187,7 @@ export interface RuntimeDeps {
   getModelPricing?: (modelId: string) => ModelPricingHint | undefined;
 }
 
-export type WorkspaceMode = "copy" | "inPlace";
+export type { WorkspaceMode } from "./schema.js";
 
 export interface RunTaskOptions {
   rootDir: string;
@@ -183,6 +196,8 @@ export interface RunTaskOptions {
   /**
    * Workspace handling mode:
    * - "copy" (default): copy the task workspace fixture into runs/<traceId>/workspace.
+   * - "worktree": detached git worktree of the task workspace fixture (git repos only;
+   *   dirty sources are snapshotted without mutating the source repo).
    * - "inPlace": use workspaceDir directly without copying, so edits/commands
    *   mutate the real target directory.
    */
@@ -256,8 +271,10 @@ export interface RunResult {
   tracePath: string;
   runDir: string;
   workspaceDir: string;
-  /** Workspace handling mode used for this run ("copy" or "inPlace"). */
+  /** Workspace handling mode used for this run ("copy", "worktree" or "inPlace"). */
   workspaceMode?: WorkspaceMode;
+  /** Workspace provenance (mode, origin, baseline/snapshot). */
+  workspaceOrigin?: WorkspaceOrigin;
   outcome: Outcome;
   estimate: TaskEstimate;
   decision?: DispatchDecision;
@@ -323,6 +340,7 @@ export const STAGING_EXCLUDE_DIRS: readonly string[] = [
   ".turbo",
   ".nyc_output",
   "coverage",
+  ".git",
 ];
 
 export function copyDirIfExists(
@@ -349,6 +367,7 @@ interface MutableSessionState {
   taskId: string;
   taskDir: string;
   workspaceDir: string;
+  workspaceOrigin?: WorkspaceOrigin;
   modelId: string;
   harnessId: string;
   turns: number;
@@ -366,6 +385,7 @@ interface ExecutionSetup {
   trace: TraceWriter;
   runDir: string;
   workspaceDir: string;
+  workspaceOrigin?: WorkspaceOrigin;
   sessionFile: string;
   sessionState: MutableSessionState;
   decision: DispatchDecision;
@@ -426,6 +446,7 @@ function serializeSession(
     taskId: state.taskId,
     taskDir: path.resolve(state.taskDir),
     workspaceDir: path.resolve(state.workspaceDir),
+    ...(state.workspaceOrigin ? { workspaceOrigin: state.workspaceOrigin } : {}),
     modelId: state.modelId,
     harnessId: state.harnessId,
     turns: state.turns,
@@ -452,9 +473,11 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
     onEvent: options.onEvent,
   });
   const runDir = path.join(rootDir, "runs", traceId);
-  const inPlace = options.workspaceMode === "inPlace";
-  const workspaceMode: WorkspaceMode = inPlace ? "inPlace" : "copy";
+  const workspaceMode: WorkspaceMode = options.workspaceMode ?? task.workspaceMode ?? "copy";
+  const inPlace = workspaceMode === "inPlace";
   let workspaceDir: string;
+  let workspaceOrigin: WorkspaceOrigin;
+  const declaredOrigin = resolveTaskWorkspaceOrigin(task, taskDir);
   if (inPlace) {
     if (!options.workspaceDir || options.workspaceDir.trim().length === 0) {
       throw new Error('workspaceMode "inPlace" requires workspaceDir');
@@ -463,15 +486,40 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
     ensureDir(workspaceDir);
     // Keep run records (trace/session/report) separate from the real workspace.
     ensureDir(runDir);
+    workspaceOrigin = {
+      mode: "inPlace",
+      workspaceDir,
+      sourceWorkspaceDir: workspaceDir,
+      ...(declaredOrigin ? { originWorkspaceDir: declaredOrigin } : {}),
+    };
   } else {
-    workspaceDir = path.join(runDir, "workspace");
+    // Clean any previous run directory; if it held a git worktree, remove its metadata first.
+    const existingWorkspace = path.join(runDir, "workspace");
+    if (fs.existsSync(existingWorkspace)) {
+      removeWorktreeMetadata(existingWorkspace);
+    }
     fs.rmSync(runDir, { recursive: true, force: true });
     ensureDir(runDir);
-    const fixtureDir = path.resolve(taskDir, task.workspace ?? "workspace");
-    if (fs.existsSync(fixtureDir)) {
-      fs.cpSync(fixtureDir, workspaceDir, { recursive: true });
+    const fixtureDir = resolveTaskWorkspaceSource(task, taskDir);
+    workspaceDir = path.join(runDir, "workspace");
+    if (workspaceMode === "worktree") {
+      const created = createWorktreeWorkspace({
+        sourceDir: fixtureDir,
+        worktreeDir: workspaceDir,
+        ...(declaredOrigin ? { originWorkspaceDir: declaredOrigin } : {}),
+      });
+      workspaceOrigin = created.origin;
     } else {
-      ensureDir(workspaceDir);
+      if (fs.existsSync(fixtureDir)) {
+        fs.cpSync(fixtureDir, workspaceDir, { recursive: true });
+      } else {
+        ensureDir(workspaceDir);
+      }
+      workspaceOrigin = buildCopyWorkspaceOrigin({
+        workspaceDir,
+        sourceWorkspaceDir: fixtureDir,
+        ...(declaredOrigin ? { originWorkspaceDir: declaredOrigin } : {}),
+      });
     }
   }
 
@@ -481,6 +529,7 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
     taskId: task.id,
     taskDir,
     workspaceDir,
+    workspaceOrigin,
     modelId: options.modelId ?? "unassigned",
     harnessId: options.harnessId ?? "unassigned",
     turns: 0,
@@ -489,6 +538,8 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
     counters: {
       toolCalls: 0,
       toolFailures: 0,
+      toolRejected: 0,
+      commandFailed: 0,
       verificationsPassed: 0,
       verificationsFailed: 0,
       escalations: 0,
@@ -515,6 +566,7 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
     modelOverride: options.modelId,
     harnessOverride: options.harnessId,
     workspaceDir,
+    workspaceOrigin,
   });
   writeSession("running");
 
@@ -543,6 +595,7 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
       runDir,
       workspaceDir,
       workspaceMode,
+      workspaceOrigin,
       outcome,
       estimate,
       decision: extra.decision,
@@ -568,6 +621,8 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
         turns: 0,
         toolCalls: 0,
         toolFailures: 0,
+        toolRejected: 0,
+        commandFailed: 0,
         verificationsPassed: 0,
         verificationsFailed: 0,
         escalations: 0,
@@ -584,6 +639,7 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
         actual,
         maxTurns: 0,
         events: trace.events,
+        workspaceOrigin,
       });
       const review = evaluateThoroughReview({
         outcome: "human",
@@ -665,6 +721,7 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
     trace,
     runDir,
     workspaceDir,
+    workspaceOrigin,
     sessionFile,
     sessionState,
     decision,
@@ -736,8 +793,22 @@ export async function resumeTask(
   ensureDir(runDir);
   const workspaceDir = path.resolve(options.workspaceDir ?? session.workspaceDir);
   ensureDir(workspaceDir);
+  const sessionOriginMode = session.workspaceOrigin?.mode;
+  const worktreeSnapshot =
+    sessionOriginMode === "worktree" && !fs.existsSync(path.join(workspaceDir, ".git"));
   const workspaceMode: WorkspaceMode =
-    options.workspaceMode ?? (workspaceDir === path.join(runDir, "workspace") ? "copy" : "inPlace");
+    options.workspaceMode ??
+    (worktreeSnapshot
+      ? "copy"
+      : (sessionOriginMode ??
+        (workspaceDir === path.join(runDir, "workspace") ? "copy" : "inPlace")));
+  const workspaceOrigin: WorkspaceOrigin = session.workspaceOrigin
+    ? { ...session.workspaceOrigin, mode: workspaceMode, workspaceDir }
+    : {
+        mode: workspaceMode,
+        workspaceDir,
+        sourceWorkspaceDir: workspaceDir,
+      };
   const sessionFile = path.join(runDir, "session.json");
 
   const decision = session.decision;
@@ -757,6 +828,7 @@ export async function resumeTask(
     taskId: session.taskId,
     taskDir: session.taskDir,
     workspaceDir,
+    workspaceOrigin,
     modelId: decision.modelId,
     harnessId: decision.harnessId,
     turns: startTurns,
@@ -789,6 +861,7 @@ export async function resumeTask(
     previousTurns: startTurns,
     maxTurns: turnLimit,
     workspaceDir,
+    workspaceOrigin,
   });
   trace.emit({
     type: "harness.loaded",
@@ -830,6 +903,7 @@ export async function resumeTask(
       runDir,
       workspaceDir,
       workspaceMode,
+      workspaceOrigin,
       outcome,
       estimate: finalEstimate,
       decision: extra.decision,
@@ -848,6 +922,7 @@ export async function resumeTask(
     trace,
     runDir,
     workspaceDir,
+    workspaceOrigin,
     sessionFile,
     sessionState,
     decision,
@@ -908,6 +983,16 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
     isolation: setup.isolation,
     commandTimeoutMs: setup.commandTimeoutMs,
   });
+  // Copy-mode origin/source path mappings: absolute paths under the declared
+  // origin or fixture source are remapped into the run workspace copy.
+  const workspaceMappings =
+    setup.workspaceOrigin && setup.workspaceOrigin.mode !== "inPlace"
+      ? buildCopyPathMappings(
+          workspaceDir,
+          setup.workspaceOrigin.sourceWorkspaceDir,
+          setup.workspaceOrigin.originWorkspaceDir,
+        )
+      : [];
   const customTools = loadCustomTools(setup.rootDir);
   for (const def of customTools) registry.registerCustomTool(def);
   const customNames = customTools.map((def) => def.name);
@@ -996,6 +1081,8 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
   let turns = startTurns;
   let toolCalls = sessionState.counters.toolCalls;
   let toolFailures = sessionState.counters.toolFailures;
+  let toolRejected = sessionState.counters.toolRejected ?? 0;
+  let commandFailed = sessionState.counters.commandFailed ?? 0;
   let verificationsPassed = sessionState.counters.verificationsPassed;
   let verificationsFailed = sessionState.counters.verificationsFailed;
   let escalations = sessionState.counters.escalations;
@@ -1028,6 +1115,8 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
     sessionState.counters = {
       toolCalls,
       toolFailures,
+      toolRejected,
+      commandFailed,
       verificationsPassed,
       verificationsFailed,
       escalations,
@@ -1616,6 +1705,7 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
           }
           if (!approved) {
             toolFailures += 1;
+            toolRejected += 1;
             trace.emit({
               type: "tool.rejected",
               name: call.name,
@@ -1637,12 +1727,16 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
           const result = await registry.execute(call.name, call.arguments, {
             workspaceDir,
             allowedTools,
+            workspaceMappings,
             isolation: setup.isolation,
             commandTimeoutMs: setup.commandTimeoutMs,
             ...(setup.signal ? { signal: setup.signal } : {}),
           });
           toolCalls += 1;
-          if (!result.ok) toolFailures += 1;
+          if (!result.ok) {
+            toolFailures += 1;
+            commandFailed += 1;
+          }
           const isolation = result.meta?.isolation as
             | "none"
             | "container"
@@ -1698,6 +1792,7 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
         } catch (error) {
           if (error instanceof ToolRejectedError) {
             toolFailures += 1;
+            toolRejected += 1;
             trace.emit({
               type: "tool.rejected",
               name: call.name,
@@ -1783,6 +1878,8 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
     turns,
     toolCalls,
     toolFailures,
+    toolRejected,
+    commandFailed,
     verificationsPassed,
     verificationsFailed,
     escalations,
@@ -1843,6 +1940,7 @@ async function finalizeRun(
       events: trace.events,
       reporterMode,
       error: lastError,
+      ...(setup.workspaceOrigin ? { workspaceOrigin: setup.workspaceOrigin } : {}),
       ...(budgetStop ? { budgetStop } : {}),
       ...(partial ? { partial } : {}),
     };
@@ -1901,6 +1999,9 @@ async function finalizeRun(
         ),
       ),
     ];
+    const workspaceDiff = setup.workspaceOrigin
+      ? collectWorkspaceDiff(setup.workspaceDir, setup.workspaceOrigin)
+      : undefined;
     report = ExecutionReportSchema.parse({
       ...report,
       traceId: setup.sessionState.traceId,
@@ -1916,6 +2017,8 @@ async function finalizeRun(
       ...(loop.paused ? { pauseReason: "max-turns" as const } : {}),
       ...(budgetStop ? { budgetStop } : {}),
       ...(partial ? { partial } : {}),
+      ...(setup.workspaceOrigin ? { workspaceOrigin: setup.workspaceOrigin } : {}),
+      ...(workspaceDiff ? { workspaceDiff } : {}),
     });
     const review = evaluateThoroughReview({
       outcome: report.outcome,

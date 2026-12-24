@@ -27,6 +27,20 @@ const TMPDIR_ENV_PREFIX = "$" + "{TMPDIR}";
 interface ShellWord {
   value: string;
   raw: string;
+  /** Source offsets of this word in the script being checked (for path rewrites). */
+  start: number;
+  end: number;
+}
+
+export interface ShellPathMapping {
+  from: string;
+  to: string;
+}
+
+export interface ShellRewrite {
+  start: number;
+  end: number;
+  replacement: string;
 }
 
 type ShellToken =
@@ -46,6 +60,10 @@ interface GuardState {
   temps: string[];
   reject: RejectConstructor;
   depth: number;
+  /** Copy-mode path mappings (origin/source absolute root -> run workspace). */
+  mappings: ShellPathMapping[];
+  /** Rewrites collected when a mapped path is referenced (source offsets). */
+  rewrites: ShellRewrite[] | null;
 }
 
 function isMeta(ch: string): boolean {
@@ -252,7 +270,7 @@ function readWord(
     value += ch;
     i += 1;
   }
-  return { word: { value, raw: src.slice(start, i) }, next: i };
+  return { word: { value, raw: src.slice(start, i), start, end: i }, next: i };
 }
 
 function skipHeredocBodies(src: string, start: number, pending: PendingHeredoc[]): number {
@@ -463,8 +481,58 @@ function isAllowedAbsolute(state: GuardState, resolved: string): boolean {
   return false;
 }
 
-function checkPathToken(value: string, state: GuardState): void {
-  if (!value || value === "-") return;
+function shellQuoteWord(value: string): string {
+  if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(value)) return value;
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+function mapAbsolutePath(resolved: string, state: GuardState): string | undefined {
+  if (state.mappings.length === 0) return undefined;
+  for (const mapping of state.mappings) {
+    const from = path.resolve(mapping.from);
+    const to = path.resolve(mapping.to);
+    if (resolved === from) return to;
+    if (resolved.startsWith(from + path.sep)) {
+      const rel = path.relative(from, resolved);
+      return path.join(to, rel);
+    }
+  }
+  return undefined;
+}
+
+function recordRewrite(
+  state: GuardState,
+  word: ShellWord | undefined,
+  value: string,
+  mapped: string,
+  offsetInWord?: number,
+): void {
+  if (!state.rewrites || !word) return;
+  let offset = offsetInWord;
+  if (offset === undefined) {
+    if (word.value === value) offset = 0;
+    else {
+      const idx = word.value.indexOf(value);
+      if (idx === -1) return;
+      offset = idx;
+    }
+  }
+  if (word.value.slice(offset, offset + value.length) !== value) return;
+  const newValue = word.value.slice(0, offset) + mapped + word.value.slice(offset + value.length);
+  state.rewrites.push({
+    start: word.start,
+    end: word.end,
+    replacement: shellQuoteWord(newValue),
+  });
+}
+
+function checkPathToken(
+  value: string,
+  state: GuardState,
+  word?: ShellWord,
+  offsetInWord?: number,
+): string | undefined {
+  if (!value || value === "-") return undefined;
   const v = value.includes("\\") ? value.replace(/\\/g, "/") : value;
   if (
     v === "~" ||
@@ -478,24 +546,45 @@ function checkPathToken(value: string, state: GuardState): void {
       `home-directory paths are not allowed in shell commands: ${value} (allowed root: ${state.workspaceAbs})`,
     );
   }
-  if (v.startsWith("$TMPDIR") || v.startsWith(TMPDIR_ENV_PREFIX)) return;
-  if (v.includes("$") || v.includes("`")) return;
+  if (v.startsWith("$TMPDIR") || v.startsWith(TMPDIR_ENV_PREFIX)) return undefined;
+  if (v.includes("$") || v.includes("`")) return undefined;
   if (v.startsWith("/")) {
     const resolved = path.resolve(v);
-    if (isAllowedAbsolute(state, resolved)) return;
+    if (isInside(state.workspaceAbs, resolved) || isInside(state.workspaceReal, resolved)) {
+      return resolved;
+    }
+    const mapped = mapAbsolutePath(resolved, state);
+    if (mapped !== undefined) {
+      if (!state.rewrites) {
+        throw rejected(
+          state,
+          `origin path mapping is not supported inside a nested shell script: ${value} (allowed root: ${state.workspaceAbs})`,
+        );
+      }
+      recordRewrite(state, word, value, mapped, offsetInWord);
+      return mapped;
+    }
+    if (isAllowedAbsolute(state, resolved)) return resolved;
+    const hints: string[] = [
+      `allowed root: ${state.workspaceAbs}`,
+      "temp dirs like /tmp and $TMPDIR are allowed",
+    ];
+    if (state.mappings.length > 0) {
+      hints.push(`mapped origins: ${state.mappings.map((m) => `${m.from} -> ${m.to}`).join(", ")}`);
+    }
     throw rejected(
       state,
-      `absolute path outside workspace is not allowed: ${value} (allowed root: ${state.workspaceAbs}; temp dirs like /tmp and $TMPDIR are allowed)`,
+      `absolute path outside workspace is not allowed: ${value} (${hints.join("; ")})`,
     );
   }
-  if (!v.includes("/") && v !== "." && v !== "..") return;
+  if (!v.includes("/") && v !== "." && v !== "..") return undefined;
   const resolved = path.resolve(state.cwd, v);
   const root = allowedRootFor(state);
   const allowed =
     isInside(state.workspaceAbs, resolved) ||
     isInside(state.workspaceReal, resolved) ||
     (root !== state.workspaceAbs && isInside(root, resolved));
-  if (allowed) return;
+  if (allowed) return resolved;
   throw rejected(
     state,
     `shell command path traversal escapes workspace: ${value} (allowed root: ${root})`,
@@ -622,9 +711,6 @@ const ECHO_LIKE_COMMANDS = new Set([
   "id",
   "uname",
   "hostname",
-  "test",
-  "[",
-  "[[",
   "trap",
   "wait",
   "shift",
@@ -635,6 +721,7 @@ const GREP_LIKE_COMMANDS = new Set(["grep", "egrep", "fgrep", "rg", "ag", "ack",
 const AWK_LIKE_COMMANDS = new Set(["awk", "gawk", "mawk", "nawk"]);
 const SHELL_COMMANDS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 const CODE_COMMANDS = new Set(["node", "python", "python3", "perl", "ruby", "php", "deno", "bun"]);
+const TEST_LIKE_COMMANDS = new Set(["test", "[", "[[", "exists"]);
 
 /** Consume an option argument for a short-flag cluster; returns how many extra words to skip. */
 function shortClusterExtra(
@@ -656,10 +743,10 @@ function shortClusterExtra(
       if (c === "f") {
         onPattern();
         if (k < v.length - 1) {
-          checkPathToken(v.slice(k + 1), state);
+          checkPathToken(v.slice(k + 1), state, args[i], k + 1);
           return 0;
         }
-        if (i + 1 < args.length) checkPathToken(args[i + 1]!.value, state);
+        if (i + 1 < args.length) checkPathToken(args[i + 1]!.value, state, args[i + 1]);
         return 1;
       }
       if (c === "A" || c === "B" || c === "C" || c === "m") {
@@ -673,20 +760,21 @@ function shortClusterExtra(
       if (c === "f") {
         onPattern();
         if (k < v.length - 1) {
-          checkPathToken(v.slice(k + 1), state);
+          checkPathToken(v.slice(k + 1), state, args[i], k + 1);
           return 0;
         }
-        if (i + 1 < args.length) checkPathToken(args[i + 1]!.value, state);
+        if (i + 1 < args.length) checkPathToken(args[i + 1]!.value, state, args[i + 1]);
         return 1;
       }
     } else {
       if (c === "f" || c === "e") {
         onPattern();
         if (k < v.length - 1) {
-          if (c === "f") checkPathToken(v.slice(k + 1), state);
+          if (c === "f") checkPathToken(v.slice(k + 1), state, args[i], k + 1);
           return 0;
         }
-        if (c === "f" && i + 1 < args.length) checkPathToken(args[i + 1]!.value, state);
+        if (c === "f" && i + 1 < args.length)
+          checkPathToken(args[i + 1]!.value, state, args[i + 1]);
         return 1;
       }
       if (c === "F" || c === "v") {
@@ -717,9 +805,9 @@ function checkGrepArgs(args: ShellWord[], state: GuardState): void {
           if (name === "--regexp") patternSupplied = true;
           else if (name === "--file") {
             patternSupplied = true;
-            checkPathToken(val, state);
+            checkPathToken(val, state, args[i], eq + 1);
           } else if (name === "--exclude-from" || name === "--include-from") {
-            checkPathToken(val, state);
+            checkPathToken(val, state, args[i], eq + 1);
           }
           i += 1;
           continue;
@@ -731,12 +819,12 @@ function checkGrepArgs(args: ShellWord[], state: GuardState): void {
         }
         if (v === "--file") {
           patternSupplied = true;
-          if (i + 1 < args.length) checkPathToken(args[i + 1]!.value, state);
+          if (i + 1 < args.length) checkPathToken(args[i + 1]!.value, state, args[i + 1]);
           i += 2;
           continue;
         }
         if (v === "--exclude-from" || v === "--include-from") {
-          if (i + 1 < args.length) checkPathToken(args[i + 1]!.value, state);
+          if (i + 1 < args.length) checkPathToken(args[i + 1]!.value, state, args[i + 1]);
           i += 2;
           continue;
         }
@@ -758,7 +846,7 @@ function checkGrepArgs(args: ShellWord[], state: GuardState): void {
       i += 1;
       continue;
     }
-    checkPathToken(v, state);
+    checkPathToken(v, state, args[i]);
     i += 1;
   }
 }
@@ -804,8 +892,8 @@ function checkSedArgs(args: ShellWord[], state: GuardState, awkMode: boolean): v
         if (name === "--expression" || name === "--file") {
           scriptSupplied = true;
           if (name === "--file") {
-            if (val !== undefined) checkPathToken(val, state);
-            else if (i + 1 < args.length) checkPathToken(args[i + 1]!.value, state);
+            if (val !== undefined) checkPathToken(val, state, args[i], eq + 1);
+            else if (i + 1 < args.length) checkPathToken(args[i + 1]!.value, state, args[i + 1]);
           }
           i += val === undefined ? 2 : 1;
           continue;
@@ -815,7 +903,7 @@ function checkSedArgs(args: ShellWord[], state: GuardState, awkMode: boolean): v
           continue;
         }
         if (!awkMode && name === "--in-place" && val !== undefined) {
-          if (val.startsWith(".") || val.includes("/")) checkPathToken(val, state);
+          if (val.startsWith(".") || val.includes("/")) checkPathToken(val, state, args[i], eq + 1);
         }
         i += 1;
         continue;
@@ -851,7 +939,7 @@ function checkSedArgs(args: ShellWord[], state: GuardState, awkMode: boolean): v
       i += 1;
       continue;
     }
-    checkPathToken(v, state);
+    checkPathToken(v, state, args[i]);
     i += 1;
   }
 }
@@ -860,7 +948,7 @@ function checkFindArgs(args: ShellWord[], state: GuardState): void {
   for (const w of args) {
     const v = w.value;
     if (v.startsWith("-") || v === "!" || v === "(" || v === ")") break;
-    checkPathToken(v, state);
+    checkPathToken(v, state, w);
   }
 }
 
@@ -903,34 +991,34 @@ function checkCurlArgs(args: ShellWord[], state: GuardState): void {
       const eq = v.indexOf("=");
       const name = v.slice(0, eq);
       const val = v.slice(eq + 1);
-      if (CURL_PATH_OPTIONS.has(name)) checkPathToken(val, state);
+      if (CURL_PATH_OPTIONS.has(name)) checkPathToken(val, state, args[i], eq + 1);
       else if (
         (name === "--data" || name === "--data-binary" || name === "--data-raw") &&
         val.startsWith("@")
       ) {
-        checkPathToken(val.slice(1), state);
+        checkPathToken(val.slice(1), state, args[i], eq + 2);
       }
       continue;
     }
     if (CURL_PATH_OPTIONS.has(v)) {
       if (i + 1 < args.length) {
-        checkPathToken(args[i + 1]!.value, state);
+        checkPathToken(args[i + 1]!.value, state, args[i + 1]);
         i += 1;
       }
       continue;
     }
     if (v === "-d" || v === "--data" || v === "--data-binary" || v === "--data-raw") {
       const next = args[i + 1]?.value;
-      if (next && next.startsWith("@")) checkPathToken(next.slice(1), state);
+      if (next && next.startsWith("@")) checkPathToken(next.slice(1), state, args[i + 1], 1);
       i += 1;
       continue;
     }
     if (v.length > 2 && !v.startsWith("--")) {
       const flag = v.slice(0, 2);
       if (CURL_PATH_OPTIONS.has(flag)) {
-        checkPathToken(v.slice(2), state);
+        checkPathToken(v.slice(2), state, args[i], 2);
       } else if (flag === "-d" && v.slice(2).startsWith("@")) {
-        checkPathToken(v.slice(3), state);
+        checkPathToken(v.slice(3), state, args[i], 3);
       }
     }
   }
@@ -949,7 +1037,7 @@ function checkCodeArgs(cmdName: string, args: ShellWord[], state: GuardState): v
     const v = w.value;
     if (v === "--") {
       for (let j = i + 1; j < args.length; j += 1) {
-        if (looksLikePathArg(args[j]!)) checkPathToken(args[j]!.value, state);
+        if (looksLikePathArg(args[j]!)) checkPathToken(args[j]!.value, state, args[j]);
       }
       return;
     }
@@ -972,7 +1060,7 @@ function checkCodeArgs(cmdName: string, args: ShellWord[], state: GuardState): v
       i += 1;
       continue;
     }
-    if (looksLikePathArg(w)) checkPathToken(v, state);
+    if (looksLikePathArg(w)) checkPathToken(v, state, w);
   }
 }
 
@@ -1009,7 +1097,7 @@ function processGenericArgs(args: ShellWord[], state: GuardState): void {
         if (eq !== -1) {
           const name = v.slice(0, eq);
           const val = v.slice(eq + 1);
-          if (isPathishOptionName(name)) checkPathToken(val, state);
+          if (isPathishOptionName(name)) checkPathToken(val, state, args[i], eq + 1);
           i += 1;
           continue;
         }
@@ -1018,7 +1106,7 @@ function processGenericArgs(args: ShellWord[], state: GuardState): void {
           continue;
         }
         if (isPathishOptionName(v) && i + 1 < args.length) {
-          checkPathToken(args[i + 1]!.value, state);
+          checkPathToken(args[i + 1]!.value, state, args[i + 1]);
           i += 2;
           continue;
         }
@@ -1030,20 +1118,20 @@ function processGenericArgs(args: ShellWord[], state: GuardState): void {
         continue;
       }
       if (PATH_SHORT_OPTIONS.has(v)) {
-        if (i + 1 < args.length) checkPathToken(args[i + 1]!.value, state);
+        if (i + 1 < args.length) checkPathToken(args[i + 1]!.value, state, args[i + 1]);
         i += 2;
         continue;
       }
       if (v.length > 2) {
         const flag = v.slice(0, 2);
         if (PATH_SHORT_OPTIONS.has(flag)) {
-          checkPathToken(v.slice(2), state);
+          checkPathToken(v.slice(2), state, args[i], 2);
         }
       }
       i += 1;
       continue;
     }
-    if (looksLikePathArg(w)) checkPathToken(v, state);
+    if (looksLikePathArg(w)) checkPathToken(v, state, w);
     i += 1;
   }
 }
@@ -1068,7 +1156,7 @@ function checkCommandWord(word: ShellWord, state: GuardState): void {
       `home-directory paths are not allowed in shell commands: ${v} (allowed root: ${state.workspaceAbs})`,
     );
   }
-  if (v.includes("/") || v.startsWith(".")) checkPathToken(v, state);
+  if (v.includes("/") || v.startsWith(".")) checkPathToken(v, state, word);
 }
 
 function updateCwdFromCd(args: ShellWord[], state: GuardState): void {
@@ -1087,8 +1175,9 @@ function updateCwdFromCd(args: ShellWord[], state: GuardState): void {
   if (!target) return;
   const v = target.value;
   if (v === "-") return;
-  checkPathToken(v, state);
-  const normalized = v.includes("\\") ? v.replace(/\\/g, "/") : v;
+  const checked = checkPathToken(v, state, target);
+  const effective = checked ?? v;
+  const normalized = effective.includes("\\") ? effective.replace(/\\/g, "/") : effective;
   if (normalized.includes("$") || normalized.includes("`")) return;
   state.cwd = path.isAbsolute(normalized)
     ? path.resolve(normalized)
@@ -1124,7 +1213,7 @@ function unwrapCommand(
         if (v.startsWith("-") && v !== "-") {
           if (v === "-u" || v === "--unset") i += 1;
           if (v === "-C" || v === "--chdir") {
-            if (rest[i + 1]) checkPathToken(rest[i + 1]!.value, state);
+            if (rest[i + 1]) checkPathToken(rest[i + 1]!.value, state, rest[i + 1]);
             i += 1;
           }
           i += 1;
@@ -1145,7 +1234,7 @@ function unwrapCommand(
       while (i < rest.length && rest[i]!.value.startsWith("-")) {
         const v = rest[i]!.value;
         if (v === "-a" || v === "--arg-file") {
-          if (rest[i + 1]) checkPathToken(rest[i + 1]!.value, state);
+          if (rest[i + 1]) checkPathToken(rest[i + 1]!.value, state, rest[i + 1]);
           i += 2;
           continue;
         }
@@ -1197,7 +1286,7 @@ function processSimpleCommand(
   state: GuardState,
 ): void {
   for (const r of redirects) {
-    if (r.target && !r.skipCheck) checkPathToken(r.target.value, state);
+    if (r.target && !r.skipCheck) checkPathToken(r.target.value, state, r.target);
   }
   let idx = 0;
   while (idx < words.length && isAssignment(words[idx]!)) idx += 1;
@@ -1214,6 +1303,15 @@ function processSimpleCommand(
 
   if (effectiveName === "cd" || effectiveName === "pushd") {
     updateCwdFromCd(args, state);
+    return;
+  }
+  if (TEST_LIKE_COMMANDS.has(effectiveName)) {
+    for (const w of args) {
+      const v = w.value;
+      if (v === "--" || v === "!" || v === "(" || v === ")") continue;
+      if (v.startsWith("-") && v !== "-") continue;
+      if (looksLikePathArg(w)) checkPathToken(v, state, w);
+    }
     return;
   }
   if (effectiveName === "popd") return;
@@ -1251,17 +1349,17 @@ function processSimpleCommand(
     while (i < args.length) {
       const v = args[i]!.value;
       if (v === "-C" || v === "--git-dir" || v === "--work-tree") {
-        if (args[i + 1]) checkPathToken(args[i + 1]!.value, state);
+        if (args[i + 1]) checkPathToken(args[i + 1]!.value, state, args[i + 1]);
         i += 2;
         continue;
       }
       if (v.startsWith("--git-dir=") || v.startsWith("--work-tree=")) {
-        checkPathToken(v.slice(v.indexOf("=") + 1), state);
+        checkPathToken(v.slice(v.indexOf("=") + 1), state, args[i], v.indexOf("=") + 1);
         i += 1;
         continue;
       }
       if (v.startsWith("-C") && v.length > 2) {
-        checkPathToken(v.slice(2), state);
+        checkPathToken(v.slice(2), state, args[i], 2);
         i += 1;
         continue;
       }
@@ -1287,7 +1385,11 @@ function processSimpleCommand(
 
 function checkScript(script: string, state: GuardState): void {
   if (state.depth > 8) return;
-  const nextState: GuardState = { ...state, depth: state.depth + 1 };
+  const nextState: GuardState = {
+    ...state,
+    depth: state.depth + 1,
+    rewrites: state.depth === 0 ? state.rewrites : null,
+  };
   const { tokens, substitutions } = tokenizeShell(script);
   for (const sub of substitutions) checkScript(sub, { ...nextState, cwd: state.cwd });
   let words: ShellWord[] = [];
@@ -1332,6 +1434,19 @@ function checkScript(script: string, state: GuardState): void {
  * relative paths that stay inside the workspace after lexical resolution are
  * allowed.
  */
+export interface ShellGuardOptions {
+  /** Copy-mode mappings: absolute paths under `from` are remapped into `to`. */
+  mappings?: ShellPathMapping[];
+  /** When provided, mapped paths record source rewrites here (top-level script). */
+  rewrites?: ShellRewrite[];
+}
+
+/**
+ * Check (and optionally collect rewrite offsets for) a model-issued shell
+ * command. With `options.mappings`, absolute paths under a mapped origin are
+ * allowed and rewritten into the workspace copy; paths outside both the
+ * workspace and the mapped origins are rejected with an actionable hint.
+ */
 export function assertShellCommandAllowedWith(
   cmd: string,
   workspaceDir: string,
@@ -1343,6 +1458,7 @@ export function assertShellCommandAllowedWith(
       this.reason = reason;
     }
   },
+  options: ShellGuardOptions = {},
 ): void {
   const workspaceAbs = path.resolve(workspaceDir);
   let workspaceReal = workspaceAbs;
@@ -1358,6 +1474,64 @@ export function assertShellCommandAllowedWith(
     temps: tempRoots(),
     reject,
     depth: 0,
+    mappings: (options.mappings ?? []).map((mapping) => ({
+      from: path.resolve(mapping.from),
+      to: path.resolve(mapping.to),
+    })),
+    rewrites: options.rewrites ?? null,
   };
   checkScript(cmd, state);
+}
+
+function applyRewrites(cmd: string, rewrites: ShellRewrite[]): string {
+  if (rewrites.length === 0) return cmd;
+  // Drop overlapping rewrites, then apply right-to-left so offsets stay valid.
+  const sorted = [...rewrites].sort((a, b) => a.start - b.start || b.end - a.end);
+  const accepted: ShellRewrite[] = [];
+  let lastEnd = -1;
+  for (const rewrite of sorted) {
+    if (rewrite.start < lastEnd) continue;
+    accepted.push(rewrite);
+    lastEnd = rewrite.end;
+  }
+  let out = cmd;
+  for (let i = accepted.length - 1; i >= 0; i -= 1) {
+    const rewrite = accepted[i]!;
+    out = out.slice(0, rewrite.start) + rewrite.replacement + out.slice(rewrite.end);
+  }
+  return out;
+}
+
+export interface RewriteShellCommandResult {
+  command: string;
+  rewritten: boolean;
+  mappings: ShellPathMapping[];
+}
+
+/**
+ * Validate a shell command and rewrite absolute paths under mapped origins
+ * (copy-mode origin/source workspaces) to the run workspace copy.
+ */
+export function rewriteShellCommandPaths(
+  cmd: string,
+  workspaceDir: string,
+  mappings: ShellPathMapping[],
+  reject: RejectConstructor,
+): RewriteShellCommandResult {
+  const rewrites: ShellRewrite[] = [];
+  assertShellCommandAllowedWith(cmd, workspaceDir, reject, {
+    mappings,
+    rewrites,
+  });
+  const normalizedMappings = mappings.map((mapping) => ({
+    from: path.resolve(mapping.from),
+    to: path.resolve(mapping.to),
+  }));
+  if (rewrites.length === 0) {
+    return { command: cmd, rewritten: false, mappings: normalizedMappings };
+  }
+  const command = applyRewrites(cmd, rewrites);
+  // Re-validate the rewritten command so every path is inside the workspace.
+  assertShellCommandAllowedWith(command, workspaceDir, reject);
+  return { command, rewritten: true, mappings: normalizedMappings };
 }

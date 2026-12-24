@@ -20,7 +20,11 @@ import {
   probeDocker,
 } from "./isolation.js";
 import type { ToolDefinition } from "./model.js";
-import { assertShellCommandAllowedWith as assertShellAllowed } from "./shell-guard.js";
+import {
+  assertShellCommandAllowedWith as assertShellAllowed,
+  rewriteShellCommandPaths,
+  type ShellPathMapping,
+} from "./shell-guard.js";
 
 export { runShellCommand, type ShellResult } from "./exec.js";
 
@@ -134,6 +138,12 @@ export class ToolRejectedError extends Error {
 export interface ToolContext {
   workspaceDir: string;
   allowedTools: string[];
+  /**
+   * Copy-mode path mappings (origin/source workspace root -> run workspace).
+   * Absolute paths under a mapped origin are remapped into the workspace copy;
+   * other external absolute paths are still rejected.
+   */
+  workspaceMappings?: ShellPathMapping[];
   /** Resolved run_command isolation config (defaults to registry config / mode none). */
   isolation?: IsolationConfig;
   /** Default run_command timeout (ms) resolved for this run (task/harness default). */
@@ -160,15 +170,57 @@ function isInside(root: string, candidate: string): boolean {
  * absolute paths outside the workspace. Temp directories (/tmp, $TMPDIR) and
  * relative paths that stay inside the workspace are allowed.
  */
-export function assertShellCommandAllowed(cmd: string, workspaceDir: string): void {
-  assertShellAllowed(cmd, workspaceDir, ToolRejectedError);
+export function assertShellCommandAllowed(
+  cmd: string,
+  workspaceDir: string,
+  mappings: ShellPathMapping[] = [],
+): void {
+  assertShellAllowed(cmd, workspaceDir, ToolRejectedError, { mappings });
+}
+
+/** Rewrite mapped origin paths in a shell command and record whether it changed. */
+export function rewriteShellCommand(
+  cmd: string,
+  workspaceDir: string,
+  mappings: ShellPathMapping[] = [],
+): { command: string; rewritten: boolean } {
+  const result = rewriteShellCommandPaths(cmd, workspaceDir, mappings, ToolRejectedError);
+  return { command: result.command, rewritten: result.rewritten };
+}
+
+/**
+ * Map an absolute path under a copied workspace origin/source to the matching
+ * path inside the run workspace copy. Returns undefined when not mapped.
+ */
+export function mapWorkspacePath(
+  workspaceDir: string,
+  absPath: string,
+  mappings: ShellPathMapping[] = [],
+): string | undefined {
+  if (!path.isAbsolute(absPath)) return undefined;
+  const workspaceAbs = path.resolve(workspaceDir);
+  const resolved = path.resolve(absPath);
+  for (const mapping of mappings) {
+    const from = path.resolve(mapping.from);
+    const to = path.resolve(mapping.to);
+    if (resolved === from) return to;
+    if (resolved.startsWith(from + path.sep)) {
+      return path.join(to, path.relative(from, resolved));
+    }
+  }
+  return undefined;
 }
 
 /**
  * Resolve a model-supplied path inside the workspace. Rejects absolute paths,
- * traversal and symlink escapes.
+ * traversal and symlink escapes. Absolute paths under a mapped copy origin
+ * (originWorkspaceDir/sourceWorkspaceDir) are remapped into the workspace copy.
  */
-export function resolveInsideWorkspace(workspaceDir: string, relPath: string): string {
+export function resolveInsideWorkspace(
+  workspaceDir: string,
+  relPath: string,
+  options: { mappings?: ShellPathMapping[] } = {},
+): string {
   const workspaceAbs = path.resolve(workspaceDir);
   if (!fs.existsSync(workspaceAbs)) {
     throw new ToolRejectedError(`workspace does not exist: ${workspaceAbs}`);
@@ -178,7 +230,14 @@ export function resolveInsideWorkspace(workspaceDir: string, relPath: string): s
     throw new ToolRejectedError("empty or invalid path");
   }
   if (path.isAbsolute(relPath)) {
-    throw new ToolRejectedError(`absolute paths are not allowed: ${relPath}`);
+    const mapped = mapWorkspacePath(workspaceAbs, relPath, options.mappings ?? []);
+    if (mapped === undefined) {
+      const origins = (options.mappings ?? []).map((m) => `${m.from} -> ${m.to}`).join(", ");
+      throw new ToolRejectedError(
+        `absolute paths are not allowed: ${relPath}${origins ? ` (mapped origins: ${origins})` : ""}`,
+      );
+    }
+    relPath = path.relative(workspaceAbs, mapped) || ".";
   }
   const resolved = path.resolve(workspaceAbs, relPath);
   if (!isInside(workspaceAbs, resolved)) {
@@ -528,7 +587,9 @@ export class ToolRegistry {
       },
       async (args, ctx) => {
         const rel = String(args.path ?? "");
-        const resolved = resolveInsideWorkspace(ctx.workspaceDir, rel);
+        const resolved = resolveInsideWorkspace(ctx.workspaceDir, rel, {
+          mappings: ctx.workspaceMappings ?? [],
+        });
         if (!fs.existsSync(resolved)) return { ok: false, output: `ERROR: file not found: ${rel}` };
         const stat = fs.statSync(resolved);
         if (stat.isDirectory()) return { ok: false, output: `ERROR: is a directory: ${rel}` };
@@ -605,7 +666,9 @@ export class ToolRegistry {
       },
       async (args, ctx) => {
         const rel = String(args.path ?? "");
-        const resolved = resolveInsideWorkspace(ctx.workspaceDir, rel);
+        const resolved = resolveInsideWorkspace(ctx.workspaceDir, rel, {
+          mappings: ctx.workspaceMappings ?? [],
+        });
         fs.mkdirSync(path.dirname(resolved), { recursive: true });
         fs.writeFileSync(resolved, String(args.content ?? ""), "utf8");
         return { ok: true, output: `wrote ${rel}` };
@@ -630,7 +693,9 @@ export class ToolRegistry {
       },
       async (args, ctx) => {
         const rel = String(args.path ?? "");
-        const resolved = resolveInsideWorkspace(ctx.workspaceDir, rel);
+        const resolved = resolveInsideWorkspace(ctx.workspaceDir, rel, {
+          mappings: ctx.workspaceMappings ?? [],
+        });
         if (!fs.existsSync(resolved)) return { ok: false, output: `ERROR: file not found: ${rel}` };
         const stat = fs.statSync(resolved);
         if (stat.isDirectory()) return { ok: false, output: `ERROR: is a directory: ${rel}` };
@@ -682,7 +747,9 @@ export class ToolRegistry {
       },
       async (args, ctx) => {
         const rel = String(args.path ?? ".");
-        const resolved = resolveInsideWorkspace(ctx.workspaceDir, rel);
+        const resolved = resolveInsideWorkspace(ctx.workspaceDir, rel, {
+          mappings: ctx.workspaceMappings ?? [],
+        });
         if (!fs.existsSync(resolved))
           return { ok: false, output: `ERROR: directory not found: ${rel}` };
         if (!fs.statSync(resolved).isDirectory()) {
@@ -714,7 +781,9 @@ export class ToolRegistry {
         const pattern = String(args.pattern ?? "").trim();
         if (!pattern) return { ok: false, output: "ERROR: empty glob pattern" };
         const relDir = String(args.path ?? ".");
-        const resolvedDir = resolveInsideWorkspace(ctx.workspaceDir, relDir);
+        const resolvedDir = resolveInsideWorkspace(ctx.workspaceDir, relDir, {
+          mappings: ctx.workspaceMappings ?? [],
+        });
         if (!fs.existsSync(resolvedDir)) {
           return { ok: false, output: `ERROR: directory not found: ${relDir}` };
         }
@@ -766,7 +835,9 @@ export class ToolRegistry {
           return { ok: false, output: `ERROR: invalid regex: ${(error as Error).message}` };
         }
         const relPath = String(args.path ?? ".");
-        const resolved = resolveInsideWorkspace(ctx.workspaceDir, relPath);
+        const resolved = resolveInsideWorkspace(ctx.workspaceDir, relPath, {
+          mappings: ctx.workspaceMappings ?? [],
+        });
         if (!fs.existsSync(resolved)) {
           return { ok: false, output: `ERROR: path not found: ${relPath}` };
         }
@@ -929,16 +1000,28 @@ export class ToolRegistry {
         } catch (error) {
           throw new ToolRejectedError((error as Error).message);
         }
-        assertShellCommandAllowed(cmd, ctx.workspaceDir);
+        const mappings = ctx.workspaceMappings ?? [];
+        const { command: effectiveCmd, rewritten } =
+          mappings.length > 0
+            ? rewriteShellCommand(cmd, ctx.workspaceDir, mappings)
+            : (() => {
+                assertShellCommandAllowed(cmd, ctx.workspaceDir);
+                return { command: cmd, rewritten: false };
+              })();
         const isolation = ctx.isolation ?? this.isolationConfig;
 
         const runLocal = async (effective: EffectiveIsolation, reason?: string) => {
-          const result = await runShellCommand(cmd, ctx.workspaceDir, {
+          const result = await runShellCommand(effectiveCmd, ctx.workspaceDir, {
             timeoutMs,
             maxOutputBytes: this.maxOutputBytes,
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           });
-          return this.formatCommandResult(result, effective, timeoutMs, reason);
+          const formatted = this.formatCommandResult(result, effective, timeoutMs, reason);
+          if (rewritten) {
+            formatted.meta = { ...(formatted.meta ?? {}), pathRemapped: true };
+            formatted.output = `${formatted.output}${formatted.output ? "\n" : ""}[path remapped to workspace copy]`;
+          }
+          return formatted;
         };
 
         if (isolation.mode !== "container") {
@@ -968,7 +1051,7 @@ export class ToolRegistry {
         }
 
         const containerName = makeContainerName();
-        const argv = buildDockerArgs(isolation, ctx.workspaceDir, cmd, containerName);
+        const argv = buildDockerArgs(isolation, ctx.workspaceDir, effectiveCmd, containerName);
         const result = await this.runner("docker", argv, {
           cwd: ctx.workspaceDir,
           timeoutMs,

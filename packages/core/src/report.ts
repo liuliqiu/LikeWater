@@ -8,6 +8,8 @@ import type {
   TaskEstimate,
   TaskSpec,
   TraceEvent,
+  WorkspaceDiff,
+  WorkspaceOrigin,
 } from "./schema.js";
 import { round } from "./util.js";
 
@@ -186,6 +188,8 @@ export interface DeterministicReportInput {
   error?: string;
   budgetStop?: BudgetStopInfo;
   partial?: PartialResult;
+  workspaceOrigin?: WorkspaceOrigin;
+  workspaceDiff?: WorkspaceDiff;
 }
 
 /**
@@ -320,6 +324,8 @@ export function buildDeterministicReport(input: DeterministicReportInput): Execu
   if (outcome === "aborted") add("budget-exceeded");
   if (actual.escalations > 0) add("escalated");
   if (actual.toolFailures > 0) add("tool-failures>0");
+  if (actual.toolRejected && actual.toolRejected > 0) add("tool-rejected>0");
+  if (actual.commandFailed && actual.commandFailed > 0) add("command-failed>0");
   if (actual.verificationsFailed > 0) add("verification-failed");
   if (outcome === "failed" && maxTurns > 0 && actual.turns >= maxTurns) add("turns-exhausted");
   if (input.error && failed) add("model-error");
@@ -342,6 +348,16 @@ export function buildDeterministicReport(input: DeterministicReportInput): Execu
   if (attribution.includes("tool-failures>0")) {
     recommendations.push(
       "Review tool arguments; add explicit path/usage constraints to the harness.",
+    );
+  }
+  if (attribution.includes("tool-rejected>0")) {
+    recommendations.push(
+      "Tool calls were rejected by policy/path guards; ensure task prompts reference the workspace (or declare workspaceOrigin) instead of external absolute paths.",
+    );
+  }
+  if (attribution.includes("command-failed>0")) {
+    recommendations.push(
+      "Inspect failed command output/timeouts and retry with narrower commands.",
     );
   }
   if (attribution.includes("escalated")) {
@@ -385,6 +401,8 @@ export function buildDeterministicReport(input: DeterministicReportInput): Execu
     reporter: "deterministic",
     ...(input.budgetStop ? { budgetStop: input.budgetStop } : {}),
     ...(input.partial ? { partial: input.partial } : {}),
+    ...(input.workspaceOrigin ? { workspaceOrigin: input.workspaceOrigin } : {}),
+    ...(input.workspaceDiff ? { workspaceDiff: input.workspaceDiff } : {}),
   };
 }
 
