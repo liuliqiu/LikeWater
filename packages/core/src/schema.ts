@@ -355,6 +355,24 @@ export const TraceEventSchema = z.discriminatedUnion("type", [
      * Optional so legacy traces remain parseable.
      */
     isolation: z.enum(["none", "container", "fallback", "unavailable"]).optional(),
+    /** Optional truncation metadata for tools with output caps (grep/read_file). */
+    truncation: z
+      .object({
+        truncated: z.boolean(),
+        originalSize: z.number().int().nonnegative().optional(),
+        shownSize: z.number().int().nonnegative().optional(),
+        lineTruncated: z.boolean().optional(),
+        skippedFiles: z
+          .array(
+            z.object({
+              path: z.string(),
+              reason: z.string(),
+              sizeBytes: z.number().int().nonnegative().optional(),
+            }),
+          )
+          .optional(),
+      })
+      .optional(),
   }),
   z.object({
     ...traceBase,

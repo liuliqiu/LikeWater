@@ -716,6 +716,18 @@ pnpm exec vitest run packages/core/test/isolation-docker.test.ts
 
 覆盖：容器内可见/写入 workspace 并落盘回宿主、非零退出码与 stdout/stderr 语义、`--network none` 下 `node fetch` 失败（`net-fail`, exit 42）、宿主机 workspace 外路径（临时目录外的 secret 文件）在容器内不可见、容器内 `/etc/passwd` 为容器自有、以非 root（uid 1000）运行、宿主 secret 环境变量不泄漏。
 
+## 工具输出限制（grep / read_file）
+
+为避免超大工具结果撑爆上下文/预算，`grep` 与 `read_file` 默认强制以下限制（`ToolRegistry` 可通过构造参数 `maxOutputChars`、`maxLineChars` 覆盖；`maxOutputChars` 也可用环境变量 `LW_MAX_TOOL_OUTPUT_CHARS` 设置）：
+
+- **总输出上限**：默认 `64_000` 字符，超过即截断并追加明确提示（`[grep output truncated: original …, shown …, limit … chars]` / `[read_file output truncated: …]`）；`read_file` 只读取上限范围内的字节，不会把超大文件完整读入内存。
+- **单行截断**：grep 匹配行与 read_file 单行默认最多 `1_000` 字符，超出以 `…[line truncated: N chars]` 标记，并在结果末尾汇总提示。
+- **匹配数上限**：`grep` 仍限制最多 `100` 条匹配（`MAX_GREP_MATCHES`）。
+- **超大文件跳过**：`grep` 跳过超过 `2MB`（`MAX_GREP_FILE_BYTES`）的文件，并在结果中以 `[skipped N file(s): path (size-limit, bytes)]` 单独报告，不返回其中内容。
+- **结果元数据**：工具结果 `meta` 携带 `truncated`、`originalSize`、`shownSize`（以及 `lineTruncated` / `skippedFiles` 等可选字段）。
+- **trace 记录**：`tool.called` 事件新增可选 `truncation` 对象（`truncated`、`originalSize`、`shownSize`、`lineTruncated`、`skippedFiles`），既有字段（`output`、`isolation` 等）保持不变，旧 trace 仍可解析。
+- 普通小结果保持原样（不截断、`truncated: false`）。
+
 ## 自定义工具、harness 与评测
 
 ### 自定义工具 `tools/`

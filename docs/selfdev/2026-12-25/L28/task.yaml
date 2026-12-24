@@ -1,0 +1,33 @@
+id: selfdev-20261225-lw28-grep-output-cap
+kind: bugfix
+difficulty: 3
+input: |
+  在 LikeWater 实现 GitHub issue #28：grep/read_file 工具输出总字节/字符上限与单行截断，避免超大结果撑爆上下文/预算。最多 40 轮；读必要文件后尽快动手；不要全仓 grep/读 docs/selfdev 大文件；grep 限定 path；最后统一验证。预算上限 $1.5。
+
+  先读 `packages/core/src/tools.ts`（grep/read_file 实现、MAX_GREP_MATCHES、maxOutputBytes）、`packages/core/src/exec.ts` 或 trace/工具调用记录、`packages/core/src/schema.ts`、工具测试（grep 限定 packages/core/test tools 相关）。issue #28 要点：
+  - `grep` 限制匹配数 100 但未限制总输出字节/单行长度；单行巨大 JSON 可返回 >1MB，使下一轮模型输入从 ~16k 飙到 431k tokens、预算耗尽 abort（run-20261219160749-0a51df 等 3 sessions）。
+  - 方案：
+    1. 对 grep 和 read_file 强制总输出字节/字符上限（对齐已有 maxOutputBytes 或统一常量，建议如 50KB/64KB 可配置），超过则截断并明确提示；
+    2. 截断单条匹配行（如 500–1000 字符）并标明截断/位置；
+    3. 跳过或单独报告超大文件/生成/session JSON 类文件（至少不把完整巨行返回，报告 skipped/truncated）；
+    4. trace 记录 truncation 元数据（truncated、originalSize/shownSize 或等价，不破坏既有事件字段）；工具输出结果带 truncation 提示；
+    5. 新增测试：巨大单行文件 grep 输出被限制到上限并含截断标记；多行匹配总输出超限截断；read_file 大文件/长行截断；普通小结果不受影响；现有测试全绿。
+  文档如描述 grep/read_file 输出限制则更新 README/docs。最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿。完成后列出改动文件 + 测试数。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.5
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

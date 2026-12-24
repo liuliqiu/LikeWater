@@ -118,7 +118,7 @@ export function summarizeTrace(events: TraceEvent[]): string {
         case "model.called":
           return `${base} model=${event.modelId} in=${event.tokens.input} out=${event.tokens.output} cost=${event.costUsd} latency=${event.latencyMs}ms finish=${event.finishReason}${event.attempts ? ` attempts=${event.attempts}` : ""}`;
         case "tool.called":
-          return `${base} ${event.name}(${truncate(event.args, 120)}) ok=${event.ok} ${event.latencyMs}ms${event.error ? ` err=${event.error}` : ""}`;
+          return `${base} ${event.name}(${truncate(event.args, 120)}) ok=${event.ok} ${event.latencyMs}ms${event.error ? ` err=${event.error}` : ""}${event.truncation?.truncated ? ` truncated=${event.truncation.shownSize ?? "?"}/${event.truncation.originalSize ?? "?"}` : ""}`;
         case "tool.rejected":
           return `${base} ${event.name} rejected: ${event.reason}`;
         case "verification.result":

@@ -12,7 +12,6 @@ import {
   probeDocker,
 } from "./isolation.js";
 import type { ToolDefinition } from "./model.js";
-import { truncate } from "./util.js";
 
 export { runShellCommand, type ShellResult } from "./exec.js";
 
@@ -28,7 +27,91 @@ export const ALL_TOOL_NAMES = [
 
 export const MAX_GLOB_RESULTS = 200;
 export const MAX_GREP_MATCHES = 100;
+/** Per-line cap applied to grep matches and read_file lines (chars). */
+export const MAX_TOOL_LINE_CHARS = 1000;
+/** Files larger than this are skipped by grep instead of being read/returned. */
+export const MAX_GREP_FILE_BYTES = 2 * 1024 * 1024;
+/** Default total output cap for grep/read_file (chars), overridable by option/env. */
+export const DEFAULT_MAX_OUTPUT_CHARS = 64_000;
+/** Hard upper bound on bytes read by read_file to avoid loading huge files fully. */
+export const MAX_READ_FILE_BYTES = 8 * 1024 * 1024;
 export type ToolName = (typeof ALL_TOOL_NAMES)[number];
+
+interface CappedOutput {
+  output: string;
+  truncated: boolean;
+  originalSize: number;
+  shownSize: number;
+}
+
+function formatTruncationNotice(
+  label: string,
+  originalSize: number,
+  originalUnit: "chars" | "bytes",
+  shownSize: number,
+  limit: number,
+): string {
+  return `\n[${label} truncated: original ${originalSize} ${originalUnit}, shown ${shownSize} chars, limit ${limit} chars]`;
+}
+
+function capOutputText(
+  text: string,
+  maxChars: number,
+  options: {
+    label: string;
+    force?: boolean;
+    originalSize?: number;
+    originalUnit?: "chars" | "bytes";
+  },
+): CappedOutput {
+  const originalSize = options.originalSize ?? text.length;
+  const originalUnit = options.originalUnit ?? "chars";
+  if (!options.force && text.length <= maxChars) {
+    return { output: text, truncated: false, originalSize, shownSize: text.length };
+  }
+  const notice = (shown: number): string =>
+    formatTruncationNotice(options.label, originalSize, originalUnit, shown, maxChars);
+  let budget = Math.max(0, maxChars);
+  for (let i = 0; i < 6; i += 1) {
+    const next = Math.max(0, maxChars - notice(budget).length);
+    if (next === budget) break;
+    budget = next;
+  }
+  let prefix = text.slice(0, Math.min(budget, text.length));
+  const lastNewline = prefix.lastIndexOf("\n");
+  if (lastNewline > 0 && lastNewline >= Math.floor(prefix.length * 0.5)) {
+    prefix = prefix.slice(0, lastNewline);
+  }
+  let suffix = notice(prefix.length);
+  while (prefix.length + suffix.length > maxChars && prefix.length > 0) {
+    prefix = prefix.slice(
+      0,
+      Math.max(0, prefix.length - (prefix.length + suffix.length - maxChars)),
+    );
+    suffix = notice(prefix.length);
+  }
+  if (suffix.length > maxChars) {
+    const hardSuffix = `[${options.label} truncated]`;
+    if (hardSuffix.length >= maxChars) {
+      const shown = Math.max(0, maxChars);
+      return { output: text.slice(0, shown), truncated: true, originalSize, shownSize: shown };
+    }
+    const output = text.slice(0, maxChars - hardSuffix.length) + hardSuffix;
+    return { output, truncated: true, originalSize, shownSize: output.length };
+  }
+  const output = prefix + suffix;
+  return { output, truncated: true, originalSize, shownSize: output.length };
+}
+
+function truncateLine(
+  line: string,
+  maxChars = MAX_TOOL_LINE_CHARS,
+): { text: string; truncated: boolean } {
+  if (line.length <= maxChars) return { text: line, truncated: false };
+  const marker = `…[line truncated: ${line.length} chars]`;
+  const keep = Math.max(0, maxChars - marker.length);
+  return { text: `${line.slice(0, keep)}${marker}`, truncated: true };
+}
 
 export class ToolRejectedError extends Error {
   readonly reason: string;
@@ -273,6 +356,10 @@ export class ToolRegistry {
   >();
   readonly commandTimeoutMs: number;
   readonly maxOutputBytes: number;
+  /** Total output cap (chars) for grep/read_file results. */
+  readonly maxOutputChars: number;
+  /** Per-line cap (chars) for grep matches / read_file lines. */
+  readonly maxLineChars: number;
   readonly isolationConfig: IsolationConfig;
   private readonly runner: ProcessRunner;
 
@@ -280,6 +367,8 @@ export class ToolRegistry {
     options: {
       commandTimeoutMs?: number;
       maxOutputBytes?: number;
+      maxOutputChars?: number;
+      maxLineChars?: number;
       isolation?: Partial<IsolationConfig>;
       /** Injectable process runner (defaults to the real spawner; used by tests). */
       runProcess?: ProcessRunner;
@@ -287,6 +376,13 @@ export class ToolRegistry {
   ) {
     this.commandTimeoutMs = options.commandTimeoutMs ?? 60_000;
     this.maxOutputBytes = options.maxOutputBytes ?? 8192;
+    const envMaxOutputChars = Number(process.env.LW_MAX_TOOL_OUTPUT_CHARS);
+    this.maxOutputChars =
+      options.maxOutputChars ??
+      (Number.isFinite(envMaxOutputChars) && envMaxOutputChars > 0
+        ? Math.floor(envMaxOutputChars)
+        : DEFAULT_MAX_OUTPUT_CHARS);
+    this.maxLineChars = options.maxLineChars ?? MAX_TOOL_LINE_CHARS;
     this.isolationConfig = mergeIsolationConfig(options.isolation ?? {}, {});
     this.runner = options.runProcess ?? runProcess;
     this.registerDefaults();
@@ -433,7 +529,8 @@ export class ToolRegistry {
     this.register(
       {
         name: "read_file",
-        description: "Read a UTF-8 text file inside the workspace.",
+        description:
+          "Read a UTF-8 text file inside the workspace. Output is capped (64K chars by default) and long lines are truncated.",
         parameters: {
           type: "object",
           properties: { path: { type: "string", description: "Relative path in workspace" } },
@@ -447,8 +544,60 @@ export class ToolRegistry {
         if (!fs.existsSync(resolved)) return { ok: false, output: `ERROR: file not found: ${rel}` };
         const stat = fs.statSync(resolved);
         if (stat.isDirectory()) return { ok: false, output: `ERROR: is a directory: ${rel}` };
-        const content = fs.readFileSync(resolved, "utf8");
-        return { ok: true, output: truncate(content, 60_000) };
+        const originalBytes = stat.size;
+        let content: string;
+        // Bound how many bytes are read: enough for the output cap (UTF-8 up to
+        // 4 bytes/char), so huge files are never loaded fully into memory.
+        const readLimit = Math.min(originalBytes, this.maxOutputChars * 4 + 4_096);
+        if (readLimit < originalBytes) {
+          const fd = fs.openSync(resolved, "r");
+          try {
+            const buffer = Buffer.allocUnsafe(readLimit);
+            const bytesRead = fs.readSync(fd, buffer, 0, readLimit, 0);
+            content = buffer.subarray(0, bytesRead).toString("utf8");
+          } finally {
+            fs.closeSync(fd);
+          }
+        } else {
+          content = fs.readFileSync(resolved, "utf8");
+        }
+        const rawLines = content.split(/\r?\n/);
+        let linesTruncated = false;
+        const cappedLines = rawLines.map((line) => {
+          const capped = truncateLine(line, this.maxLineChars);
+          if (capped.truncated) linesTruncated = true;
+          return capped.text;
+        });
+        const lineCapped = linesTruncated ? cappedLines.join("\n") : content;
+        const lineNotice = `\n[read_file lines truncated: original ${originalBytes} bytes, line limit ${this.maxLineChars} chars]`;
+        if (lineCapped.length + (linesTruncated ? lineNotice.length : 0) <= this.maxOutputChars) {
+          const output = linesTruncated ? `${lineCapped}${lineNotice}` : lineCapped;
+          return {
+            ok: true,
+            output,
+            meta: {
+              truncated: linesTruncated,
+              originalSize: originalBytes,
+              shownSize: output.length,
+              ...(linesTruncated ? { lineTruncated: true } : {}),
+            },
+          };
+        }
+        const capped = capOutputText(lineCapped, this.maxOutputChars, {
+          label: "read_file output",
+          originalSize: originalBytes,
+          originalUnit: "bytes",
+        });
+        return {
+          ok: true,
+          output: capped.output,
+          meta: {
+            truncated: true,
+            originalSize: originalBytes,
+            shownSize: capped.shownSize,
+            ...(linesTruncated ? { lineTruncated: true } : {}),
+          },
+        };
       },
     );
 
@@ -607,7 +756,7 @@ export class ToolRegistry {
       {
         name: "grep",
         description:
-          "Search UTF-8 files inside the workspace with a regular expression. Returns file:line: content lines.",
+          "Search UTF-8 files inside the workspace with a regular expression. Returns file:line: content lines. Results are capped (100 matches, 64K chars total, 1000 chars per line); oversized files are skipped and reported.",
         parameters: {
           type: "object",
           properties: {
@@ -652,11 +801,32 @@ export class ToolRegistry {
           return { ok: false, output: `ERROR: not a file or directory: ${relPath}` };
         }
         const outputLines: string[] = [];
+        const skippedFiles: Array<{ path: string; reason: string; sizeBytes?: number }> = [];
         let matched = 0;
         let truncated = false;
+        let lineTruncated = false;
+        let outputTruncated = false;
+        let originalSize = 0;
+        let rawOriginalSize = 0;
+        let shownSize = 0;
         for (const file of files) {
           if (globFilter && !matchesGlob(file.relBase, globFilter)) continue;
-          const buffer = fs.readFileSync(file.abs);
+          const fileStat = fs.statSync(file.abs);
+          if (fileStat.size > MAX_GREP_FILE_BYTES) {
+            skippedFiles.push({
+              path: file.relWorkspace,
+              reason: "size-limit",
+              sizeBytes: fileStat.size,
+            });
+            continue;
+          }
+          let buffer: Buffer;
+          try {
+            buffer = fs.readFileSync(file.abs);
+          } catch {
+            skippedFiles.push({ path: file.relWorkspace, reason: "unreadable" });
+            continue;
+          }
           if (isBinaryContent(buffer)) continue;
           const lines = buffer.toString("utf8").split(/\r?\n/);
           for (let i = 0; i < lines.length; i += 1) {
@@ -667,15 +837,74 @@ export class ToolRegistry {
               break;
             }
             matched += 1;
-            outputLines.push(`${file.relWorkspace}:${i + 1}: ${line}`);
+            const capped = truncateLine(line, this.maxLineChars);
+            if (capped.truncated) lineTruncated = true;
+            const entry = `${file.relWorkspace}:${i + 1}: ${capped.text}`;
+            const rawEntryLen = `${file.relWorkspace}:${i + 1}: ${line}`.length;
+            const entryLen = entry.length + (outputLines.length > 0 ? 1 : 0);
+            rawOriginalSize += rawEntryLen + (outputLines.length > 0 ? 1 : 0);
+            if (shownSize + entryLen > this.maxOutputChars) {
+              outputTruncated = true;
+              break;
+            }
+            originalSize += entry.length;
+            shownSize += entryLen;
+            outputLines.push(entry);
           }
-          if (truncated) break;
+          if (truncated || outputTruncated) break;
         }
-        if (truncated) outputLines.push(`[results truncated to ${MAX_GREP_MATCHES}]`);
+        const notices: string[] = [];
+        if (truncated) notices.push(`[results truncated to ${MAX_GREP_MATCHES}]`);
+        if (outputTruncated) {
+          notices.push(
+            `[output truncated: limit ${this.maxOutputChars} chars, shown ${shownSize} chars]`,
+          );
+        }
+        if (skippedFiles.length > 0) {
+          const shownSkips = skippedFiles.slice(0, 20);
+          const summary = shownSkips
+            .map((f) =>
+              f.sizeBytes !== undefined
+                ? `${f.path} (${f.reason}, ${f.sizeBytes} bytes)`
+                : `${f.path} (${f.reason})`,
+            )
+            .join(", ");
+          const more =
+            skippedFiles.length > shownSkips.length
+              ? `, …and ${skippedFiles.length - shownSkips.length} more`
+              : "";
+          notices.push(`[skipped ${skippedFiles.length} file(s): ${summary}${more}]`);
+        }
+        if (lineTruncated) {
+          notices.push(`[long lines truncated to ${this.maxLineChars} chars]`);
+        }
+        const body = outputLines.join("\n");
+        const fullBodySize = originalSize;
+        const output = notices.length > 0 ? `${body}\n${notices.join("\n")}` : body;
+        // Ensure notice lines never push the result past the hard cap.
+        const finalOutput = capOutputText(output, this.maxOutputChars, {
+          label: "grep output",
+          force: outputTruncated,
+          originalSize: outputTruncated ? Math.max(fullBodySize, output.length) : output.length,
+          originalUnit: "chars",
+        });
+        const finalTruncated =
+          truncated || outputTruncated || finalOutput.truncated || lineTruncated;
         return {
           ok: true,
-          output: outputLines.join("\n"),
-          meta: { matches: Math.min(matched, MAX_GREP_MATCHES), truncated },
+          output: finalOutput.output,
+          meta: {
+            matches: Math.min(matched, MAX_GREP_MATCHES),
+            truncated: finalTruncated,
+            ...(finalTruncated
+              ? {
+                  originalSize: Math.max(rawOriginalSize, fullBodySize),
+                  shownSize: finalOutput.output.length,
+                }
+              : {}),
+            ...(lineTruncated ? { lineTruncated: true } : {}),
+            ...(skippedFiles.length > 0 ? { skippedFiles: skippedFiles.slice(0, 20) } : {}),
+          },
         };
       },
     );

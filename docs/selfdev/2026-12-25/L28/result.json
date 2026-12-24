@@ -1,0 +1,21 @@
+{
+  "task": "L28",
+  "traceId": "run-20261224183527-1f61af",
+  "outcome": "aborted",
+  "turns": 48,
+  "tokens": {
+    "input": 5149398,
+    "output": 72390
+  },
+  "costUsd": 1.539153,
+  "latencyMs": 780386,
+  "preEstimate": {
+    "source": "rules",
+    "difficulty": 5,
+    "expectedTurns": 37,
+    "expectedCostUsd": 1.3386595,
+    "expectedLatencyMs": 876547
+  },
+  "verification": "pnpm build && pnpm -r test (449 passed); biome check clean; tsc pre-existing baseline errors only",
+  "accepted": true
+}
