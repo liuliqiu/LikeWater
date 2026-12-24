@@ -54,6 +54,7 @@ export interface BackgroundSessionEntry {
   turns: number;
   costUsd: number;
   outcome?: string;
+  pauseReason?: string;
   traceId?: string;
   error?: string;
   source: "status" | "metadata";
@@ -264,6 +265,7 @@ export function listBackgroundSessions(
       turns: typeof metadata.turns === "number" ? metadata.turns : 0,
       costUsd: typeof metadata.costUsd === "number" ? metadata.costUsd : 0,
       outcome: typeof metadata.outcome === "string" ? metadata.outcome : undefined,
+      pauseReason: typeof metadata.pauseReason === "string" ? metadata.pauseReason : undefined,
       traceId: typeof metadata.traceId === "string" ? metadata.traceId : undefined,
       source: "metadata",
     });
@@ -307,6 +309,7 @@ export function findBackgroundSession(
       turns: typeof metadata.turns === "number" ? metadata.turns : 0,
       costUsd: typeof metadata.costUsd === "number" ? metadata.costUsd : 0,
       outcome: typeof metadata.outcome === "string" ? metadata.outcome : undefined,
+      pauseReason: typeof metadata.pauseReason === "string" ? metadata.pauseReason : undefined,
       source: "metadata",
     };
   }

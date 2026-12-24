@@ -190,6 +190,13 @@ export type HarnessSpec = z.infer<typeof HarnessSpecSchema>;
 export const OutcomeSchema = z.enum(["success", "failed", "escalated-success", "human", "aborted"]);
 export type Outcome = z.infer<typeof OutcomeSchema>;
 
+export const SessionStatusSchema = z.enum(["running", "finished", "paused"]);
+export type SessionStatus = z.infer<typeof SessionStatusSchema>;
+
+/** Why a session was paused before reaching a terminal outcome. */
+export const PauseReasonSchema = z.enum(["max-turns"]);
+export type PauseReason = z.infer<typeof PauseReasonSchema>;
+
 export const ActualMetricsSchema = z.object({
   turns: z.number().int().nonnegative(),
   toolCalls: z.number().int().nonnegative(),
@@ -246,6 +253,8 @@ export const ExecutionReportSchema = z.object({
   thoroughReasons: z.array(z.string()).optional(),
   /** Effective pricing provenance used for this run's cost accounting. */
   pricing: PricingMetadataSchema.optional(),
+  /** Present when the run stopped early on a resumable pause (e.g. maxTurns exhausted). */
+  pauseReason: PauseReasonSchema.optional(),
 });
 export type ExecutionReport = z.infer<typeof ExecutionReportSchema>;
 
@@ -447,6 +456,8 @@ export const TraceEventSchema = z.discriminatedUnion("type", [
     turns: z.number().int().nonnegative().optional(),
     /** Effective pricing version of the last model call in this run (optional). */
     pricingVersion: z.string().optional(),
+    /** Present when the run paused on a resumable limit (e.g. maxTurns exhausted). */
+    pauseReason: PauseReasonSchema.optional(),
   }),
 ]);
 export type TraceEvent = z.infer<typeof TraceEventSchema>;
@@ -516,8 +527,9 @@ export const SessionStateSchema = z.object({
   counters: SessionCountersSchema,
   estimate: TaskEstimateSchema.optional(),
   decision: DispatchDecisionSchema.optional(),
-  status: z.enum(["running", "finished"]),
+  status: SessionStatusSchema,
   outcome: OutcomeSchema.optional(),
+  pauseReason: PauseReasonSchema.optional(),
   traceFile: z.string(),
 });
 export type SessionState = z.infer<typeof SessionStateSchema>;

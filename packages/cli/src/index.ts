@@ -71,6 +71,7 @@ import { formatInitSummary, initProject } from "./init.js";
 import { runRepl } from "./repl.js";
 import {
   findSession,
+  formatSessionStatus,
   listSessionMetadata,
   persistSession,
   type SessionMetadata,
@@ -958,7 +959,10 @@ function cmdPs(): void {
   const headers = ["id", "status", "pid", "elapsed", "task", "turns", "costUsd", "outcome"];
   const rows = entries.map((entry) => {
     const alive = entry.status === "running" && isProcessAlive(entry.pid);
-    const statusText = entry.status === "running" && !alive ? "running?" : entry.status;
+    const statusText =
+      entry.status === "running" && !alive
+        ? "running?"
+        : formatSessionStatus(entry.status, entry.pauseReason);
     return [
       entry.id,
       statusText,
@@ -1565,7 +1569,7 @@ function cmdSessionsList(parsed: ParsedArgs): void {
   const headers = ["id", "status", "outcome", "task", "updatedAt", "turns", "costUsd"];
   const rows = sessions.map((s) => [
     s.id,
-    s.status,
+    formatSessionStatus(s.status, s.pauseReason),
     s.outcome ?? "-",
     s.taskId,
     s.updatedAt,
@@ -1633,7 +1637,7 @@ function cmdSessionsShow(parsed: ParsedArgs, idArg?: string): void {
   console.log(`id: ${session.id}`);
   console.log(`traceId: ${session.traceId}`);
   console.log(`taskId: ${session.taskId}`);
-  console.log(`status: ${session.status}`);
+  console.log(`status: ${formatSessionStatus(session.status, session.pauseReason)}`);
   console.log(`outcome: ${session.outcome ?? "-"}`);
   console.log(`modelId: ${session.modelId}`);
   console.log(`harnessId: ${session.harnessId}`);

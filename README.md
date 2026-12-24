@@ -447,6 +447,8 @@ likewater stop <id>               # 停止运行中的后台会话
 
 `likewater sessions resume <id>` 在**同一会话**上续跑：沿用该会话的 `workspace`/trace，追加 turns 并更新 outcome（`finished + outcome=success` 的会话也允许续跑；失败/中止同样可续）。需要**新会话**、回退到某轮或替换任务/模型时用 `likewater fork`（见下节）。
 
+会话状态说明：`status: running` 表示仍在执行；`status: finished` 表示已结束并带 `outcome`。达到 `maxTurns` 上限而暂停的会话会持久化为 `status: paused`、`pauseReason: max-turns`、`outcome: failed`（trace `run.finished`、report、metadata、`session.json` 保持一致），在 `sessions list/show` 和 `summary.md` 中显示为 `paused(max-turns)` 并提示可用 `likewater sessions resume <id>` 恢复；恢复成功后状态回到 `finished`。
+
 `likewater fork <sessionId>` 读取该会话的 `session.json`（可带 `LW_FAKE_MODEL=1`/凭据），复制出新的会话目录与工作区快照，然后从指定轮次继续执行：
 
 ```sh

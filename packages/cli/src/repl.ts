@@ -13,7 +13,13 @@ import {
 import { Pipeline } from "@likewater/meta";
 import { runBtw } from "./btw.js";
 import { createForkSession } from "./fork.js";
-import { findSession, listSessionMetadata, persistSession, sessionsDir } from "./sessions.js";
+import {
+  findSession,
+  formatSessionStatus,
+  listSessionMetadata,
+  persistSession,
+  sessionsDir,
+} from "./sessions.js";
 import { createTextTaskDir, persistTextTaskDir } from "./text-task.js";
 import {
   formatStatusLine,
@@ -156,7 +162,7 @@ function listSessionsText(env: NodeJS.ProcessEnv): string {
   const headers = ["id", "status", "outcome", "task", "updatedAt", "turns", "costUsd"];
   const rows = sessions.map((s) => [
     s.id,
-    s.status,
+    formatSessionStatus(s.status, s.pauseReason),
     s.outcome ?? "-",
     s.taskId,
     s.updatedAt,

@@ -143,6 +143,88 @@ describe("likewater sessions persistence and CLI", () => {
     expect(res.stdout).toContain("No sessions stored yet");
   });
 
+  it("records maxTurns exhaustion as paused(max-turns) consistently and can resume", () => {
+    // Lower execute-medium's maxTurns so the 3-step FakeModel script exhausts it.
+    const harnessFile = path.join(root, "harnesses", "execute-medium@1.yaml");
+    const harnessYaml = fs.readFileSync(harnessFile, "utf8");
+    fs.writeFileSync(harnessFile, harnessYaml.replace(/^maxTurns: .*$/m, "maxTurns: 2"), "utf8");
+    const res = runCli(
+      [
+        "run",
+        "--root",
+        root,
+        "--task",
+        taskPath("cf-sum-range"),
+        "--harness",
+        "execute-medium@1",
+        "--json",
+      ],
+      { LW_FAKE_MODEL: "1" },
+    );
+    expect(res.stderr).toBe("");
+    const payload = JSON.parse(res.stdout);
+    expect(payload.outcome).toBe("failed");
+    expect(payload.turns).toBe(2);
+    const sessionId: string = payload.sessionId;
+    const dir = path.join(sessionsRoot(), sessionId);
+
+    // session.json persisted paused + pauseReason + outcome (not running).
+    const session = JSON.parse(fs.readFileSync(path.join(dir, "session.json"), "utf8"));
+    expect(session.status).toBe("paused");
+    expect(session.pauseReason).toBe("max-turns");
+    expect(session.outcome).toBe("failed");
+    expect(session.turns).toBe(2);
+
+    // trace run.finished carries the same outcome and pauseReason.
+    const traceFinished = fs
+      .readFileSync(path.join(dir, "trace.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      .find((event) => event.type === "run.finished");
+    expect(traceFinished.outcome).toBe("failed");
+    expect(traceFinished.pauseReason).toBe("max-turns");
+
+    // metadata and report agree with session/trace.
+    const metadata = JSON.parse(fs.readFileSync(path.join(dir, "metadata.json"), "utf8"));
+    expect(metadata.status).toBe("paused");
+    expect(metadata.pauseReason).toBe("max-turns");
+    expect(metadata.outcome).toBe("failed");
+    const report = JSON.parse(fs.readFileSync(path.join(dir, "report.json"), "utf8"));
+    expect(report.outcome).toBe("failed");
+    expect(report.pauseReason).toBe("max-turns");
+
+    // summary.md and sessions list clearly mark paused(max-turns) and resumability.
+    const summary = fs.readFileSync(path.join(dir, "summary.md"), "utf8");
+    expect(summary).toContain("status: paused(max-turns)");
+    expect(summary).toContain("outcome: failed");
+    expect(summary).toContain(`likewater sessions resume ${sessionId}`);
+    const list = runCli(["sessions", "list"]);
+    expect(list.status, list.stderr).toBe(0);
+    expect(list.stdout).toContain(sessionId);
+    expect(list.stdout).toContain("paused(max-turns)");
+
+    const show = runCli(["sessions", "show", sessionId]);
+    expect(show.status, show.stderr).toBe(0);
+    expect(show.stdout).toContain("status: paused(max-turns)");
+    expect(show.stdout).toContain("outcome: failed");
+
+    // Paused session is resumable and returns to finished after success.
+    const resume = runCli(["sessions", "resume", sessionId, "--max-turns", "20", "--no-score"], {
+      LW_FAKE_MODEL: "1",
+    });
+    expect(resume.status, resume.stderr).toBe(0);
+    expect(resume.stdout).toContain("outcome: success");
+    const updatedSession = JSON.parse(fs.readFileSync(path.join(dir, "session.json"), "utf8"));
+    expect(updatedSession.status).toBe("finished");
+    expect(updatedSession.outcome).toBe("success");
+    expect(updatedSession.pauseReason).toBeUndefined();
+    const updatedMetadata = JSON.parse(fs.readFileSync(path.join(dir, "metadata.json"), "utf8"));
+    expect(updatedMetadata.status).toBe("finished");
+    expect(updatedMetadata.outcome).toBe("success");
+    expect(updatedMetadata.pauseReason).toBeUndefined();
+  }, 60000);
+
   it("resumes a failed session via sessions resume", () => {
     const res = runCli(["run", "--root", root, "--task", taskPath("cf-sum-range")], {
       LW_FAKE_MODEL: "1",

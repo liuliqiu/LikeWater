@@ -81,8 +81,9 @@ describe("session resume", () => {
     expect(first.turns).toBe(2);
 
     const failedSession = readSession(first.traceId);
-    expect(failedSession.status).toBe("running");
-    expect(failedSession.outcome).toBeUndefined();
+    expect(failedSession.status).toBe("paused");
+    expect(failedSession.pauseReason).toBe("max-turns");
+    expect(failedSession.outcome).toBe("failed");
     expect(failedSession.turns).toBe(2);
     expect(failedSession.harnessId).toBe("execute-tiny@1");
     const firstTraceEvents = readTrace(first.tracePath);
