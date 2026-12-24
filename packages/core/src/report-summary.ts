@@ -71,6 +71,11 @@ export function formatReportSummary(
   }
   lines.push(`- taskId: ${report.taskId}`);
   lines.push(`- outcome: ${outcomeLabel(report.outcome)}`);
+  if (report.pauseReason) {
+    lines.push(
+      `- paused: ${report.pauseReason} (resumable; run \`likewater sessions resume <id>\`)`,
+    );
+  }
   lines.push(`- model: ${report.modelId}`);
   lines.push(`- harness: ${report.harnessId}`);
   if (report.taskClass) lines.push(`- taskClass: ${report.taskClass}`);

@@ -1086,6 +1086,7 @@ export class AcpServer {
         updatedAt: meta.updatedAt,
         status: meta.status,
         outcome: meta.outcome,
+        ...(meta.pauseReason ? { pauseReason: meta.pauseReason } : {}),
         modelId: meta.modelId,
         harnessId: meta.harnessId,
         turns: meta.turns,

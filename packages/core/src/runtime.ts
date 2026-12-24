@@ -35,8 +35,10 @@ import {
   ExecutionReportSchema,
   type HarnessSpec,
   type Outcome,
+  type PauseReason,
   type SessionCounters,
   type SessionState,
+  type SessionStatus,
   type TaskEstimate,
   type TaskSpec,
   TaskSpecSchema,
@@ -328,14 +330,16 @@ type FinishFn = (
   outcome: Outcome,
   estimate: TaskEstimate,
   extra?: Partial<Pick<RunResult, "decision" | "report" | "turns">>,
-  status?: "running" | "finished",
+  status?: SessionStatus,
+  pauseReason?: PauseReason,
 ) => RunResult;
 
 function serializeSession(
   state: MutableSessionState,
   traceFile: string,
-  status: "running" | "finished",
+  status: SessionStatus,
   outcome?: Outcome,
+  pauseReason?: PauseReason,
 ): SessionState {
   return {
     version: 1,
@@ -353,6 +357,7 @@ function serializeSession(
     decision: state.decision,
     status,
     outcome,
+    ...(pauseReason ? { pauseReason } : {}),
     traceFile: path.resolve(traceFile),
   };
 }
@@ -412,10 +417,14 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
     estimate: undefined,
     decision: undefined,
   };
-  const writeSession = (status: "running" | "finished", outcome?: Outcome): void => {
+  const writeSession = (
+    status: SessionStatus,
+    outcome?: Outcome,
+    pauseReason?: PauseReason,
+  ): void => {
     writeJsonFileAtomic(
       sessionFile,
-      serializeSession(sessionState, trace.filePath, status, outcome),
+      serializeSession(sessionState, trace.filePath, status, outcome, pauseReason),
     );
   };
 
@@ -430,7 +439,7 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
   });
   writeSession("running");
 
-  const finish: FinishFn = (outcome, estimate, extra = {}, status = "finished") => {
+  const finish: FinishFn = (outcome, estimate, extra = {}, status = "finished", pauseReason) => {
     const costUsd = round(traceCost(trace.events), 6);
     const latencyMs = Date.now() - startedAt;
     const turns = extra.turns ?? sessionState.turns;
@@ -446,8 +455,9 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
       latencyMs,
       turns,
       ...(pricingVersion ? { pricingVersion } : {}),
+      ...(pauseReason ? { pauseReason } : {}),
     });
-    writeSession(status, status === "finished" ? outcome : undefined);
+    writeSession(status, status === "running" ? undefined : outcome, pauseReason);
     return {
       traceId,
       tracePath: trace.filePath,
@@ -675,10 +685,14 @@ export async function resumeTask(
   if (sessionState.messages.length === 0) {
     sessionState.messages = [{ role: "user", content: task.input }];
   }
-  const writeSession = (status: "running" | "finished", outcome?: Outcome): void => {
+  const writeSession = (
+    status: SessionStatus,
+    outcome?: Outcome,
+    pauseReason?: PauseReason,
+  ): void => {
     writeJsonFileAtomic(
       sessionFile,
-      serializeSession(sessionState, trace.filePath, status, outcome),
+      serializeSession(sessionState, trace.filePath, status, outcome, pauseReason),
     );
   };
 
@@ -701,7 +715,13 @@ export async function resumeTask(
   sessionState.maxTurns = turnLimit;
   writeSession("running");
 
-  const finish: FinishFn = (outcome, finalEstimate, extra = {}, status = "finished") => {
+  const finish: FinishFn = (
+    outcome,
+    finalEstimate,
+    extra = {},
+    status = "finished",
+    pauseReason,
+  ) => {
     const costUsd = round(traceCost(trace.events), 6);
     const latencyMs = Date.now() - startedAt;
     const turns = extra.turns ?? sessionState.turns;
@@ -717,8 +737,9 @@ export async function resumeTask(
       latencyMs,
       turns,
       ...(pricingVersion ? { pricingVersion } : {}),
+      ...(pauseReason ? { pauseReason } : {}),
     });
-    writeSession(status, status === "finished" ? outcome : undefined);
+    writeSession(status, status === "running" ? undefined : outcome, pauseReason);
     return {
       traceId: session.traceId,
       tracePath: trace.filePath,
@@ -1368,6 +1389,7 @@ async function finalizeRun(
       actual,
       taskClass: task.kind,
       ...(reportPricing ? { pricing: reportPricing } : {}),
+      ...(loop.paused ? { pauseReason: "max-turns" as const } : {}),
     });
     const review = evaluateThoroughReview({
       outcome: report.outcome,
@@ -1389,7 +1411,8 @@ async function finalizeRun(
     outcome,
     estimate,
     { decision, report, turns },
-    loop.paused ? "running" : "finished",
+    loop.paused ? "paused" : "finished",
+    loop.paused ? "max-turns" : undefined,
   );
 }
 

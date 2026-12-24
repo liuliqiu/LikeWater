@@ -1,0 +1,21 @@
+{
+  "task": "L27",
+  "traceId": "run-20261224181845-d08d72",
+  "outcome": "failed",
+  "turns": 37,
+  "tokens": {
+    "input": 3055702,
+    "output": 35521
+  },
+  "costUsd": 0.903777,
+  "latencyMs": 698909,
+  "preEstimate": {
+    "source": "model",
+    "difficulty": 4,
+    "expectedTurns": 24,
+    "expectedCostUsd": 1.5,
+    "expectedLatencyMs": 900000
+  },
+  "verification": "pnpm build && pnpm -r test (441 passed); biome check clean; tsc pre-existing baseline errors only",
+  "accepted": true
+}

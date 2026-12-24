@@ -1,0 +1,32 @@
+id: selfdev-20261225-lw27-maxturns-status
+kind: bugfix
+difficulty: 3
+input: |
+  在 LikeWater 实现 GitHub issue #27：maxTurns 耗尽后 session.json 状态/outcome 与 trace/metadata/report/summary 保持一致。最多 40 轮；读必要文件后尽快动手；不要全仓 grep/读 docs/selfdev 大文件；grep 限定 path；最后统一验证。预算上限 $1.5。
+
+  先读 `packages/core/src/runtime.ts`（finalizeRun / `loop.paused ? "running" : "finished"`）、`packages/core/src/session*.ts` 或 CLI `sessions list`/summary 渲染、`packages/cli/src/index.ts`、相关测试（grep maxTurns / paused / summary 限定 test 目录）。issue #27 要点：
+  - 现象：run 达到 maxTurns 上限时 trace 发 run.finished outcome=failed，metadata/report 记 outcome: failed，但 session.json 持久化为 status: "running" 且无 outcome；summary.md / sessions list 显示 status: running + outcome: failed，与真正活动会话无法区分。例：run-20261218162500-d6d095 50/50、run-202612231... 等。代码 `finalizeRun` 传 `loop.paused ? "running" : "finished"`。
+  - 方案：
+    1. 引入明确的 paused/exhausted/incomplete 状态（选择一种一致方案；建议 session status 明确如 `paused` 或保留 status 并加 `pauseReason: "max-turns"` + outcome，但必须与列表/summary/trace/metadata/report 一致且可恢复），持久化一致 outcome/pauseReason 到 session.json。
+    2. `sessions list`/`summary.md` 显示 `paused(max-turns)` 或等价清晰标记，明确可 resume；真正 running（未结束）保持不变。
+    3. 确保 trace run.finished outcome 与 report/metadata/session 不矛盾（若选择 maxTurns pause 不是 failed，则统一调整；若保持 failed 也要让 session 清晰显示 paused/exhausted 而非 running + outcome failed）。resume 该 session 仍可用（恢复后状态正常更新）。
+  测试：新增/更新测试覆盖 maxTurns 耗尽（FakeModel）后 trace/metadata/report/session/summary 一致、sessions list 清晰显示 paused(max-turns) 且可 resume；现有测试适配后全绿。README/docs 如描述会话状态则同步。
+  最后 `pnpm install --frozen-lockfile && pnpm build && pnpm -r test && pnpm exec biome check .` 全绿（Docker 测试可 skip）。完成后列出改动文件 + 测试数。
+sideEffect: reversible
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - glob
+  - grep
+  - run_command
+budget:
+  maxUsd: 1.5
+  maxLatencyMs: 5400000
+verifiers:
+  - type: command
+    cmd: |
+      pnpm install --frozen-lockfile && pnpm build && pnpm -r test
+    timeoutMs: 400000
+workspace: workspace

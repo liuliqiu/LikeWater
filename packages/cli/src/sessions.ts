@@ -26,6 +26,7 @@ export interface SessionMetadata {
   updatedAt: string;
   status: string;
   outcome?: string;
+  pauseReason?: string;
   modelId: string;
   harnessId: string;
   turns: number;
@@ -76,17 +77,25 @@ export function copyWorkspaceSnapshot(src: string, dest: string): void {
   });
 }
 
+/** Human-readable status label: paused sessions show their pause reason. */
+export function formatSessionStatus(status: string, pauseReason?: string): string {
+  if (status === "paused") return pauseReason ? `paused(${pauseReason})` : "paused";
+  return status;
+}
+
 function formatSessionHeader(input: {
   id: string;
   metadata: SessionMetadata;
   session: SessionState;
 }): string[] {
   const { id, metadata, session } = input;
-  return [
+  const pauseReason = metadata.pauseReason ?? session.pauseReason;
+  const statusLabel = formatSessionStatus(metadata.status, pauseReason);
+  const lines = [
     `# Session Summary: ${id}`,
     "",
     `- task: ${metadata.taskId}`,
-    `- status: ${metadata.status}`,
+    `- status: ${statusLabel}`,
     `- outcome: ${metadata.outcome ?? session.outcome ?? "unknown"}`,
     `- model: ${metadata.modelId}`,
     `- harness: ${metadata.harnessId}`,
@@ -95,8 +104,10 @@ function formatSessionHeader(input: {
     `- trace: ${metadata.traceFile}`,
     `- workspace: ${metadata.workspaceDir}`,
     `- session: ${metadata.sessionFile}`,
+    ...(metadata.status === "paused" ? [`- resume: likewater sessions resume ${id}`] : []),
     "",
   ];
+  return lines;
 }
 
 function formatSummary(input: {
@@ -165,8 +176,9 @@ export interface PersistSessionOptions {
  * Persist a completed/interrupted run into `<LW_HOME or ~/.likewater>/sessions/<id>/`.
  * Writes session.json (resumable SessionState), trace.jsonl, messages.json,
  * report.json, summary.md, workspace/ snapshot, and metadata.json.
- * A paused/failed run is persisted with status running/outcome failed so it can
- * be resumed later via `likewater sessions resume <id>`.
+ * A run that exhausts maxTurns is persisted with `status: "paused"`,
+ * `pauseReason: "max-turns"` and `outcome: "failed"` so it stays consistent
+ * with trace/report/metadata and can be resumed via `likewater sessions resume <id>`.
  */
 export function persistSession(options: PersistSessionOptions): SessionMetadata {
   const env = options.env ?? process.env;
@@ -209,6 +221,7 @@ export function persistSession(options: PersistSessionOptions): SessionMetadata 
   const harnessId = decision?.harnessId ?? runSession?.harnessId ?? "unassigned";
   const status = runSession?.status ?? "finished";
   const outcome = result.outcome;
+  const pauseReason = status === "paused" ? runSession?.pauseReason : undefined;
   const baseState: SessionState = runSession ?? {
     version: 1,
     traceId: result.traceId,
@@ -238,6 +251,7 @@ export function persistSession(options: PersistSessionOptions): SessionMetadata 
     traceFile: path.resolve(traceFile),
     status,
     outcome,
+    ...(pauseReason ? { pauseReason } : {}),
   });
   writeJsonFileAtomic(sessionFile, persistedSession);
   writeJsonFileAtomic(path.join(sessionDir, "messages.json"), {
@@ -271,6 +285,7 @@ export function persistSession(options: PersistSessionOptions): SessionMetadata 
     updatedAt: now,
     status,
     outcome,
+    ...(pauseReason ? { pauseReason } : {}),
     modelId,
     harnessId,
     turns: result.turns,
