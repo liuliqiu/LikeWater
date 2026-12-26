@@ -9,7 +9,7 @@
 已实现：
 
 - **核心闭环**：Estimator、Router v0、Runtime 执行循环（预算/升级/不可逆 human）、Verifier、模型 Reporter + 确定性回退、scoring/calibration、`replay`、`eval` 矩阵、harness 库（含 100 轮长任务 `execute-opencode@2`）。
-- **交互式 TUI / REPL**：`likewater` / `likewater tui` / `likewater repl`，命令面板（`/help`、`/status`、`/btw`、`/bg`、`/sessions`、`/fork`、`/theme`、`/quit`）、工具时间线/diff、状态栏、`--auto`/`--task-auto`/`--no-color`、管道输入。审批支持 runtime 逐工具回调：TTY 下 `edit_file`/`write_file`/`run_command`（及其它非只读工具）逐个等待 y/N，拒绝会记录 `tool.rejected`（`reason: "user-denied"`）并让 agent 继续；`--auto` / `--allow-irreversible` / `LW_TUI_AUTO_APPROVE=1` 自动放行全部；`--task-auto` / `LW_TUI_TASK_AUTO=1` 只自动批准任务级确认、仍逐工具确认。
+- **交互式 TUI（全屏工作台）**：`likewater` / `likewater tui` / `likewater repl` 在真实 TTY 下使用 `@earendil-works/pi-tui` 打开全屏工作台（固定 header / 可滚动 transcript / 固定多行 composer + footer），支持流式答案、实时工具行与耗时、`Ctrl+O` 展开/收起 diff 与输出、run card（预估 vs 实际 + 校验）、`/report` overlay、`/` 命令菜单与 `@` 文件补全、`/sessions` / `/model` / `/harness` 选择器、busy 排队与撤回、`Esc` 取消；非 TTY / 管道 / CI 自动回退为无转义序列的纯文本 REPL。审批默认不再逐条询问任务级 y/N，仅在敏感工具（`edit_file`/`write_file`/`run_command` 等，非只读）前弹出审批面板（`Enter` allow once / `a` allow all for this task / `d` deny），拒绝记录 `tool.rejected`（`reason: "user-denied"`）并让 agent 继续；`--auto` / `--allow-irreversible` / `LW_TUI_AUTO_APPROVE=1` 自动放行（header/footer 显示 `AUTO`），`--task-auto` / `LW_TUI_TASK_AUTO=1` 作为兼容参数保留（映射 `--allow-irreversible`）。
 - **会话与后台**：持久化会话（`LW_HOME`，默认 `~/.likewater`）、`sessions list/show/resume`、`show`、`--bg` 后台运行、`ps`/`status`/`attach`/`stop`、`fork` 分叉、`btw` 旁路问答。
 - **ACP agent（Phase A）**：`likewater acp` 作为 ACP agent 运行在 stdio 上（initialize / session/new / load / prompt / cancel / request_permission），可被 Zed / Neovim / Orca 等 ACP client 驱动；`session/new {cwd}` 作为目标工作区 **in-place** 执行（不复制到 runs/），LikeWater 配置根由 `--root`/`LW_ROOT`/发现/安装目录解析，运行数据写 `LW_HOME` 与配置根。
 - **ACP client（Phase B）**：`likewater run --text "<任务>" --acp "<外部 agent 命令>"`（或 `likewater delegate --acp ... --text ...`，亦可用 `LW_ACP_COMMAND`）作为 ACP client 启动外部 agent 子进程，走 initialize / session/new / session/prompt，接收 `session/update` 流（答案 + 工具调用/diff 摘要），自动应答 `session/request_permission`（默认 allow_once，`--acp-deny-permission` 拒绝），并产出 LikeWater trace + 报告 + `runs/<traceId>/result.json`。
@@ -35,7 +35,7 @@
 - [配置](#配置)
 - [快速开始](#快速开始)
 - [命令参考](#命令参考)
-- [交互式 TUI（REPL）](#交互式-tui-repl)
+- [交互式 TUI（全屏工作台）](#交互式-tui全屏工作台)
 - [会话：后台、fork 与 btw](#会话后台fork-与-btw)
 - [ACP（Agent Client Protocol）](#acpagent-client-protocol)
 - [context_tool](#context_tool)
@@ -49,7 +49,7 @@
 
 ## 安装
 
-要求 **Node.js >= 22**（见 `packages/cli/package.json` 的 `engines`；低版本会直接报错退出）。
+要求 **Node.js >= 22.19**（`@earendil-works/pi-tui` 要求，见 `packages/cli/package.json` 的 `engines`；低版本会直接报错退出）。
 
 发布后：
 
@@ -385,7 +385,7 @@ likewater stats --json               # 纯 JSON 输出到 stdout（无额外文�
 
 **估算 schema 与回退说明（Issue #26）**：`TaskEstimate.ranges` 使用固定长度 2 的数组（`z.array(number).min(2).max(2)`），序列化为对象形式 `items` + `minItems`/`maxItems`，不再使用 zod tuple（`items: [...]` 会被 OpenAI-compatible provider 以 400 拒绝）。Estimator 模型调用失败时回退到规则基线（非零 `expectedCostUsd`/`expectedLatencyMs`），以 `source: "fallback"`、`confidence: 0.2` 标记估计质量；`source: "fallback"` 或预期值为 0 时不计算 `costRatio`/`latencyRatio`。
 
-## 交互式 TUI（REPL）
+## 交互式 TUI（全屏工作台）
 
 ```sh
 likewater                 # 无参数直接进入 TUI
@@ -393,45 +393,94 @@ likewater tui             # 等价写法
 likewater repl            # 等价写法
 likewater tui -c          # 继续最近的会话
 likewater tui -s <id>     # 继续指定会话
-likewater tui --auto      # 自动批准全部（等同 LW_TUI_AUTO_APPROVE=1）
-likewater tui --task-auto # 自动批准任务级确认，但仍逐工具确认（也可 LW_TUI_TASK_AUTO=1）
+likewater tui --model <id> --harness <id>   # 预选下一次运行的模型/harness
+likewater tui --auto      # 自动批准全部（等同 --allow-irreversible / LW_TUI_AUTO_APPROVE=1，显示 AUTO 标记）
+likewater tui --task-auto # 兼容旧参数（任务级 y/N 已移除）：映射为 --allow-irreversible（也可 LW_TUI_TASK_AUTO=1）
 likewater tui --no-color  # 关闭 ANSI 颜色（也可 NO_COLOR=1 或 /theme off）
 ```
 
-TUI 支持管道输入（不需要真实 TTY），提示符为 `likewater> `。每次普通输入执行任务后，会渲染：
+### 全屏布局（真实 TTY 默认）
 
-- **对话视图**：`you> ...` 用户消息、`assistant> ...` 助手最终答案（`run --text`/`--json` 也新增 `answer` 字段/`answer: ...` 行）；
+在真实终端（stdin/stdout 均为 TTY，且未设置 `CI=1` / `LW_PLAIN=1`）下，`likewater` / `likewater tui` / `likewater repl` 通过 `@earendil-works/pi-tui` 打开 alternate-screen 全屏工作台：
+
+- **Header**（固定顶部）：项目根目录、git 分支、当前选中的 model × harness（未选时为 `auto`，并显示上次运行使用的 `last model × harness`）、`AUTO` 标记。窄宽度下自动省略次要元数据。
+- **Transcript**（独立滚动）：每个用户轮次包含 `you>` 消息、run card、流式助手答案、工具行、系统提示行与校验/结果。只跟随底部；向上滚动后停止跟随并在有新输出时显示 `↓ new output` 提示，回到底部恢复。`PageUp`/`PageDown`、`Alt+Up`/`Alt+Down`、`Ctrl+Home`/`Ctrl+End` 滚动。
+- **Composer**（固定底部，多行）：支持光标编辑与 bracketed paste；`Enter` 发送，`Shift+Enter` / `Ctrl+J` 插入换行，粘贴的多行文本保持完整。输入 `/` 打开可过滤命令菜单，输入 `@` 打开工作区文件路径补全；`Tab` 接受补全，`Esc` 关闭菜单。
+- **Footer**（始终可见）：`AUTO` / `AUTO(task)` 标记、活动状态（idle/running/queued）、成本/预算、turns、context %、tokens、耗时、session id、后台任务数。窄宽度下拆为两行或只保留主字段。
+- **退出/恢复终端**：正常退出（`/quit`、空闲时 `Ctrl+C`）、错误和 `SIGINT`/`SIGTERM` 都会退出 alternate screen、恢复光标与 bracketed paste，并把最终对话/摘要回写到 scrollback。Resume（`-c` / `-s`）显示已存对话与最近 run card/状态。
+
+### 转录与流式输出
+
+- 助手文本在运行中通过 UI 事件通道增量流入（`assistant.delta`），不必等到 `run.finished`；只有模型能力声明 `streaming: true` 的适配器走流式路径（当前 `models/models.yaml` 中三个内置模型均已开启：OpenAI-compatible 路径通过 `streamText` 流式，FakeAdapter 在 streaming 能力下分块回调），非流式适配器仍只渲染一次最终答案（不会重复）。
+- 工具行实时显示：名称、目标（路径/命令）、`[?] awaiting-approval` / `[run] running` / `[ok] success` / `[fail] failed` / `[deny] rejected`、耗时。`edit_file` / `write_file` 行显示 `+N -M` 摘要；`Ctrl+O` 展开/收起 diff 与输出摘录（默认折叠）。`run_command` 行显示命令、耗时、退出码与输出尾部（默认 3 行，`Ctrl+O` 展开到 40 行）。
+- runtime 通知（`model.retry`、`budget.warning` / `budget.wrapup` / `budget.exceeded`、`context.compacted`、`escalated`）以紧凑 `· ...` 系统行显示，与助手文本区分。
+- 默认不把完整报告或原始 JSON trace 倒入 transcript。
+
+### Run card 与 `/report`
+
+- 估计一产生即在用户消息下显示紧凑 run card：difficulty/risk、预估 turns/cost/latency、confidence；dispatch 后补充选择的 model × harness 与理由；完成后在同一卡片显示 actual vs estimate（turns/cost/latency 箭头对比）、outcome 与 verification pass/fail。
+- `/report` 打开 overlay：verification 细节、attribution、recommendations、candidate routing、pricing、trace/session/report 链接；transcript 只保留紧凑 verdict 与 `open report: /report` 提示。无报告时提示先运行任务。
+
+### 命令、菜单与快捷键
+
+`/` 打开可过滤命令菜单（`/help` 也可查看），`/` 后输入参数可补全 `/model`、`/harness` 的候选值；`@` 补全工作区文件（忽略 `node_modules`/`.git`/`dist`/`runs`/`traces`）。`/`、`@` 菜单与 `/sessions`、`/model`、`/harness`、`/report`、`/help` overlay 都支持 ↑↓ 选择、输入过滤、`Tab`/`Enter` 接受、`Esc` 关闭。
+
+- `/help` — 命令、快捷键与审批行为
+- `/status` — 当前会话状态（id/outcome/turns/tokens/cost/context%）
+- `/report` — 打开报告 overlay
+- `/sessions` — 会话选择器（id、task、status、cost、时间），`Enter` 恢复选中会话
+- `/model [id]` / `/harness [id]` — 选择**下一次运行**使用的模型/harness（无参数打开选择器；不影响正在运行的任务，也不改写已完成的 run card）
+- `/queue [withdraw [n]|clear]` — 查看/撤回排队消息
+- `/btw <问题>` — 旁路问题（需已有会话）
+- `/bg <文本>` — 启动后台运行
+- `/fork [turn] [--model x] [--harness h] [--text "..."]` — 分叉并运行（运行中不可用）
+- `/auto [on|off]` — 切换自动批准（`AUTO` 标记）
+- `/theme [on|off]` — 切换颜色
+- `/quit`（或 `/exit`）— 退出
+
+快捷键（全屏工作台）：
+
+| 按键                                     | 行为                                             |
+| ---------------------------------------- | ------------------------------------------------ |
+| `Enter`                                  | 发送消息 / 接受菜单 / 在审批面板中 allow once    |
+| `Shift+Enter`、`Ctrl+J`                  | 在 composer 中插入换行                           |
+| `Tab`                                    | 接受 `/` 或 `@` 补全                             |
+| `Esc`                                    | 关闭菜单/overlay；中止活动运行（保留可恢复会话） |
+| `Ctrl+O`                                 | 展开/收起工具 diff 与输出                        |
+| `Ctrl+X`                                 | 撤回最近一条排队消息                             |
+| `PageUp`/`PageDown`、`Alt+Up`/`Alt+Down` | 滚动 transcript                                  |
+| `Ctrl+Home`/`Ctrl+End`                   | 跳到 transcript 顶部/底部                        |
+| `Ctrl+C`                                 | 中止活动运行；空闲时退出                         |
+| `a` / `d`（审批面板中）                  | allow all remaining tools for this task / deny   |
+
+### 队列、取消与恢复
+
+- 运行中 composer 仍可编辑：`Enter` 将文本加入队列（显示 `queued N: ...`），完成后自动运行下一条；`Ctrl+X` 或 `/queue withdraw` 撤回。当前实现不做运行中 steering 注入。
+- `Esc` 中止活动运行（通过现有 AbortSignal），trace/session 保持一致并可继续 `-s` / `-c` 恢复。
+- `-c` / `-s` 恢复显示已存对话与最近 run card/状态。`likewater tui -c/-s`、`/btw`、`/bg`、`/fork` 与既有会话命令保持工作（fork/btw/bg 的专用面板不在本切片范围）。
+
+### 审批流与兼容性
+
+- **默认交互**：发送消息即任务意图，**不再有任务级 y/N 确认**。只有当模型调用敏感工具（`edit_file`、`write_file`、`run_command` 等非只读工具；`read_file`/`list_dir`/`glob`/`grep`/`context_query` 从不询问）时，在 composer 位置显示审批面板：工具名、目标路径/命令、cwd、diff/参数预览、操作提示 `[Enter] allow once · [a] allow all for this task · [d] deny`。选择后恢复 composer 与 transcript。
+- **Allow all** 仅对当前任务有效，任务结束即重置，不会泄漏到后续任务或会话。拒绝不执行工具，trace 记录 `tool.rejected`（`reason: "user-denied"`），拒绝结果作为 tool 消息返回给模型，agent 循环继续。
+- **自动批准与兼容参数**：
+  - `--auto` / `--allow-irreversible` / `LW_TUI_AUTO_APPROVE=1`（或 `/auto on`）自动批准全部工具，并在 header/footer 显示 `AUTO` 标记；
+  - `--task-auto` / `LW_TUI_TASK_AUTO=1` 保留为兼容参数（任务级确认已移除），映射为 `--allow-irreversible` 任务许可；
+  - 管道/非 TTY 默认不弹任何确认（保持脚本/测试可用）；`LW_TUI_APPROVAL=1` 或 `--requireApproval` 仅用于在管道中强制启用**敏感工具**审批（用于测试拒绝/接受路径），仍无任务级 y/N。
+- **边界**：普通 `likewater run --task/--text` 默认不传审批回调（不弹确认）；逐工具确认只在 TUI/REPL 中接线；`--allow-irreversible` 仍控制不可逆任务是否运行。
+
+### 非 TTY / 管道纯文本回退
+
+管道、非 TTY、CI（`CI=1`）、`LW_PLAIN=1` 或自定义流时自动走原有纯文本 REPL，无任何 ANSI 转义序列，提示符为 `likewater> `。`likewater run --text` / `--json` 与 trace/report 输出保持不变。每次普通输入执行任务后渲染：
+
+- **对话视图**：`you> ...` 用户消息、`assistant> ...` 助手最终答案（`run --text`/`--json` 也带 `answer` 字段/`answer: ...` 行）；
 - **工具时间线**：`✓ tool ok (Nms)` / `✗ tool failed: ...` / `✗ tool rejected: ...`，`edit_file`/`write_file` 生成简短 unified diff（+/- 行，最多 40 行），`run_command` 显示命令与输出摘要；
 - **耗时摘要**：`summary: outcome ... · turns ... · cost $...`；
-- **状态栏**（每次刷新/按行打印）：
+- **状态栏**：`[status | session <id> | outcome <outcome> | turns <n> | tokens <total> | cost $<usd> | context <pct>%]`（无会话时 `[status | no active session]`）。
 
-```text
-[status | session <id> | outcome <outcome> | turns <n> | tokens <total> | cost $<usd> | context <pct>%]
-# 尚无会话时：
-[status | no active session]
-```
+### 流式能力配置说明
 
-### 命令面板与快捷键
-
-输入 `/` 单独一行显示命令列表，输入 `/f` 等前缀会提示匹配的命令。
-
-- `/help` — 显示命令与快捷键帮助
-- `/status` — 当前（最近）会话的状态明细：id、outcome、turns、tokens、costUsd
-- `/btw <问题>` — 对当前会话提旁路问题（需先跑过任务）
-- `/bg <文本>` — 以 `run --text <文本> --bg` 启动后台任务
-- `/sessions` — 列出已存储会话
-- `/fork [turn] [--model x] [--harness h] [--text "..."]` — 从当前会话（可选第 N 轮）分叉并执行
-- `/theme [on|off]` — 切换 ANSI 颜色
-- `/quit`（或 `/exit`、Ctrl+C / Ctrl+D）— 退出 TUI
-- 其它非 `/` 开头的输入 — 当作任务描述执行（等价于 `likewater run --text <文本>`），成功后成为当前会话
-
-### 审批流与边界
-
-- TUI 对普通输入（可能编辑文件/执行命令）和 `/fork` 默认请求确认：TTY 下提示 `Approve ...? [y/N]` 并从 stdin 读取；`n`/空行拒绝，`y`/`yes` 接受。
-- **逐工具审批**：TUI/REPL 通过 runtime 的 `onToolApproval` 回调在每次执行 `edit_file`、`write_file`、`run_command`（以及其它非只读工具）前逐个提示 `Approve tool <name> ...? [y/N]`；`read_file`/`list_dir`/`glob`/`grep` 等只读工具不询问。拒绝时工具不执行，trace 记录 `tool.rejected`（`reason: "user-denied"`），并把拒绝结果作为 tool 消息返回给模型，agent 循环继续。
-- 非交互管道默认不弹确认（保持脚本/测试可用）；设置 `LW_TUI_AUTO_APPROVE=1` 或 `--auto` / `--allow-irreversible` 自动批准所有工具（`--auto` / `--allow-irreversible` 同时映射为 `--allow-irreversible` 任务许可）；设置 `LW_TUI_TASK_AUTO=1` 或 `--task-auto` 只自动批准任务级确认/映射 `--allow-irreversible`，每次编辑/命令工具调用仍逐工具提示 y/N（可拒绝）；设置 `LW_TUI_APPROVAL=1` 可在管道中强制弹出任务与逐工具确认（用于测试拒绝/接受路径）。
-- 输出会按终端列宽（`columns`）截断（CJK 按 2 列计），非 TTY 不截断、不崩溃。
-- 边界说明：普通 `likewater run --task/--text` 默认不传审批回调，行为与之前一致（不弹确认）；逐工具确认只在 TUI/REPL 中接线，任务级 `--allow-irreversible` 仍控制不可逆任务是否运行。
+`models/models.yaml` 中每个模型的 `capabilities.streaming` 决定该模型是否走流式路径（默认内置 `strong-a`、`cheap-b`、`deepseek-flash-direct` 均为 `streaming: true`，对应 OpenAI-compatible 适配器已验证的 `streamText` 路径）。若某个 provider 路径未验证或不支持流式，将其设为 `streaming: false`，TUI 将显示等待并在完成时一次渲染最终答案。流式增量仅走 UI 事件通道，不写入 trace（`trace.jsonl` 形状不变、不产生逐 token 事件）。
 
 ## 会话：后台、fork 与 btw
 
@@ -900,7 +949,7 @@ pnpm typecheck                   # 全部包 + 根 tsconfig 类型检查
 pnpm verify                      # build + test + typecheck + biome check 一条龙
 ```
 
-当前共约 **502** 个 vitest 测试（另有 5 个真实 Docker 容器隔离集成测试：无 Docker 权限或缺少本地 `node:22` 镜像时自动 skip，有 Docker 时运行通过），覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、run_command 可配置超时（per-call timeoutMs、task/harness/CLI/env 默认、优先级与非法值拒绝）、run_command 隔离（none/container/fallback、Docker argv、探测、超时清理、trace isolation，真实 Docker 集成测试）、自定义工具加载、runtime 逐工具审批允许/拒绝、context_tool 压缩/检索/驱逐（cacheHitRatio/cacheWritePremium、payback 优先于 forceAt、无 user 消息 `no-user-turn-groups`）、价格覆盖/夜间折扣与价格来源版本记录、观测延迟 p95 回填与使用、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter（OpenAI-compatible 与 Anthropic）本地 mock 服务与 cassette 回放、模型自适应超时/超时重试总预算/attempt trace 字段、taskset 参考解（core-v0 与 extended-v1）、eval 矩阵与 `--max-usd` 成本护栏、CLI init/REPL/会话/后台/fork/btw/stats、ACP agent（stdio JSON-RPC、帧解析、session 生命周期/取消/权限）、ACP client/delegate（外部 mock agent 的 answer/工具 diff/权限 allow/deny/超时/取消/协议错误）、个人配置 `config init`/凭据优先级/`--config` 与 `models list`。
+当前共约 **530** 个 vitest 测试（另有 5 个真实 Docker 容器隔离集成测试：无 Docker 权限或缺少本地 `node:22` 镜像时自动 skip，有 Docker 时运行通过），覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、run_command 可配置超时（per-call timeoutMs、task/harness/CLI/env 默认、优先级与非法值拒绝）、run_command 隔离（none/container/fallback、Docker argv、探测、超时清理、trace isolation，真实 Docker 集成测试）、自定义工具加载、runtime 逐工具审批允许/拒绝、context_tool 压缩/检索/驱逐（cacheHitRatio/cacheWritePremium、payback 优先于 forceAt、无 user 消息 `no-user-turn-groups`）、价格覆盖/夜间折扣与价格来源版本记录、观测延迟 p95 回填与使用、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter（OpenAI-compatible 与 Anthropic）本地 mock 服务与 cassette 回放、模型自适应超时/超时重试总预算/attempt trace 字段、taskset 参考解（core-v0 与 extended-v1）、eval 矩阵与 `--max-usd` 成本护栏、CLI init/REPL/会话/后台/fork/btw/stats、ACP agent（stdio JSON-RPC、帧解析、session 生命周期/取消/权限）、ACP client/delegate（外部 mock agent 的 answer/工具 diff/权限 allow/deny/超时/取消/协议错误）、个人配置 `config init`/凭据优先级/`--config` 与 `models list`。
 
 ## 已知限制
 
@@ -909,6 +958,6 @@ pnpm verify                      # build + test + typecheck + biome check 一条
 其它尚未实现/边界：
 
 - 小模型打分路由、harness 动态生成、Web UI 未做；run_command 隔离仅支持 Docker 容器后端（无 bwrap/namespace 后端）。
-- TUI 已支持 runtime 逐工具审批（`onToolApproval`，`edit_file`/`write_file`/`run_command` 等逐个 y/N，拒绝记 `tool.rejected` reason `user-denied`）；普通 `run` 命令默认不传该回调，ACP 仍只在不可逆任务前确认。
+- TUI（全屏工作台与纯文本回退）已支持 runtime 逐工具审批（`onToolApproval`，仅 `edit_file`/`write_file`/`run_command` 等敏感工具；拒绝记 `tool.rejected` reason `user-denied` 并继续）；默认无任务级确认；普通 `run` 命令默认不传该回调，ACP 仍只在不可逆任务前确认。
 - 价格/延迟反馈基于配置与本地 trace 估算：`pricing-override.yaml` 与 `nightDiscount` 需手工维护（`models refresh` 仅镜像 `models.yaml` 当前价格），观测延迟 p95 仅来自本地 trace、样本 ≥ 3 才覆盖静态值；`--max-usd` 护栏基于预估 + 实际累计，单次 run 仍可能超出预估。
 - FakeModel 矩阵数据不是真实模型效果。

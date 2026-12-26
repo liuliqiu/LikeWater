@@ -135,6 +135,8 @@ export interface ModelCallHooks {
   onRetry?: (info: ModelRetryInfo) => void;
   /** Called once per underlying attempt after it settles. */
   onAttempt?: (info: ModelAttemptInfo) => void;
+  /** Called for each streamed assistant text delta when the adapter supports streaming. */
+  onTextDelta?: (delta: string) => void;
 }
 
 export interface ModelAdapter {

@@ -234,22 +234,23 @@ describe("likewater TUI (piped stdin)", () => {
     expect(resumed.stdout).toMatch(/\[status \| session fork-\S+ \| outcome success/);
   }, 120000);
 
-  it("approval prompt rejects/accepts plain input", () => {
-    const rejected = runTui(["tui", "--no-color"], "do something\nn\n/quit\n", {
+  it("sending a message is the task intent: no task-level approval prompt on pipes", () => {
+    // Even with LW_TUI_APPROVAL=1 a read-only fake run never prompts for a task-level y/N;
+    // sensitive-tool approval is covered in the per-tool test below.
+    const res = runTui(["tui", "--no-color"], "do something\n/quit\n", {
       LW_TUI_APPROVAL: "1",
     });
-    expect(rejected.status, rejected.stderr).toBe(0);
-    expect(rejected.stdout).toContain("Approve");
-    expect(rejected.stdout).toContain("Rejected: task not run.");
-    expect(fs.existsSync(path.join(lwHome, "sessions"))).toBe(false);
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).not.toContain("Approve run");
+    expect(res.stdout).not.toContain("Rejected: task not run.");
+    expect(res.stdout).toContain("assistant> ");
+    expect(res.stdout).toMatch(/\[status \| session \S+ \| outcome success/);
 
-    const accepted = runTui(["tui", "--no-color"], "do something\ny\n/quit\n", {
-      LW_TUI_APPROVAL: "1",
-    });
-    expect(accepted.status, accepted.stderr).toBe(0);
-    expect(accepted.stdout).toContain("Approve");
-    expect(accepted.stdout).toContain("assistant> ");
-    expect(accepted.stdout).toMatch(/\[status \| session \S+ \| outcome success/);
+    // Default non-TTY pipe behavior stays no-prompt.
+    const piped = runTui(["tui", "--no-color"], "piped default\n/quit\n");
+    expect(piped.status, piped.stderr).toBe(0);
+    expect(piped.stdout).not.toContain("Approve");
+    expect(piped.stdout).toContain("assistant> ");
   }, 120000);
 
   it("LW_TUI_AUTO_APPROVE skips the approval prompt", () => {
@@ -323,11 +324,11 @@ describe("likewater TUI (piped stdin)", () => {
       return { status, stdout: output.text(), stderr: errorOutput.text() };
     };
 
-    // Interactive pipeline: task approval y, then per-tool denial n.
-    const denied = await run("do something\ny\nn\n/quit\n", { requireApproval: true });
+    // Interactive pipeline: no task-level prompt, per-tool denial n.
+    const denied = await run("do something\nn\n/quit\n", { requireApproval: true });
     expect(denied.status, denied.stderr).toBe(0);
-    expect(denied.stdout).toContain("Approve run");
-    expect(denied.stdout).toContain("Approve tool write_file");
+    expect(denied.stdout).not.toContain("Approve run");
+    expect(denied.stdout).toContain("tool write_file");
     expect(denied.stdout).toContain("rejected: user-denied");
     expect(denied.stdout).toContain("outcome success");
     const deniedSession = fs.readdirSync(path.join(lwHome, "sessions"))[0]!;
@@ -335,10 +336,11 @@ describe("likewater TUI (piped stdin)", () => {
       fs.existsSync(path.join(lwHome, "sessions", deniedSession, "workspace", "approved.txt")),
     ).toBe(false);
 
-    // Interactive pipeline: task approval y, then per-tool approval y.
-    const accepted = await run("do something else\ny\ny\n/quit\n", { requireApproval: true });
+    // Interactive pipeline: no task-level prompt, per-tool approval y.
+    const accepted = await run("do something else\ny\n/quit\n", { requireApproval: true });
     expect(accepted.status, accepted.stderr).toBe(0);
-    expect(accepted.stdout).toContain("Approve tool write_file");
+    expect(accepted.stdout).not.toContain("Approve run");
+    expect(accepted.stdout).toContain("tool write_file");
     expect(accepted.stdout).not.toContain("user-denied");
     expect(accepted.stdout).toContain("✓ write_file");
     const sessions = fs.readdirSync(path.join(lwHome, "sessions"));
@@ -356,14 +358,14 @@ describe("likewater TUI (piped stdin)", () => {
       .readdirSync(path.join(lwHome, "sessions"))
       .find((id) => id !== deniedSession && id !== acceptedSession)!;
 
-    // --task-auto skips the task-level prompt but still asks per tool (deny path).
+    // --task-auto is a compatibility flag: still no task-level prompt, still asks per tool (deny).
     const taskAutoDenied = await run("task auto denied\nn\n/quit\n", {
       requireApproval: true,
       taskAuto: true,
     });
     expect(taskAutoDenied.status, taskAutoDenied.stderr).toBe(0);
     expect(taskAutoDenied.stdout).not.toContain("Approve run");
-    expect(taskAutoDenied.stdout).toContain("Approve tool write_file");
+    expect(taskAutoDenied.stdout).toContain("tool write_file");
     expect(taskAutoDenied.stdout).toContain("rejected: user-denied");
     const taskAutoDeniedSession = fs
       .readdirSync(path.join(lwHome, "sessions"))
@@ -374,14 +376,14 @@ describe("likewater TUI (piped stdin)", () => {
       ),
     ).toBe(false);
 
-    // LW_TUI_TASK_AUTO=1: task skipped, per-tool prompt still asked (accept path).
+    // LW_TUI_TASK_AUTO=1: no task prompt, per-tool prompt still asked (accept path).
     const taskAutoAccepted = await run("task auto accepted\ny\n/quit\n", {
       requireApproval: true,
       env: { LW_TUI_TASK_AUTO: "1" },
     });
     expect(taskAutoAccepted.status, taskAutoAccepted.stderr).toBe(0);
     expect(taskAutoAccepted.stdout).not.toContain("Approve run");
-    expect(taskAutoAccepted.stdout).toContain("Approve tool write_file");
+    expect(taskAutoAccepted.stdout).toContain("tool write_file");
     expect(taskAutoAccepted.stdout).not.toContain("user-denied");
     expect(taskAutoAccepted.stdout).toContain("✓ write_file");
     const taskAutoAcceptedSession = fs
@@ -399,11 +401,20 @@ describe("likewater TUI (piped stdin)", () => {
       ),
     ).toBe(true);
 
-    // Default (no switches): task prompt still asks even with requireApproval.
+    // Default (no switches, requireApproval): no task-level prompt, per-tool prompt still asks.
     const defaultTask = await run("default asks\nn\n/quit\n", { requireApproval: true });
     expect(defaultTask.status, defaultTask.stderr).toBe(0);
-    expect(defaultTask.stdout).toContain("Approve run");
-    expect(defaultTask.stdout).toContain("Rejected: task not run.");
+    expect(defaultTask.stdout).not.toContain("Approve run");
+    expect(defaultTask.stdout).toContain("tool write_file");
+    expect(defaultTask.stdout).toContain("rejected: user-denied");
+    expect(defaultTask.stdout).toContain("outcome success");
+
+    // Non-TTY without requireApproval/LW_TUI_APPROVAL never prompts, even for sensitive tools.
+    const noPrompt = await run("silent default\n/quit\n", {});
+    expect(noPrompt.status, noPrompt.stderr).toBe(0);
+    expect(noPrompt.stdout).not.toContain("tool write_file");
+    expect(noPrompt.stdout).not.toContain("user-denied");
+    expect(noPrompt.stdout).toContain("✓ write_file");
   }, 60000);
 
   it("/sessions lists stored sessions and /theme toggles color", () => {

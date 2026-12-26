@@ -375,11 +375,15 @@ export function formatStatusLine(info: StatusLineInfo): string {
 export const TUI_COMMANDS = [
   "/help",
   "/status",
+  "/report",
+  "/sessions",
+  "/model",
+  "/harness",
   "/btw",
   "/bg",
-  "/sessions",
   "/fork",
   "/theme",
+  "/queue",
   "/quit",
 ] as const;
 
@@ -388,6 +392,44 @@ export function matchCommands(prefix: string): string[] {
   if (!trimmed.startsWith("/")) return [];
   if (trimmed === "/") return [...TUI_COMMANDS];
   return TUI_COMMANDS.filter((cmd) => cmd.startsWith(trimmed));
+}
+
+const ASCII_FALLBACK_MAP: Array<[string, string]> = [
+  ["…", "..."],
+  ["·", "|"],
+  ["×", "x"],
+  ["→", "->"],
+  ["✓", "ok"],
+  ["✗", "x"],
+  ["✕", "x"],
+  ["─", "-"],
+  ["│", "|"],
+  ["┃", "|"],
+  ["█", "#"],
+  ["↑", "^"],
+  ["↓", "v"],
+  ["→ ", "-> "],
+  ["→", "->"],
+  ["•", "*"],
+  ["±", "+-"],
+  ["–", "-"],
+  ["—", "-"],
+];
+
+/** Replace non-ASCII glyphs with ASCII equivalents for TERM=dumb / LW_ASCII fallback. */
+export function toAscii(text: string): string {
+  let out = text;
+  for (const [glyph, replacement] of ASCII_FALLBACK_MAP) {
+    if (out.includes(glyph)) out = out.split(glyph).join(replacement);
+  }
+  return out;
+}
+
+/** True when output should avoid non-ASCII glyphs (LW_ASCII=1 or TERM=dumb). */
+export function envWantsAscii(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (["1", "true", "yes"].includes((env.LW_ASCII ?? "").trim().toLowerCase())) return true;
+  const term = (env.TERM ?? "").trim().toLowerCase();
+  return term === "dumb" || term === "ascii";
 }
 
 /** Simple shell-like tokenizer supporting single/double quotes for /fork args. */

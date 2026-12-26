@@ -124,11 +124,24 @@ export class FakeAdapter implements ModelAdapter {
     };
   }
 
-  async call(req: ModelRequest, _signal?: AbortSignal): Promise<ModelResponse> {
+  async call(
+    req: ModelRequest,
+    _signal?: AbortSignal,
+    hooks?: {
+      onTextDelta?: (delta: string) => void;
+    },
+  ): Promise<ModelResponse> {
     const index = this.callIndex;
     this.callIndex += 1;
     const step = this.consume(req, index);
-    return this.buildResponse(step, index);
+    const response = this.buildResponse(step, index);
+    if (this.capabilities.streaming && hooks?.onTextDelta && response.text) {
+      const chunkSize = 16;
+      for (let offset = 0; offset < response.text.length; offset += chunkSize) {
+        hooks.onTextDelta(response.text.slice(offset, offset + chunkSize));
+      }
+    }
+    return response;
   }
 
   async generateObject<T>(

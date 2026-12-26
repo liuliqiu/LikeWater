@@ -84,7 +84,7 @@ models:
     contextWindow: 1000000
     maxOutputTokens: 32768
     costPerMTok: { in: 0.283, out: 1.131 }
-    capabilities: { tools: true, structuredOutput: true, streaming: false }
+    capabilities: { tools: true, structuredOutput: true, streaming: true }
     latencyP95Ms: 12000
     tier: strong
     notes: Strong primary model (set ALIYUN_TP_BASE_URL / ALIYUN_TP_API_KEY).
@@ -94,7 +94,7 @@ models:
     contextWindow: 1000000
     maxOutputTokens: 32768
     costPerMTok: { in: 0.14, out: 0.42 }
-    capabilities: { tools: true, structuredOutput: true, streaming: false }
+    capabilities: { tools: true, structuredOutput: true, streaming: true }
     latencyP95Ms: 6000
     tier: cheap
     notes: Cheap primary model (set ALIYUN_TP_BASE_URL / ALIYUN_TP_API_KEY).

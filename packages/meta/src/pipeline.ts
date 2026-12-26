@@ -469,6 +469,7 @@ export class Pipeline {
             commandTimeoutMs: options.commandTimeoutMs ?? commandTimeoutMsFromEnv(this.env),
             onToolApproval: options.onToolApproval,
             onEvent: options.onEvent,
+            onUiEvent: options.onUiEvent,
           },
           deps,
         )
@@ -496,6 +497,7 @@ export class Pipeline {
             commandTimeoutMs: options.commandTimeoutMs ?? commandTimeoutMsFromEnv(this.env),
             onToolApproval: options.onToolApproval,
             onEvent: options.onEvent,
+            onUiEvent: options.onUiEvent,
           },
           deps,
         );

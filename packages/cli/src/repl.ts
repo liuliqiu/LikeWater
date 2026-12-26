@@ -22,14 +22,17 @@ import {
 } from "./sessions.js";
 import { createTextTaskDir, persistTextTaskDir } from "./text-task.js";
 import {
+  envWantsAscii,
   formatStatusLine,
   matchCommands,
   paint,
   readConversation,
   renderToolTimeline,
+  toAscii,
   tokenizeArgs,
   truncateVisible,
 } from "./tui.js";
+import { canUseFullscreenWorkbench, runWorkbench } from "./workbench.js";
 
 export interface ReplOptions {
   rootDir: string;
@@ -49,8 +52,12 @@ export interface ReplOptions {
   requireApproval?: boolean;
   /** Map to --allow-irreversible and auto-approve per-tool prompts. */
   allowIrreversible?: boolean;
-  /** Auto-approve task-level prompts only; per-tool prompts still ask (also LW_TUI_TASK_AUTO=1). */
+  /** Compatibility flag: maps to allow-irreversible; task-level prompts were removed. */
   taskAuto?: boolean;
+  /** Optional preselected model for the next run in the full-screen workbench. */
+  model?: string;
+  /** Optional preselected harness for the next run in the full-screen workbench. */
+  harness?: string;
   /** Optional Pipeline factory (tests / embedding can inject fixture adapters). */
   pipelineFactory?: (rootDir: string, env: NodeJS.ProcessEnv) => Pipeline;
 }
@@ -127,30 +134,45 @@ function helpText(): string {
     "Available commands:",
     "  /help                 Show this help",
     "  /status               Show current (most recent) session status summary",
+    "  /report               Open the last run report (full-screen: overlay)",
     "  /btw <question>       Ask a side question about the current session",
     "  /bg <text>            Start a background run for <text>",
-    "  /sessions             List stored sessions",
+    "  /sessions             List stored sessions (full-screen: picker, Enter resumes)",
+    "  /model [id]           Choose the model for the next run only (no arg: picker)",
+    "  /harness [id]         Choose the harness for the next run only (no arg: picker)",
+    "  /queue [withdraw|clear] Show or withdraw queued messages while a run is active",
     '  /fork [turn] [--model x] [--harness h] [--text "..."]',
     "                        Fork the current session (optionally at a turn) and run it",
+    "  /auto [on|off]        Show/toggle auto-approval (AUTO badge)",
     "  /theme [on|off]       Toggle ANSI colors",
     "  /quit, /exit          Exit the TUI",
     "",
-    "Shortcuts:",
-    "  /                     Show the command palette",
-    "  Ctrl+C / Ctrl+D       Exit",
+    "Shortcuts (full-screen TTY workbench):",
+    "  Enter                 Send message / approve tool",
+    "  Shift+Enter, Ctrl+J   Insert newline in the composer",
+    "  Tab                   Accept menu / file completion",
+    "  Esc                   Close menu/overlay; abort active run",
+    "  Ctrl+O                Expand/collapse tool diffs and output details",
+    "  Ctrl+X                Withdraw the latest queued message",
+    "  PageUp/PageDown       Scroll transcript (Ctrl+Home/End top/bottom)",
+    "  Ctrl+C                Abort active run, or quit when idle",
+    "  / then type           Filter command menu; @ then type completes workspace files",
     "  -c, --continue        Start with the most recent session",
     "  -s <id>               Start with a specific session",
-    "  --auto                Auto-approve edits/commands per tool (also --allow-irreversible /",
-    "                        LW_TUI_AUTO_APPROVE=1)",
-    "  --task-auto           Auto-approve the task-level prompt but still ask per tool",
-    "                        (also LW_TUI_TASK_AUTO=1)",
+    "  --auto                Auto-approve all tools (also --allow-irreversible /",
+    "                        LW_TUI_AUTO_APPROVE=1); footer/header shows AUTO",
+    "  --task-auto           Compatibility flag (task-level prompt is gone): maps to",
+    "                        --allow-irreversible; also LW_TUI_TASK_AUTO=1",
     "  --no-color            Disable ANSI colors (also NO_COLOR=1)",
     "",
     "Any other input runs as a task description (same as `likewater run --text <text>`).",
-    "Approval: on a TTY the task and each edit/command tool call wait for y/N;",
-    "set LW_TUI_AUTO_APPROVE=1 or --auto/--allow-irreversible to auto-approve every tool,",
-    "set --task-auto or LW_TUI_TASK_AUTO=1 to skip only the task-level prompt,",
-    "or LW_TUI_APPROVAL=1 to force the prompts on pipes.",
+    "Approval: sending a message is the task intent — no task-level y/N prompt. On a TTY",
+    "(or with LW_TUI_APPROVAL=1 / --requireApproval on pipes) only sensitive tools",
+    "(edit_file/write_file/run_command/...) prompt; read-only tools never prompt.",
+    "Denial records tool.rejected (reason user-denied) and the agent continues.",
+    "Non-interactive pipes default to no prompts. --auto/--allow-irreversible/",
+    "LW_TUI_AUTO_APPROVE=1 auto-approve every tool; --task-auto/LW_TUI_TASK_AUTO=1 remain",
+    "accepted for compatibility.",
   ].join("\n");
 }
 
@@ -195,6 +217,7 @@ export async function runRepl(options: ReplOptions): Promise<number> {
   const output = options.output ?? process.stdout;
   const errorOutput = options.errorOutput ?? process.stderr;
   let colorOn = options.color ?? !envEnabled(env, "NO_COLOR");
+  const ascii = envWantsAscii(env);
   const stdinIsTty = Boolean((input as NodeJS.ReadStream).isTTY);
   const autoApprove =
     options.auto === true ||
@@ -202,6 +225,8 @@ export async function runRepl(options: ReplOptions): Promise<number> {
     envEnabled(env, "LW_TUI_AUTO_APPROVE");
   const taskAuto =
     !autoApprove && (options.taskAuto === true || envEnabled(env, "LW_TUI_TASK_AUTO"));
+  // Default interactive flow: no task-level prompt; only sensitive tools ask.
+  // Pipes/non-TTY keep no-prompt behavior unless LW_TUI_APPROVAL=1 / requireApproval.
   const approvalPromptNeeded =
     options.requireApproval === true ||
     envEnabled(env, "LW_TUI_APPROVAL") ||
@@ -210,8 +235,24 @@ export async function runRepl(options: ReplOptions): Promise<number> {
   const clip = (line: string): string =>
     terminalWidth > 0 ? truncateVisible(line, terminalWidth) : line;
   const write = (line: string): void => {
-    output.write(`${clip(line)}\n`);
+    output.write(`${clip(ascii ? toAscii(line) : line)}\n`);
   };
+
+  if (canUseFullscreenWorkbench({ input: options.input, output: options.output }, env)) {
+    return runWorkbench({
+      rootDir: options.rootDir,
+      env,
+      ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+      ...(options.continueLatest ? { continueLatest: options.continueLatest } : {}),
+      ...(options.auto ? { auto: options.auto } : {}),
+      ...(options.allowIrreversible ? { allowIrreversible: options.allowIrreversible } : {}),
+      ...(options.taskAuto ? { taskAuto: options.taskAuto } : {}),
+      ...(options.color !== undefined ? { color: options.color } : {}),
+      ...(options.model ? { model: options.model } : {}),
+      ...(options.harness ? { harness: options.harness } : {}),
+      ...(options.pipelineFactory ? { pipelineFactory: options.pipelineFactory } : {}),
+    });
+  }
 
   let currentSessionId: string | undefined;
   if (options.sessionId) {
@@ -288,7 +329,7 @@ export async function runRepl(options: ReplOptions): Promise<number> {
       }
     })();
     const idSuffix = request.toolCallId ? ` (${request.toolCallId})` : "";
-    return promptYesNo(`tool ${request.toolName}${idSuffix} ${argsText}`);
+    return promptYesNo(`tool ${request.toolName}${idSuffix} ${argsText} — allow once? [y/N]`);
   };
 
   const printRunSummaryLines = (sessionId: string): void => {
@@ -468,8 +509,8 @@ export async function runRepl(options: ReplOptions): Promise<number> {
     output.write("likewater> ");
   };
 
-  const promptYesNo = async (description: string): Promise<boolean> => {
-    write(`Approve ${description}? [y/N]`);
+  const promptYesNo = async (promptText: string): Promise<boolean> => {
+    write(promptText);
     const answer = await lines.next();
     if (answer.done) return false;
     const reply = String(answer.value ?? "")
@@ -478,19 +519,10 @@ export async function runRepl(options: ReplOptions): Promise<number> {
     return reply === "y" || reply === "yes";
   };
 
-  /** Task-level gate: auto-approved by --auto/--task-auto; per-tool prompts separate. */
+  /** Task-level y/N prompt removed: sending a message is the task intent. */
   const requestApproval = async (description: string): Promise<boolean> => {
-    if (!approvalPromptNeeded || autoApprove) {
-      if (autoApprove && !stdinIsTty && !options.requireApproval) {
-        write("[auto] approved (LW_TUI_AUTO_APPROVE / --auto)");
-      }
-      return true;
-    }
-    if (taskAuto) {
-      if (!stdinIsTty) write("[task-auto] approved task (LW_TUI_TASK_AUTO / --task-auto)");
-      return true;
-    }
-    return promptYesNo(description);
+    void description;
+    return true;
   };
 
   if (currentSessionId) {

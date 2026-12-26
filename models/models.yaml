@@ -55,7 +55,8 @@ models:
     # DeepSeek cache-hit ratio ~1/50; implicit caching has no write premium.
     cacheHitRatio: 0.02
     cacheWritePremium: 0
-    capabilities: { tools: true, structuredOutput: true, streaming: false }
+    # OpenAI-compatible provider path streams text deltas via ai.streamText (verified adapter path).
+    capabilities: { tools: true, structuredOutput: true, streaming: true }
     latencyP95Ms: 12000
     tier: strong
     notes: Strong primary model via Alibaba Cloud Token Plan (night 22:00-08:00 50% off; busy-hours price used here).
@@ -71,7 +72,7 @@ models:
     # Qwen implicit caching ~1/5; no write premium.
     cacheHitRatio: 0.2
     cacheWritePremium: 0
-    capabilities: { tools: true, structuredOutput: true, streaming: false }
+    capabilities: { tools: true, structuredOutput: true, streaming: true }
     latencyP95Ms: 6000
     tier: cheap
     notes: Cheap primary model via Alibaba Cloud Token Plan (CNY 1/3 per MTok converted to USD).
@@ -85,7 +86,7 @@ models:
     costPerMTok: { in: 1.25, out: 10.0 }
     cacheHitRatio: 0.02
     cacheWritePremium: 0
-    capabilities: { tools: true, structuredOutput: true, streaming: false }
+    capabilities: { tools: true, structuredOutput: true, streaming: true }
     latencyP95Ms: 12000
     tier: strong
     notes: DeepSeek official direct comparison model (same pricing as the original deepseek-flash entry).

@@ -16,6 +16,7 @@ import {
   generateObject,
   generateText,
   jsonSchema,
+  streamText,
   tool,
 } from "ai";
 import type { ZodType } from "zod";
@@ -58,6 +59,8 @@ export interface AiSdkAdapterOptions {
   circuitBreakerRegistry?: CircuitBreakerRegistry;
   /** Injectable AI SDK generateText implementation (tests). Defaults to ai.generateText. */
   generateText?: typeof generateText;
+  /** Injectable AI SDK streamText implementation (tests). Defaults to ai.streamText. */
+  streamText?: typeof streamText;
   /** Injectable AI SDK generateObject implementation (tests). Defaults to ai.generateObject. */
   generateObject?: typeof generateObject;
   /** Injectable clock used for night-discount window evaluation (tests). */
@@ -202,6 +205,7 @@ export class AiSdkAdapter implements ModelAdapter {
   private readonly config: ModelConfig;
   private readonly aiModel: AiLanguageModel;
   private readonly generateTextFn: typeof generateText;
+  private readonly streamTextFn: typeof streamText;
   private readonly generateObjectFn: typeof generateObject;
   private readonly baseFetch: FetchFn;
   private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -265,6 +269,7 @@ export class AiSdkAdapter implements ModelAdapter {
     };
     this.baseFetch = options.fetch ?? globalThis.fetch.bind(globalThis);
     this.generateTextFn = options.generateText ?? generateText;
+    this.streamTextFn = options.streamText ?? streamText;
     this.generateObjectFn = options.generateObject ?? generateObject;
     this.sleep = options.sleep ?? abortableSleep;
     this.random = options.random ?? Math.random;
@@ -698,6 +703,40 @@ export class AiSdkAdapter implements ModelAdapter {
       contextTokens: ctx,
     } = await this.withReliability(
       async (attemptSignal) => {
+        if (this.capabilities.streaming && hooks?.onTextDelta) {
+          const streamResult = this.streamTextFn({
+            model: this.aiModel,
+            instructions: req.system,
+            messages: toAiMessages(req.messages),
+            tools: buildTools(req),
+            temperature: req.temperature ?? 0,
+            maxOutputTokens: req.maxOutputTokens,
+            abortSignal: attemptSignal,
+            maxRetries: 0,
+          });
+          for await (const delta of streamResult.textStream) {
+            if (delta) hooks.onTextDelta(delta);
+          }
+          const [text, toolCalls, usage, finishReason] = await Promise.all([
+            streamResult.text,
+            streamResult.toolCalls,
+            streamResult.usage,
+            streamResult.finishReason,
+          ]);
+          return this.mapResponse(
+            {
+              text,
+              toolCalls: toolCalls as Array<{
+                toolCallId?: string;
+                toolName?: string;
+                input?: unknown;
+              }>,
+              usage: usage as AiUsageLike,
+              finishReason,
+            },
+            Date.now() - started,
+          );
+        }
         const result = await this.generateTextFn({
           model: this.aiModel,
           instructions: req.system,

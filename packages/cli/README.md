@@ -10,7 +10,7 @@ npm install -g @likewater/cli
 npx @likewater/cli --help
 ```
 
-需要 Node.js >= 22。
+需要 Node.js >= 22.19（`@earendil-works/pi-tui` 全屏 TUI 要求）。
 
 ## 使用
 

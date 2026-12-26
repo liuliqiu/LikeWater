@@ -148,9 +148,67 @@ export interface ToolApprovalRequest {
   args: unknown;
   toolCallId?: string;
   sideEffect?: "none" | "reversible" | "irreversible";
+  /** Workspace directory where the tool will run (for approval UI display). */
+  workspaceDir?: string;
 }
 
 export type ToolApprovalHandler = (request: ToolApprovalRequest) => Promise<boolean> | boolean;
+
+/**
+ * Live UI-channel events emitted before completion for interactive frontends.
+ * These are not part of the persisted trace; trace.jsonl remains the canonical
+ * record and keeps its existing shape (no per-token events).
+ */
+export type UiEvent =
+  | { type: "assistant.call.started"; turn: number; modelId: string }
+  | { type: "assistant.delta"; text: string }
+  | { type: "assistant.reset" }
+  | {
+      type: "assistant.completed";
+      turn: number;
+      modelId: string;
+      text: string;
+      streamed: boolean;
+    }
+  | {
+      type: "tool.approval.requested";
+      toolName: string;
+      args: unknown;
+      argsSummary: string;
+      toolCallId?: string;
+      sideEffect?: "none" | "reversible" | "irreversible";
+      workspaceDir?: string;
+    }
+  | {
+      type: "tool.approval.resolved";
+      toolName: string;
+      toolCallId?: string;
+      approved: boolean;
+    }
+  | {
+      type: "tool.started";
+      name: string;
+      args: string;
+      argsSummary: string;
+      argsValue?: unknown;
+      toolCallId?: string;
+      sideEffect?: "none" | "reversible" | "irreversible";
+    }
+  | {
+      type: "tool.finished";
+      name: string;
+      args: string;
+      argsSummary: string;
+      argsValue?: unknown;
+      ok: boolean;
+      error?: string;
+      latencyMs: number;
+      output?: string;
+      toolCallId?: string;
+      sideEffect?: "none" | "reversible" | "irreversible";
+    };
+
+export type UiEventHandler = (event: UiEvent) => void;
 
 const READ_ONLY_TOOLS = new Set(["read_file", "list_dir", "glob", "grep", "context_query"]);
 
@@ -232,6 +290,8 @@ export interface RunTaskOptions {
   onToolApproval?: ToolApprovalHandler;
   /** Optional synchronous observer invoked after each trace event is persisted. */
   onEvent?: (event: TraceEvent) => void;
+  /** Optional live UI-event observer (text deltas, tool started/finished, approvals). */
+  onUiEvent?: UiEventHandler;
 }
 
 export interface ResumeTaskOptions {
@@ -264,6 +324,8 @@ export interface ResumeTaskOptions {
   onToolApproval?: ToolApprovalHandler;
   /** Optional synchronous observer invoked after each trace event is persisted. */
   onEvent?: (event: TraceEvent) => void;
+  /** Optional live UI-event observer (text deltas, tool started/finished, approvals). */
+  onUiEvent?: UiEventHandler;
 }
 
 export interface RunResult {
@@ -409,6 +471,7 @@ interface ExecutionSetup {
   /** Resolved default run_command timeout (ms) for this run. */
   commandTimeoutMs: number;
   onToolApproval?: ToolApprovalHandler;
+  onUiEvent?: UiEventHandler;
 }
 
 interface LoopOutcome {
@@ -746,6 +809,7 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
       harness: harness.spec.commandTimeoutMs,
     }),
     onToolApproval: options.onToolApproval,
+    onUiEvent: options.onUiEvent,
     contextManager:
       options.contextMode === "on"
         ? (() => {
@@ -948,6 +1012,7 @@ export async function resumeTask(
     }),
     contextWindow: 200_000,
     onToolApproval: options.onToolApproval,
+    onUiEvent: options.onUiEvent,
   };
   const loop = await executeLoop(setup, deps);
   return finalizeRun(setup, loop, deps, finish);
@@ -1464,9 +1529,20 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
     };
 
     let response: ModelResponse;
+    let streamedDelta = false;
+    setup.onUiEvent?.({ type: "assistant.call.started", turn: turns, modelId: currentModelId });
     try {
       response = await adapter.call(request, setup.signal, {
+        onTextDelta: (delta) => {
+          if (!delta) return;
+          streamedDelta = true;
+          setup.onUiEvent?.({ type: "assistant.delta", text: delta });
+        },
         onRetry: (info) => {
+          if (streamedDelta) {
+            streamedDelta = false;
+            setup.onUiEvent?.({ type: "assistant.reset" });
+          }
           trace.emit({
             type: "model.retry",
             modelId: currentModelId,
@@ -1509,6 +1585,13 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
       persistTurn();
       break;
     }
+    setup.onUiEvent?.({
+      type: "assistant.completed",
+      turn: turns,
+      modelId: currentModelId,
+      text: response.text ?? "",
+      streamed: streamedDelta,
+    });
 
     const inputTokens = toTokenCount(response.usage.inputTokens);
     const outputTokens = toTokenCount(response.usage.outputTokens);
@@ -1693,16 +1776,33 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
           toolRequiresApproval(call.name)
         ) {
           let approved = false;
+          const approvalRequest = {
+            toolName: call.name,
+            args: parseApprovalArgs(call.arguments),
+            toolCallId: call.id,
+            sideEffect,
+            workspaceDir,
+          };
+          setup.onUiEvent?.({
+            type: "tool.approval.requested",
+            toolName: call.name,
+            args: approvalRequest.args,
+            argsSummary,
+            toolCallId: call.id,
+            sideEffect,
+            workspaceDir,
+          });
           try {
-            approved = await setup.onToolApproval({
-              toolName: call.name,
-              args: parseApprovalArgs(call.arguments),
-              toolCallId: call.id,
-              sideEffect,
-            });
+            approved = await setup.onToolApproval(approvalRequest);
           } catch {
             approved = false;
           }
+          setup.onUiEvent?.({
+            type: "tool.approval.resolved",
+            toolName: call.name,
+            toolCallId: call.id,
+            approved,
+          });
           if (!approved) {
             toolFailures += 1;
             toolRejected += 1;
@@ -1711,6 +1811,18 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
               name: call.name,
               args: argsSummary,
               reason: "user-denied",
+              toolCallId: call.id,
+              sideEffect,
+            });
+            setup.onUiEvent?.({
+              type: "tool.finished",
+              name: call.name,
+              args: argsSummary,
+              argsSummary,
+              argsValue: call.arguments,
+              ok: false,
+              error: "user-denied",
+              latencyMs: 0,
               toolCallId: call.id,
               sideEffect,
             });
@@ -1723,6 +1835,15 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
             continue;
           }
         }
+        setup.onUiEvent?.({
+          type: "tool.started",
+          name: call.name,
+          args: argsSummary,
+          argsSummary,
+          argsValue: call.arguments,
+          toolCallId: call.id,
+          sideEffect,
+        });
         try {
           const result = await registry.execute(call.name, call.arguments, {
             workspaceDir,
@@ -1783,6 +1904,19 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
             ...(isolation ? { isolation } : {}),
             ...(truncation ? { truncation } : {}),
           });
+          setup.onUiEvent?.({
+            type: "tool.finished",
+            name: call.name,
+            args: argsSummary,
+            argsSummary,
+            argsValue: call.arguments,
+            ok: result.ok,
+            ...(result.ok ? {} : { error: result.error ?? "failed" }),
+            latencyMs: result.latencyMs ?? 0,
+            ...(outputSummary !== undefined ? { output: result.output } : {}),
+            toolCallId: call.id,
+            sideEffect,
+          });
           messages.push({
             role: "tool",
             toolCallId: call.id,
@@ -1798,6 +1932,18 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
               name: call.name,
               args: argsSummary,
               reason: error.reason,
+              toolCallId: call.id,
+              sideEffect,
+            });
+            setup.onUiEvent?.({
+              type: "tool.finished",
+              name: call.name,
+              args: argsSummary,
+              argsSummary,
+              argsValue: call.arguments,
+              ok: false,
+              error: error.reason,
+              latencyMs: 0,
               toolCallId: call.id,
               sideEffect,
             });

@@ -87,6 +87,7 @@ interface ParsedArgs {
 }
 
 const MIN_NODE_MAJOR = 22;
+const MIN_NODE_MINOR = 19;
 
 function readCliVersion(): string {
   try {
@@ -106,9 +107,15 @@ function readCliVersion(): string {
 const CLI_VERSION = readCliVersion();
 
 function nodeVersionError(): string | undefined {
-  const major = Number(process.versions.node.split(".")[0]);
-  if (Number.isFinite(major) && major < MIN_NODE_MAJOR) {
-    return `Error: LikeWater CLI requires Node.js >= ${MIN_NODE_MAJOR} (detected ${process.versions.node}). Please upgrade Node.js and reinstall @likewater/cli.`;
+  const [majorRaw, minorRaw] = process.versions.node.split(".");
+  const major = Number(majorRaw);
+  const minor = Number(minorRaw);
+  const tooOld =
+    !Number.isFinite(major) ||
+    major < MIN_NODE_MAJOR ||
+    (major === MIN_NODE_MAJOR && (!Number.isFinite(minor) || minor < MIN_NODE_MINOR));
+  if (tooOld) {
+    return `Error: LikeWater CLI requires Node.js >= ${MIN_NODE_MAJOR}.${MIN_NODE_MINOR} (detected ${process.versions.node}). Please upgrade Node.js and reinstall @likewater/cli.`;
   }
   return undefined;
 }
@@ -1933,7 +1940,9 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       auto: flagBool(parsed, "auto"),
       allowIrreversible: flagBool(parsed, "allow-irreversible"),
       taskAuto: flagBool(parsed, "task-auto"),
-      color: !flagBool(parsed, "no-color"),
+      ...(flagString(parsed, "model") ? { model: flagString(parsed, "model") } : {}),
+      ...(flagString(parsed, "harness") ? { harness: flagString(parsed, "harness") } : {}),
+      ...(flagBool(parsed, "no-color") ? { color: false } : {}),
     });
   }
   maybePrintFirstRunHint(parsed);
@@ -1954,7 +1963,9 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         auto: flagBool(parsed, "auto"),
         allowIrreversible: flagBool(parsed, "allow-irreversible"),
         taskAuto: flagBool(parsed, "task-auto"),
-        color: !flagBool(parsed, "no-color"),
+        ...(flagString(parsed, "model") ? { model: flagString(parsed, "model") } : {}),
+        ...(flagString(parsed, "harness") ? { harness: flagString(parsed, "harness") } : {}),
+        ...(flagBool(parsed, "no-color") ? { color: false } : {}),
       });
     }
     case "acp":

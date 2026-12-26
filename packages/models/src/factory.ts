@@ -25,6 +25,7 @@ export interface CreateAdapterOptions {
   random?: () => number;
   /** Injectable AI SDK generators for the real AiSdkAdapter (tests). */
   generateText?: AiSdkAdapterOptions["generateText"];
+  streamText?: AiSdkAdapterOptions["streamText"];
   generateObject?: AiSdkAdapterOptions["generateObject"];
   /** Injectable clock for night-discount pricing evaluation (tests). */
   now?: () => Date;
@@ -86,6 +87,7 @@ export function createModelAdapter(
       random: options.random,
       circuitBreakerRegistry: options.circuitBreakerRegistry,
       generateText: options.generateText,
+      streamText: options.streamText,
       generateObject: options.generateObject,
       ...(options.now ? { now: options.now } : {}),
     });

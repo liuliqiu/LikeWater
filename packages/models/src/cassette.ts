@@ -102,7 +102,11 @@ export class Cassette {
       capabilities: adapter.capabilities,
       async call(req, signal, hooks) {
         if (cassette.mode === "replay") {
-          return cassette.replayCall(adapter.id, req);
+          const response = cassette.replayCall(adapter.id, req);
+          if (hooks?.onTextDelta && response.text) {
+            hooks.onTextDelta(response.text);
+          }
+          return response;
         }
         const response = await adapter.call(req, signal, hooks);
         cassette.recordCall(adapter.id, req, response);
