@@ -329,6 +329,9 @@ export class AiSdkAdapter implements ModelAdapter {
         baseURL: baseURL as string,
         apiKey,
         supportsStructuredOutputs: config.capabilities.structuredOutput,
+        // Ask OpenAI-compatible providers to include usage in the final SSE
+        // chunk; otherwise streamed calls report zero tokens/cost.
+        includeUsage: true,
         fetch: this.createReliableFetch(),
       });
       this.aiModel = provider(config.model) as unknown as AiLanguageModel;
@@ -704,6 +707,11 @@ export class AiSdkAdapter implements ModelAdapter {
     } = await this.withReliability(
       async (attemptSignal) => {
         if (this.capabilities.streaming && hooks?.onTextDelta) {
+          // streamText reports stream errors (startup HTTP errors, mid-stream
+          // provider errors, truncated streams) via onError instead of
+          // rejecting the result promises; capture the first error so the
+          // call fails and reliability/retry logic can classify it.
+          let streamError: unknown;
           const streamResult = this.streamTextFn({
             model: this.aiModel,
             instructions: req.system,
@@ -713,29 +721,55 @@ export class AiSdkAdapter implements ModelAdapter {
             maxOutputTokens: req.maxOutputTokens,
             abortSignal: attemptSignal,
             maxRetries: 0,
-          });
-          for await (const delta of streamResult.textStream) {
-            if (delta) hooks.onTextDelta(delta);
-          }
-          const [text, toolCalls, usage, finishReason] = await Promise.all([
-            streamResult.text,
-            streamResult.toolCalls,
-            streamResult.usage,
-            streamResult.finishReason,
-          ]);
-          return this.mapResponse(
-            {
-              text,
-              toolCalls: toolCalls as Array<{
-                toolCallId?: string;
-                toolName?: string;
-                input?: unknown;
-              }>,
-              usage: usage as AiUsageLike,
-              finishReason,
+            onError: ({ error }) => {
+              if (streamError === undefined) streamError = error;
             },
-            Date.now() - started,
-          );
+          });
+          // Attach handlers eagerly so that if we throw (stream error, abort,
+          // timeout race) before awaiting these promises, the SDK's rejected
+          // result promises never surface as unhandled rejections.
+          const textPromise = streamResult.text;
+          const toolCallsPromise = streamResult.toolCalls;
+          const usagePromise = streamResult.usage;
+          const finishReasonPromise = streamResult.finishReason;
+          for (const p of [textPromise, toolCallsPromise, usagePromise, finishReasonPromise]) {
+            void Promise.resolve(p).catch(() => {});
+          }
+          try {
+            for await (const delta of streamResult.textStream) {
+              if (delta) hooks.onTextDelta(delta);
+            }
+            if (streamError !== undefined) throw streamError;
+            const [text, toolCalls, usage, finishReason] = await Promise.all([
+              textPromise,
+              toolCallsPromise,
+              usagePromise,
+              finishReasonPromise,
+            ]);
+            if (streamError !== undefined) throw streamError;
+            return this.mapResponse(
+              {
+                text,
+                toolCalls: toolCalls as Array<{
+                  toolCallId?: string;
+                  toolName?: string;
+                  input?: unknown;
+                }>,
+                usage: usage as AiUsageLike,
+                finishReason,
+              },
+              Date.now() - started,
+            );
+          } finally {
+            // Ensure the SDK stream is cancelled/drained on early exit (abort,
+            // timeout race, or thrown stream error) so no reader is left open.
+            const cancelable = streamResult as unknown as {
+              textStream?: { cancel?: (reason?: unknown) => Promise<void> };
+            };
+            if (attemptSignal.aborted) {
+              void cancelable.textStream?.cancel?.(attemptSignal.reason).catch(() => {});
+            }
+          }
         }
         const result = await this.generateTextFn({
           model: this.aiModel,
