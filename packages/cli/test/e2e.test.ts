@@ -122,7 +122,7 @@ describe("likewater CLI e2e (FakeModel, offline)", () => {
       expect(list.stdout).toContain(id);
     }
     const listLines = list.stdout.split("\n").filter((line) => line.trim().length > 0);
-    expect(listLines).toHaveLength(11);
+    expect(listLines).toHaveLength(12);
     expect(listLines[0]).toBe(`root: ${root}`);
     expect(listLines[1]).toBe(`harnesses: ${path.join(root, "harnesses")}`);
     expect(listLines[2]).toContain("id");

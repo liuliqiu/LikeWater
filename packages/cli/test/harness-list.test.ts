@@ -78,28 +78,28 @@ describe("likewater harness list root handling", () => {
     expect(fs.existsSync(path.join(emptyDir, "harnesses"))).toBe(false);
   });
 
-  it("lists the 8 repo harnesses with --root", () => {
+  it("lists the 9 repo harnesses with --root", () => {
     const res = runCli(["harness", "list", "--root", root]);
     expect(res.status, res.stderr).toBe(0);
     expect(res.stdout).toContain(`root: ${root}`);
-    expect(harnessEntryLines(res.stdout)).toHaveLength(8);
+    expect(harnessEntryLines(res.stdout)).toHaveLength(9);
     expect(res.stdout).toContain("execute-opencode");
     expect(res.stdout).toContain("execute-medium");
   });
 
-  it("lists the 8 repo harnesses from the repo root via LW_ROOT and auto-discovery", () => {
+  it("lists the 9 repo harnesses from the repo root via LW_ROOT and auto-discovery", () => {
     const viaEnv = runCli(["harness", "list"], {
       cwd: emptyDir,
       env: { LW_ROOT: REPO_ROOT },
     });
     expect(viaEnv.status, viaEnv.stderr).toBe(0);
     expect(viaEnv.stdout).toContain(`root: ${path.resolve(REPO_ROOT)}`);
-    expect(harnessEntryLines(viaEnv.stdout)).toHaveLength(8);
+    expect(harnessEntryLines(viaEnv.stdout)).toHaveLength(9);
     expect(viaEnv.stdout).not.toContain("No harnesses found");
 
     const viaDiscovery = runCli(["harness", "list"], { cwd: REPO_ROOT });
     expect(viaDiscovery.status, viaDiscovery.stderr).toBe(0);
     expect(viaDiscovery.stdout).toContain(`root: ${path.resolve(REPO_ROOT)}`);
-    expect(harnessEntryLines(viaDiscovery.stdout)).toHaveLength(8);
+    expect(harnessEntryLines(viaDiscovery.stdout)).toHaveLength(9);
   });
 });

@@ -132,6 +132,15 @@ export const TaskSpecSchema = z.object({
    * Precedence: per-call timeoutMs > CLI --command-timeout-ms / LW_COMMAND_TIMEOUT_MS > task > harness > 60s.
    */
   commandTimeoutMs: z.number().int().positive().max(MAX_COMMAND_TIMEOUT_MS).optional(),
+  /** Optional explicit project label for session search scoping (e.g. "SelfLoop"). */
+  project: z.string().min(1).optional(),
+  /** Optional session search overrides (scope "all" must be explicitly enabled here/config/CLI). */
+  sessionSearch: z
+    .object({
+      scope: z.enum(["workspace", "all"]).optional(),
+      enabled: z.boolean().optional(),
+    })
+    .optional(),
 });
 export type TaskSpec = z.infer<typeof TaskSpecSchema>;
 

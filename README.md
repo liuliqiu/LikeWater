@@ -8,9 +8,10 @@
 
 已实现：
 
-- **核心闭环**：Estimator、Router v0、Runtime 执行循环（预算/升级/不可逆 human）、Verifier、模型 Reporter + 确定性回退、scoring/calibration、`replay`、`eval` 矩阵、harness 库（含 100 轮长任务 `execute-opencode@2`）。
+- **核心闭环**：Estimator、Router v0、Runtime 执行循环（预算/升级/不可逆 human）、Verifier、模型 Reporter + 确定性回退、scoring/calibration、`replay`、`eval` 矩阵、harness 库（含 100 轮长任务 `execute-opencode@2` 与带会话搜索工具的 `execute-opencode@3`）。
 - **交互式 TUI（全屏工作台）**：`likewater` / `likewater tui` / `likewater repl` 在真实 TTY 下使用 `@earendil-works/pi-tui` 打开全屏工作台（固定 header / 可滚动 transcript / 固定多行 composer + footer），支持流式答案、实时工具行与耗时、`Ctrl+O` 展开/收起 diff 与输出、run card（预估 vs 实际 + 校验）、`/report` overlay、`/` 命令菜单与 `@` 文件补全、`/sessions` / `/model` / `/harness` 选择器、busy 排队与撤回、`Esc` 取消；非 TTY / 管道 / CI 自动回退为无转义序列的纯文本 REPL。审批默认不再逐条询问任务级 y/N，仅在敏感工具（`edit_file`/`write_file`/`run_command` 等，非只读）前弹出审批面板（`Enter` allow once / `a` allow all for this task / `d` deny），拒绝记录 `tool.rejected`（`reason: "user-denied"`）并让 agent 继续；`--auto` / `--allow-irreversible` / `LW_TUI_AUTO_APPROVE=1` 自动放行（header/footer 显示 `AUTO`），`--task-auto` / `LW_TUI_TASK_AUTO=1` 作为兼容参数保留（映射 `--allow-irreversible`）。
 - **会话与后台**：持久化会话（`LW_HOME`，默认 `~/.likewater`）、`sessions list/show/resume`、`show`、`--bg` 后台运行、`ps`/`status`/`attach`/`stop`、`fork` 分叉、`btw` 旁路问答。
+- **本地会话搜索（issue #33）**：`likewater sessions search <query>` / `likewater sessions index` 在本机只读检索历史会话；`execute-opencode@3` 开放只读工具 `session_search` / `session_read`；默认 `scope: workspace`（同 workspace 或同 project key），`scope: all` 必须显式开启，模型参数不能指定 scope/workspace/project。索引位于 `<LW_HOME>/cache/session-search/index.sqlite`（目录 0700 / 文件 0600），详见 [`docs/session-search.md`](docs/session-search.md)。
 - **ACP agent（Phase A）**：`likewater acp` 作为 ACP agent 运行在 stdio 上（initialize / session/new / load / prompt / cancel / request_permission），可被 Zed / Neovim / Orca 等 ACP client 驱动；`session/new {cwd}` 作为目标工作区 **in-place** 执行（不复制到 runs/），LikeWater 配置根由 `--root`/`LW_ROOT`/发现/安装目录解析，运行数据写 `LW_HOME` 与配置根。
 - **ACP client（Phase B）**：`likewater run --text "<任务>" --acp "<外部 agent 命令>"`（或 `likewater delegate --acp ... --text ...`，亦可用 `LW_ACP_COMMAND`）作为 ACP client 启动外部 agent 子进程，走 initialize / session/new / session/prompt，接收 `session/update` 流（答案 + 工具调用/diff 摘要），自动应答 `session/request_permission`（默认 allow_once，`--acp-deny-permission` 拒绝），并产出 LikeWater trace + 报告 + `runs/<traceId>/result.json`。
 - **个人配置目录**：`config init` 创建 `$XDG_CONFIG_HOME/likewater/`（Windows 为 `%APPDATA%\likewater\`）下的 `config.yaml` + `credentials.env`（0600），凭据合并优先级与 `--config`、`models list` 来源列。
@@ -27,7 +28,7 @@
 - Web UI；
 - 普通 `likewater run` / ACP 的逐工具交互审批（当前逐工具回调仅在 TUI/REPL 中接线；ACP 仍只在不可逆任务前发 `session/request_permission`）。
 
-详细规格见 [`docs/p1-plan.md`](docs/p1-plan.md)，P1 实际运行记录与已知限制见 [`docs/p1-report.md`](docs/p1-report.md)，全部 harness 说明与执行模板（原有模板 + opencode/pi/freehand 风格模板 + `execute-opencode@2` 100 轮版本）见 [`docs/harnesses.md`](docs/harnesses.md)。
+详细规格见 [`docs/p1-plan.md`](docs/p1-plan.md)，P1 实际运行记录与已知限制见 [`docs/p1-report.md`](docs/p1-report.md)，全部 harness 说明与执行模板（原有模板 + opencode/pi/freehand 风格模板 + `execute-opencode@2` 100 轮版本 + `execute-opencode@3` 会话搜索版本）见 [`docs/harnesses.md`](docs/harnesses.md)，本地会话搜索架构与配置见 [`docs/session-search.md`](docs/session-search.md)。
 
 ### 目录
 
@@ -37,6 +38,7 @@
 - [命令参考](#命令参考)
 - [交互式 TUI（全屏工作台）](#交互式-tui全屏工作台)
 - [会话：后台、fork 与 btw](#会话后台fork-与-btw)
+- [本地会话搜索](#本地会话搜索)
 - [ACP（Agent Client Protocol）](#acpagent-client-protocol)
 - [context_tool](#context_tool)
 - [run_command 超时配置](#run_command-超时配置)
@@ -338,6 +340,8 @@ turns: 3
 | `likewater harness tune <harnessId>`                                                                                                                                                                                                                        | 根据评分/校准提出并保存 harness 调优版本（需要凭据或 `LW_FAKE_MODEL=1`）                                                                                                                                                                                                  |
 | `likewater tools list`                                                                                                                                                                                                                                      | 列出 `tools/` 下已定义的自定义工具                                                                                                                                                                                                                                        |
 | `likewater sessions list`                                                                                                                                                                                                                                   | 列出持久化会话（`LW_HOME` 或 `~/.likewater/sessions/`）                                                                                                                                                                                                                   |
+| `likewater sessions search <query> [--limit n] [--field f] [--since <date>] [--until <date>] [--outcome <o>] [--status s] [--model m] [--harness h] [--scope workspace\|all] [--project <name>] [--json]`                                                   | 本地只读全文搜索历史会话（默认 scope=workspace，仅同 workspace/同 project；`--scope all` 显式跨全部本地会话；`--json` 输出结构化命中）                                                                                                                                    |
+| `likewater sessions index [--rebuild] [--stats] [--project <name>] [--json]`                                                                                                                                                                                | 构建/更新/重建本地会话搜索索引（`<LW_HOME>/cache/session-search/`）                                                                                                                                                                                                       |
 | `likewater sessions show <id>`                                                                                                                                                                                                                              | 查看会话元数据 + 可读报告摘要                                                                                                                                                                                                                                             |
 | `likewater sessions resume <id> [--max-turns n]`                                                                                                                                                                                                            | 续跑任意会话（含 `finished + outcome=success`，沿用会话 workspace/trace 并追加 turns；失败/中止同样可续）；需要从某轮分叉出新会话请在会话上使用 `likewater fork`                                                                                                          |
 | `likewater show <id>`                                                                                                                                                                                                                                       | `sessions show <id>` 的别名                                                                                                                                                                                                                                               |
@@ -524,6 +528,34 @@ likewater fork <sessionId> --at 2 --model strong-a --harness execute-medium@1 \
 ```sh
 likewater btw <sessionId> "这次运行为什么在第 2 轮调用了 write_file？" [--model cheap-b] [--json]
 ```
+
+## 本地会话搜索
+
+LikeWater 会把每次运行持久化到 `LW_HOME/sessions/<id>/`（默认 `~/.likewater/sessions/`）。本地会话搜索在本机、只读、无网络的前提下，为这些会话建立 SQLite 全文索引（`<LW_HOME>/cache/session-search/index.sqlite`，目录权限 `0700`、文件权限 `0600`），支持 CLI 与 agent 工具两种入口；完整架构、字段权重与权限模型见 [`docs/session-search.md`](docs/session-search.md)。
+
+```sh
+# 构建/更新索引（一次性 CLI 会同步跑完增量索引再退出）
+likewater sessions index
+likewater sessions index --stats
+likewater sessions index --rebuild --json
+likewater sessions index --project MyProject --json
+
+# 搜索（默认 scope=workspace；--json 输出结构化结果）
+likewater sessions search "quorum timeout"
+likewater sessions search 'quorum "lease expired"' --limit 5 --field prompt,summary
+likewater sessions search quorum --since 2026-01-01 --outcome success
+likewater sessions search quorum --scope all          # 显式跨全部本地会话
+likewater sessions search quorum --project MyProject --json
+```
+
+- **可搜索字段与权重**：`title`(4) > `prompt`(3) > `response`/`summary`(2) > `tool-call`(1.5) > `tool-result`(0.5)；`tool-result` 默认不索引，需显式 `indexToolResults: true`。
+- **查询语义**：NFKC + 大小写不敏感；支持子串、版本号、路径、中文/CJK、双引号短语、多词 AND；`--field`/`--since`/`--until`/`--outcome`/`--status`/`--model`/`--harness` 过滤；`limit` + `hasMore`；返回 `snippet`/`highlights`/`marked`（`[[...]]`）。
+- **scope 与安全**：默认 `scope: workspace`，仅命中「workspace 路径有交集」或「projectKey 相同」（显式 `project` 标签 / git 根 / 主 workspace 路径）的会话；`scope: all` **只在显式配置/CLI 开启时生效**（`--scope all`、`LW_SESSION_SEARCH_SCOPE=all`、`session-search.yaml`、`task.yaml`）。模型调用 `session_search`/`session_read` 时不能传 `scope`/`workspace`/`project`，当前会话始终被排除。
+- **agent 工具**：`session_search` / `session_read` 是只读工具（`toolRequiresApproval` 为 false，无需审批）；`execute-opencode@3` 已开放它们，工具调用照常写入 `tool.called` trace。`session_read` 默认输出 metadata/summary/messages，tool 输出默认折叠，`include: trace` 可看精简事件。
+- **配置文件**：仓库根提供示例 [`session-search.yaml`](session-search.yaml)（`sessionSearch` 段：`enabled`、`scope`、`indexToolResults`、`maxResults`、`maxLimit`、`snippetChars`、`queryWaitMs`、`maxMessageBytes`、`maxToolResultBytes`）。优先级：默认值 < `session-search.yaml` < 环境变量 < 任务/CLI 覆盖。
+- **环境变量**：`LW_SESSION_SEARCH`、`LW_SESSION_SEARCH_SCOPE`、`LW_SESSION_SEARCH_INDEX_TOOL_RESULTS`、`LW_SESSION_SEARCH_MAX_RESULTS`、`LW_SESSION_SEARCH_MAX_LIMIT`、`LW_SESSION_SEARCH_SNIPPET_CHARS`、`LW_SESSION_SEARCH_QUERY_WAIT_MS`、`LW_SESSION_SEARCH_MAX_MESSAGE_BYTES`、`LW_SESSION_SEARCH_MAX_TOOL_RESULT_BYTES`。
+- **读取上限与隐私**：单个会话文件读取上限为 16MB（`MAX_SESSION_FILE_BYTES`），字段文本按 `maxMessageBytes`/`maxToolResultBytes` 截断；只读会话目录顶层固定文件，跳过符号链接与 `workspace/` 快照，不影响真实 `~/.likewater` 之外的数据。
+- **已知限制（Phase 2）**：1-2 字符短词（含 CJK 二字词）在候选阶段走文档扫描而非 FTS5 trigram；REPL `/sessions <query>` 与 TUI `/sessions` 内容搜索尚未实现（当前 `/sessions` 仍为列表/选择器）；后台索引未在 `queryWaitMs` 内完成时返回 `complete: false` 的部分结果并提示重试。
 
 ## ACP（Agent Client Protocol）
 
@@ -851,9 +883,9 @@ maxOutputBytes: 4000 # 可选，默认 4000
 
 ### harness 列表与调优
 
-`harnesses/` 下是手写模板（`estimate-tight@1`、`execute-loose@1`、`execute-medium@1`、`report-medium@1`、`execute-opencode@1`、`execute-pi@1`、`execute-freehand@1` 等）与 `index.json`；`execute-opencode@2` 为 100 轮长任务 harness（与 v1 相同的提示词和 7 工具集，`maxTurns: 100`）。`likewater harness list` 列出库中条目，`likewater harness show <id[@version]>` 查看编译结果（slots + allowed tools）。`likewater harness tune <harnessId>` 基于当前评分与校准数据由模型提出调优建议并保存为新版本（不覆盖旧版本；`savedVersion` 为空表示无需改动）。
+`harnesses/` 下是手写模板（`estimate-tight@1`、`execute-loose@1`、`execute-medium@1`、`report-medium@1`、`execute-opencode@1`、`execute-pi@1`、`execute-freehand@1` 等）与 `index.json`；`execute-opencode@2` 为 100 轮长任务 harness（与 v1 相同的提示词和 7 工具集，`maxTurns: 100`）；`execute-opencode@3` 在 v2 提示词上增加会话证据优先指引，并开放只读工具 `session_search` / `session_read`（9 工具，`maxTurns: 100`；@1/@2 不变）。`likewater harness list` 列出库中条目，`likewater harness show <id[@version]>` 查看编译结果（slots + allowed tools）。`likewater harness tune <harnessId>` 基于当前评分与校准数据由模型提出调优建议并保存为新版本（不覆盖旧版本；`savedVersion` 为空表示无需改动）。
 
-**配置根解析（harness list 等只读命令）**：优先级 `--root <dir>` > `LW_ROOT` > 从 cwd 向上发现含 `.likewater/`、`models/models.yaml` 或 `pnpm-workspace.yaml` 的祖先 > cwd。`likewater harness list` 会先打印解析出的 `root:` 与 `harnesses:` 目录；若解析结果就是 cwd 且没有 harnesses 配置，会提示 `No harnesses found in <dir> (root=<rootDir>)`（并建议从仓库根运行、`--root` 或 `LW_ROOT`），且**不会**在 list 时创建空的 `harnesses/` 目录（只有保存 harness 时才创建）。在仓库根（或 `--root`/`LW_ROOT` 指向仓库根）正常列出 8 个内置 harness。
+**配置根解析（harness list 等只读命令）**：优先级 `--root <dir>` > `LW_ROOT` > 从 cwd 向上发现含 `.likewater/`、`models/models.yaml` 或 `pnpm-workspace.yaml` 的祖先 > cwd。`likewater harness list` 会先打印解析出的 `root:` 与 `harnesses:` 目录；若解析结果就是 cwd 且没有 harnesses 配置，会提示 `No harnesses found in <dir> (root=<rootDir>)`（并建议从仓库根运行、`--root` 或 `LW_ROOT`），且**不会**在 list 时创建空的 `harnesses/` 目录（只有保存 harness 时才创建）。在仓库根（或 `--root`/`LW_ROOT` 指向仓库根）正常列出 9 个内置 harness。
 
 ### 任务集（tasksets）与编写约定
 
@@ -949,7 +981,7 @@ pnpm typecheck                   # 全部包 + 根 tsconfig 类型检查
 pnpm verify                      # build + test + typecheck + biome check 一条龙
 ```
 
-当前共约 **530** 个 vitest 测试（另有 5 个真实 Docker 容器隔离集成测试：无 Docker 权限或缺少本地 `node:22` 镜像时自动 skip，有 Docker 时运行通过），覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、run_command 可配置超时（per-call timeoutMs、task/harness/CLI/env 默认、优先级与非法值拒绝）、run_command 隔离（none/container/fallback、Docker argv、探测、超时清理、trace isolation，真实 Docker 集成测试）、自定义工具加载、runtime 逐工具审批允许/拒绝、context_tool 压缩/检索/驱逐（cacheHitRatio/cacheWritePremium、payback 优先于 forceAt、无 user 消息 `no-user-turn-groups`）、价格覆盖/夜间折扣与价格来源版本记录、观测延迟 p95 回填与使用、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter（OpenAI-compatible 与 Anthropic）本地 mock 服务与 cassette 回放、模型自适应超时/超时重试总预算/attempt trace 字段、taskset 参考解（core-v0 与 extended-v1）、eval 矩阵与 `--max-usd` 成本护栏、CLI init/REPL/会话/后台/fork/btw/stats、ACP agent（stdio JSON-RPC、帧解析、session 生命周期/取消/权限）、ACP client/delegate（外部 mock agent 的 answer/工具 diff/权限 allow/deny/超时/取消/协议错误）、个人配置 `config init`/凭据优先级/`--config` 与 `models list`。
+当前共 **574** 个 vitest 测试通过（另有 5 个真实 Docker 容器隔离集成测试：无 Docker 权限或缺少本地 `node:22` 镜像时自动 skip，有 Docker 时运行通过），覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、run_command 可配置超时（per-call timeoutMs、task/harness/CLI/env 默认、优先级与非法值拒绝）、run_command 隔离（none/container/fallback、Docker argv、探测、超时清理、trace isolation，真实 Docker 集成测试）、自定义工具加载、runtime 逐工具审批允许/拒绝、context_tool 压缩/检索/驱逐（cacheHitRatio/cacheWritePremium、payback 优先于 forceAt、无 user 消息 `no-user-turn-groups`）、价格覆盖/夜间折扣与价格来源版本记录、观测延迟 p95 回填与使用、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter（OpenAI-compatible 与 Anthropic）本地 mock 服务与 cassette 回放、模型自适应超时/超时重试总预算/attempt trace 字段、taskset 参考解（core-v0 与 extended-v1）、eval 矩阵与 `--max-usd` 成本护栏、CLI init/REPL/会话/后台/fork/btw/stats、ACP agent（stdio JSON-RPC、帧解析、session 生命周期/取消/权限）、ACP client/delegate（外部 mock agent 的 answer/工具 diff/权限 allow/deny/超时/取消/协议错误）、个人配置 `config init`/凭据优先级/`--config` 与 `models list`、本地会话搜索（提取/查询/权限/索引生命周期、session_search/session_read 工具与 runtime 集成、CLI `sessions search`/`index`、execute-opencode@3 工具集）。
 
 ## 已知限制
 

@@ -1,0 +1,27 @@
+# LikeWater local session search configuration (optional).
+# Copy to your config root (or `.likewater/`) and adjust as needed.
+# Precedence: built-in defaults < session-search.yaml < LW_SESSION_SEARCH* env vars < task/CLI overrides.
+#
+# Safe defaults: scope stays "workspace" unless you explicitly opt into "all".
+sessionSearch:
+  # Master switch for session_search/session_read and the local index.
+  enabled: true
+  # Authorization scope:
+  #   workspace (default) - only sessions sharing a workspace path or project key
+  #   all                 - search every local session (must be explicitly enabled;
+  #                         model tool args can never set this)
+  scope: workspace
+  # Tool results are NOT indexed by default (can be large / contain secrets).
+  indexToolResults: false
+  # Number of ranked sessions returned by default.
+  maxResults: 10
+  # Hard cap for limit (clamped to 20 in the service).
+  maxLimit: 20
+  # Snippet window (characters) around the first match.
+  snippetChars: 240
+  # How long a query waits for background indexing before returning partial results.
+  queryWaitMs: 250
+  # Per-field text cap (bytes) for prompt/response/title/summary/indexed text.
+  maxMessageBytes: 1048576
+  # Per-message cap (bytes) for indexed tool results when indexToolResults is true.
+  maxToolResultBytes: 4096

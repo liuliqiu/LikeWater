@@ -121,7 +121,7 @@ describe("HarnessCompiler", () => {
 describe("harness templates in repo", () => {
   const library = new HarnessLibrary({ dir: path.join(REPO_ROOT, "harnesses") });
 
-  it("loads the 8 hand-written templates", () => {
+  it("loads the 9 hand-written templates", () => {
     const specs = library.listSpecs();
     const refs = specs.map((s) => `${s.id}@${s.version}`);
     expect(refs).toEqual([
@@ -131,6 +131,7 @@ describe("harness templates in repo", () => {
       "execute-medium@1",
       "execute-opencode@1",
       "execute-opencode@2",
+      "execute-opencode@3",
       "execute-pi@1",
       "report-medium@1",
     ]);
@@ -238,12 +239,13 @@ describe("harness templates in repo", () => {
 
   it("lists the new harnesses through the library index", () => {
     const entries = library.list();
-    expect(entries).toHaveLength(8);
+    expect(entries).toHaveLength(9);
     expect(entries.map((e) => e.id)).toEqual([
       "estimate-tight",
       "execute-freehand",
       "execute-loose",
       "execute-medium",
+      "execute-opencode",
       "execute-opencode",
       "execute-opencode",
       "execute-pi",

@@ -14,6 +14,7 @@ import {
   type RuntimeDeps,
   resumeTask,
   runTask,
+  SessionSearchService,
   type SessionState,
   SessionStateSchema,
   type TaskSpec,
@@ -62,6 +63,8 @@ export interface PipelineOptions {
   now?: () => Date;
   /** Explicit external pricing override file (defaults to data/pricing-override.yaml). */
   pricingOverridePath?: string;
+  /** Optional local session search service override (tests / CLI reuse). */
+  sessionSearch?: SessionSearchService;
 }
 
 export interface PipelineRunOptions extends Omit<RunTaskOptions, "rootDir" | "task" | "taskDir"> {
@@ -73,6 +76,10 @@ export interface PipelineRunOptions extends Omit<RunTaskOptions, "rootDir" | "ta
   /** Absolute turn cap for a resumed run (defaults to session.turns + harness.maxTurns). */
   maxTurns?: number;
   recompute?: boolean;
+  /** Explicit session search scope override ("all" must be explicitly enabled via config/task/CLI). */
+  sessionScopeMode?: "workspace" | "all";
+  /** Explicit project label for session scope (CLI --project / task.project). */
+  project?: string;
 }
 
 export function loadTaskFile(taskPath: string): {
@@ -151,6 +158,7 @@ export class Pipeline {
   readonly models: ReturnType<typeof loadModelsConfigWithOverrides>["config"];
   readonly pricingOverride?: PricingOverrideFile;
   readonly library: HarnessLibrary;
+  readonly sessionSearch?: SessionSearchService;
   private readonly adapterFactory?: AdapterFactory;
   private readonly solutionDirName: string;
   private readonly rng?: () => number;
@@ -175,6 +183,8 @@ export class Pipeline {
       dir: path.join(this.rootDir, "harnesses"),
       extraToolNames: loadCustomTools(this.rootDir).map((def) => def.name),
     });
+    this.sessionSearch =
+      options.sessionSearch ?? new SessionSearchService({ rootDir: this.rootDir, env: this.env });
     this.adapterFactory = options.adapterFactory;
     this.solutionDirName = options.solutionDirName ?? "solution";
     this.rng = options.rng;
@@ -470,6 +480,13 @@ export class Pipeline {
             onToolApproval: options.onToolApproval,
             onEvent: options.onEvent,
             onUiEvent: options.onUiEvent,
+            ...(this.sessionSearch ? { sessionSearch: this.sessionSearch } : {}),
+            ...(options.sessionScopeMode || task.sessionSearch?.scope
+              ? { sessionScopeMode: options.sessionScopeMode ?? task.sessionSearch?.scope }
+              : {}),
+            ...(options.project || task.project
+              ? { project: options.project ?? task.project }
+              : {}),
           },
           deps,
         )
@@ -498,6 +515,13 @@ export class Pipeline {
             onToolApproval: options.onToolApproval,
             onEvent: options.onEvent,
             onUiEvent: options.onUiEvent,
+            ...(this.sessionSearch ? { sessionSearch: this.sessionSearch } : {}),
+            ...(options.sessionScopeMode || task.sessionSearch?.scope
+              ? { sessionScopeMode: options.sessionScopeMode ?? task.sessionSearch?.scope }
+              : {}),
+            ...(options.project || task.project
+              ? { project: options.project ?? task.project }
+              : {}),
           },
           deps,
         );

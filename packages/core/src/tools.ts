@@ -20,6 +20,14 @@ import {
   probeDocker,
 } from "./isolation.js";
 import type { ToolDefinition } from "./model.js";
+import type { SessionSearchService } from "./session-search/service.js";
+import { parseSessionReadArgs, parseSessionSearchArgs } from "./session-search/tool-helpers.js";
+import {
+  SESSION_READ_INCLUDES,
+  SESSION_SEARCH_FIELDS,
+  type SessionQueryScope,
+  SessionSearchError,
+} from "./session-search/types.js";
 import {
   assertShellCommandAllowedWith as assertShellAllowed,
   rewriteShellCommandPaths,
@@ -27,6 +35,8 @@ import {
 } from "./shell-guard.js";
 
 export { runShellCommand, type ShellResult } from "./exec.js";
+
+export const SESSION_SEARCH_TOOL_NAMES = ["session_search", "session_read"] as const;
 
 export const ALL_TOOL_NAMES = [
   "read_file",
@@ -36,6 +46,8 @@ export const ALL_TOOL_NAMES = [
   "glob",
   "grep",
   "run_command",
+  "session_search",
+  "session_read",
 ] as const;
 
 export const MAX_GLOB_RESULTS = 200;
@@ -150,6 +162,12 @@ export interface ToolContext {
   commandTimeoutMs?: number;
   /** Cancellation signal propagated to long-running commands. */
   signal?: AbortSignal;
+  /** Optional read-only local session search service (runtime-injected). */
+  sessionSearch?: SessionSearchService;
+  /** Authorization scope for session_search/session_read (runtime-derived, never model-controlled). */
+  sessionScope?: SessionQueryScope;
+  /** Current session id, always excluded from cross-session search. */
+  currentSessionId?: string;
 }
 
 export interface ToolResult {
@@ -198,7 +216,7 @@ export function mapWorkspacePath(
   mappings: ShellPathMapping[] = [],
 ): string | undefined {
   if (!path.isAbsolute(absPath)) return undefined;
-  const workspaceAbs = path.resolve(workspaceDir);
+  void workspaceDir;
   const resolved = path.resolve(absPath);
   for (const mapping of mappings) {
     const from = path.resolve(mapping.from);
@@ -1066,6 +1084,266 @@ export class ToolRegistry {
           });
         }
         return this.formatCommandResult(result, "container", timeoutMs);
+      },
+    );
+
+    this.register(
+      {
+        name: "session_search",
+        description:
+          "Search local historical sessions (task prompts, assistant responses, tool calls, reports) within the authorized workspace/project scope. Read-only, local, no network. Multi-word queries are AND; quoted phrases match literally. Returns ranked sessions with snippets. Use session_read to inspect a hit.",
+        parameters: {
+          type: "object",
+          properties: {
+            query: {
+              type: "string",
+              description: "Search query: multiple terms AND, quoted phrases for exact match",
+            },
+            limit: {
+              type: "integer",
+              minimum: 1,
+              maximum: 20,
+              description: "Maximum number of sessions to return (default 5, max 20)",
+            },
+            fields: {
+              type: "array",
+              items: { type: "string", enum: [...SESSION_SEARCH_FIELDS] },
+              description: "Restrict matching to specific fields",
+            },
+            since: {
+              type: "string",
+              description: "Only sessions updated at/after this date (ISO)",
+            },
+            until: {
+              type: "string",
+              description: "Only sessions updated at/before this date (ISO)",
+            },
+            outcome: { type: "string", description: "Filter by session outcome" },
+            status: { type: "string", description: "Filter by session status" },
+            model: { type: "string", description: "Filter by modelId" },
+            harness: { type: "string", description: "Filter by harnessId" },
+          },
+          required: ["query"],
+          additionalProperties: false,
+        },
+      },
+      async (args, ctx) => {
+        let parsed: ReturnType<typeof parseSessionSearchArgs>;
+        try {
+          parsed = parseSessionSearchArgs(args);
+        } catch (error) {
+          const message = (error as Error).message;
+          return {
+            ok: false,
+            output: `ERROR: session_search failed: ${message}`,
+            error: message,
+          };
+        }
+        const service = ctx.sessionSearch;
+        if (!service) {
+          return {
+            ok: false,
+            output:
+              "ERROR: session search is unavailable (no local session index service for this run)",
+            error: "session search unavailable",
+          };
+        }
+        const unavailable = service.unavailableReason;
+        if (unavailable) {
+          return {
+            ok: false,
+            output: `ERROR: session search is unavailable: ${unavailable}`,
+            error: "session search unavailable",
+          };
+        }
+        const scope: SessionQueryScope = ctx.sessionScope ?? {
+          mode: "workspace",
+          workspacePaths: [path.resolve(ctx.workspaceDir)],
+          projectKey: `path:${path.resolve(ctx.workspaceDir)}`,
+        };
+        const startedAt = Date.now();
+        try {
+          const response = await service.search({
+            query: parsed.query,
+            ...(parsed.limit !== undefined ? { limit: parsed.limit } : {}),
+            ...(parsed.fields ? { fields: parsed.fields } : {}),
+            ...(parsed.since ? { since: parsed.since } : {}),
+            ...(parsed.until ? { until: parsed.until } : {}),
+            ...(parsed.outcome ? { outcome: parsed.outcome } : {}),
+            ...(parsed.status ? { status: parsed.status } : {}),
+            ...(parsed.model ? { model: parsed.model } : {}),
+            ...(parsed.harness ? { harness: parsed.harness } : {}),
+            scope,
+            ...(ctx.currentSessionId ? { excludeSessionId: ctx.currentSessionId } : {}),
+          });
+          const payload: Record<string, unknown> = {
+            query: response.query,
+            results: response.results,
+            totalMatches: response.totalMatches,
+            hasMore: response.hasMore,
+            complete: response.complete,
+            progress: response.progress,
+            scope: response.scope,
+            ...(response.note ? { note: response.note } : {}),
+          };
+          const output = JSON.stringify(payload, null, 2);
+          const capped = capOutputText(output, this.maxOutputChars, {
+            label: "session_search output",
+          });
+          return {
+            ok: true,
+            output: capped.output,
+            latencyMs: Date.now() - startedAt,
+            meta: {
+              matches: response.results.length,
+              hasMore: response.hasMore,
+              complete: response.complete,
+              truncated: capped.truncated,
+              ...(capped.truncated
+                ? { originalSize: output.length, shownSize: capped.output.length }
+                : {}),
+            },
+          };
+        } catch (error) {
+          if (error instanceof SessionSearchError) {
+            return {
+              ok: false,
+              output: `ERROR: session_search failed: ${error.message}`,
+              error: error.message,
+              latencyMs: Date.now() - startedAt,
+            };
+          }
+          return {
+            ok: false,
+            output: `ERROR: session_search failed: ${(error as Error).message}`,
+            error: (error as Error).message,
+            latencyMs: Date.now() - startedAt,
+          };
+        }
+      },
+    );
+
+    this.register(
+      {
+        name: "session_read",
+        description:
+          "Read a previously found session (metadata, report/summary, condensed messages, trace) by session_id. Only authorized sessions in the current workspace/project are readable; otherwise returns not found. Use include to choose sections, turnFrom/turnTo or seqFrom/seqTo to limit ranges, and includeToolOutputs only when needed.",
+        parameters: {
+          type: "object",
+          properties: {
+            session_id: {
+              type: "string",
+              description: "Session id returned by session_search (never a path)",
+            },
+            include: {
+              type: "array",
+              items: { type: "string", enum: [...SESSION_READ_INCLUDES] },
+              description: "Sections to include (default metadata, summary, messages)",
+            },
+            turnFrom: { type: "integer", minimum: 1, description: "First user turn to include" },
+            turnTo: { type: "integer", minimum: 1, description: "Last user turn to include" },
+            seqFrom: { type: "integer", minimum: 0, description: "First message/event seq" },
+            seqTo: { type: "integer", minimum: 0, description: "Last message/event seq" },
+            includeToolOutputs: {
+              type: "boolean",
+              description: "Include tool result outputs (default false)",
+            },
+          },
+          required: ["session_id"],
+          additionalProperties: false,
+        },
+      },
+      async (args, ctx) => {
+        let parsed: ReturnType<typeof parseSessionReadArgs>;
+        try {
+          parsed = parseSessionReadArgs(args);
+        } catch (error) {
+          const message = (error as Error).message;
+          return {
+            ok: false,
+            output: `ERROR: session_read failed: ${message}`,
+            error: message,
+          };
+        }
+        const service = ctx.sessionSearch;
+        if (!service) {
+          return {
+            ok: false,
+            output:
+              "ERROR: session search is unavailable (no local session index service for this run)",
+            error: "session search unavailable",
+          };
+        }
+        if (service.unavailableReason) {
+          return {
+            ok: false,
+            output: `ERROR: session read is unavailable: ${service.unavailableReason}`,
+            error: "session search unavailable",
+          };
+        }
+        const scope: SessionQueryScope = ctx.sessionScope ?? {
+          mode: "workspace",
+          workspacePaths: [path.resolve(ctx.workspaceDir)],
+          projectKey: `path:${path.resolve(ctx.workspaceDir)}`,
+        };
+        if (ctx.currentSessionId && parsed.sessionId === ctx.currentSessionId) {
+          return {
+            ok: false,
+            output: `ERROR: session not found: ${parsed.sessionId}`,
+            error: "not found",
+          };
+        }
+        const startedAt = Date.now();
+        try {
+          // Ensure the target has been indexed (incremental slice for just this session id).
+          await service.waitForIndex(service.config.queryWaitMs);
+          const result = service.readSession({
+            sessionId: parsed.sessionId,
+            scope,
+            ...(parsed.include ? { include: parsed.include } : {}),
+            ...(parsed.turnFrom !== undefined ? { turnFrom: parsed.turnFrom } : {}),
+            ...(parsed.turnTo !== undefined ? { turnTo: parsed.turnTo } : {}),
+            ...(parsed.seqFrom !== undefined ? { seqFrom: parsed.seqFrom } : {}),
+            ...(parsed.seqTo !== undefined ? { seqTo: parsed.seqTo } : {}),
+            includeToolOutputs: parsed.includeToolOutputs === true,
+            ...(ctx.currentSessionId ? { currentSessionId: ctx.currentSessionId } : {}),
+          });
+          const capped = capOutputText(result.text, this.maxOutputChars, {
+            label: "session_read output",
+            force: result.text.length > this.maxOutputChars,
+          });
+          const truncated = capped.truncated;
+          const output = truncated
+            ? `${capped.output}\n[session_read output truncated: limit ${this.maxOutputChars} chars; narrow include/turnFrom/turnTo/seqFrom/seqTo to see more]`
+            : capped.output;
+          return {
+            ok: true,
+            output,
+            latencyMs: Date.now() - startedAt,
+            meta: {
+              sessionId: result.sessionId,
+              truncated,
+              ...(truncated
+                ? { originalSize: result.text.length, shownSize: capped.output.length }
+                : {}),
+            },
+          };
+        } catch (error) {
+          if (error instanceof SessionSearchError) {
+            return {
+              ok: false,
+              output: `ERROR: session not found or not readable: ${parsed.sessionId}`,
+              error: error.message,
+              latencyMs: Date.now() - startedAt,
+            };
+          }
+          return {
+            ok: false,
+            output: `ERROR: session_read failed: ${(error as Error).message}`,
+            error: (error as Error).message,
+            latencyMs: Date.now() - startedAt,
+          };
+        }
       },
     );
   }

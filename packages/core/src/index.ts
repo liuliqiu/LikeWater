@@ -9,6 +9,8 @@ export * from "./report.js";
 export * from "./report-summary.js";
 export * from "./runtime.js";
 export * from "./schema.js";
+export * from "./session-search/index.js";
+export * from "./sessions.js";
 export * from "./shell-guard.js";
 export * from "./tools.js";
 export * from "./trace.js";

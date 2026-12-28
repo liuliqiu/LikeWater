@@ -3,13 +3,20 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  buildSessionQueryScope,
   dumpYaml,
   ExecutionReportSchema,
   formatReportSummary,
   loadCustomTools,
+  normalizeSearchField,
   readTrace,
   repoPaths,
+  resolveHomeDir,
   resolveRootDir,
+  resolveSessionSearchConfig,
+  SessionSearchError,
+  type SessionSearchField,
+  SessionSearchService,
   SessionStateSchema,
   summarizeTrace,
   type TaskSpec,
@@ -221,6 +228,14 @@ const VALUE_FLAGS = new Set([
   "config",
   "session",
   "since",
+  "until",
+  "limit",
+  "field",
+  "fields",
+  "scope",
+  "project",
+  "outcome",
+  "status",
   "by",
   "acp",
   "acp-timeout-ms",
@@ -822,6 +837,10 @@ async function cmdRun(
       isolationMode: isolationFlag,
       commandTimeoutMs,
       recompute: !flagBool(parsed, "no-score"),
+      ...(flagString(parsed, "project") ? { project: flagString(parsed, "project") } : {}),
+      ...(parseSessionSearchScopeFlag(parsed)
+        ? { sessionScopeMode: parseSessionSearchScopeFlag(parsed) }
+        : {}),
       onEvent: bgSessionId ? runOnEvent : statusTracker?.onEvent,
     });
   } catch (error) {
@@ -847,6 +866,9 @@ async function cmdRun(
       : sessionIdOverride
         ? { sessionId: sessionIdOverride }
         : {}),
+    ...(statusTask?.project || flagString(parsed, "project")
+      ? { project: flagString(parsed, "project") ?? statusTask?.project }
+      : {}),
   });
   const decisionEvent = result.events.find((e) => e.type === "dispatch.decided");
   const tokens = sumModelTokens(result.events);
@@ -1791,6 +1813,153 @@ async function cmdBtw(parsed: ParsedArgs): Promise<void> {
   }
 }
 
+function parseSessionSearchScopeFlag(parsed: ParsedArgs): "workspace" | "all" | undefined {
+  const raw = flagString(parsed, "scope")?.trim().toLowerCase();
+  if (raw === undefined) return undefined;
+  if (raw === "workspace" || raw === "all") return raw;
+  throw new Error(`Invalid --scope: ${raw} (expected workspace|all)`);
+}
+
+function sessionSearchScopeFromCli(
+  parsed: ParsedArgs,
+  mode: "workspace" | "all" | undefined,
+  project?: string,
+) {
+  const workspacePaths: string[] = [];
+  const cwd = process.cwd();
+  workspacePaths.push(cwd);
+  const explicitProject = project ?? flagString(parsed, "project");
+  return buildSessionQueryScope({
+    ...(mode ? { mode } : {}),
+    workspacePaths,
+    ...(explicitProject ? { explicitProject } : {}),
+    mainWorkspace: cwd,
+  });
+}
+
+async function cmdSessionsSearch(parsed: ParsedArgs): Promise<number> {
+  const query = parsed.positional.slice(2).join(" ").trim();
+  if (!query) throw new Error("sessions search requires <query>");
+  const rootDir = resolveRoot(parsed);
+  const config = resolveSessionSearchConfig(rootDir, process.env);
+  const service = new SessionSearchService({ rootDir, env: process.env });
+  const flagScope = parseSessionSearchScopeFlag(parsed);
+  const explicitScope = parsed.flags.scope !== undefined;
+  // Explicit CLI --scope overrides config; otherwise config scope applies (default workspace).
+  const mode: "workspace" | "all" = flagScope ?? config.scope;
+  const limitRaw = flagString(parsed, "limit");
+  let limit: number | undefined;
+  if (limitRaw !== undefined) {
+    const parsedLimit = Number(limitRaw);
+    if (!Number.isInteger(parsedLimit) || parsedLimit <= 0) {
+      throw new Error(`Invalid --limit: ${limitRaw} (expected positive integer)`);
+    }
+    limit = parsedLimit;
+  }
+  const fieldsRaw = flagString(parsed, "field") ?? flagString(parsed, "fields");
+  let fields: SessionSearchField[] | undefined;
+  if (fieldsRaw !== undefined) {
+    const parsedFields: SessionSearchField[] = [];
+    for (const part of fieldsRaw.split(",")) {
+      const field = normalizeSearchField(part);
+      if (!field) throw new Error(`Invalid --field: ${part}`);
+      parsedFields.push(field);
+    }
+    fields = parsedFields;
+  }
+  const scope = sessionSearchScopeFromCli(parsed, mode);
+  // One-shot CLI: finish the incremental index synchronously before searching so
+  // the process never exits with an unref'd timer still pending.
+  service.runSync();
+  let response: Awaited<ReturnType<SessionSearchService["search"]>>;
+  try {
+    response = await service.search({
+      query,
+      ...(limit !== undefined ? { limit } : {}),
+      ...(fields ? { fields } : {}),
+      ...(flagString(parsed, "since") ? { since: flagString(parsed, "since") as string } : {}),
+      ...(flagString(parsed, "until") ? { until: flagString(parsed, "until") as string } : {}),
+      ...(flagString(parsed, "outcome")
+        ? { outcome: flagString(parsed, "outcome") as string }
+        : {}),
+      ...(flagString(parsed, "status") ? { status: flagString(parsed, "status") as string } : {}),
+      ...(flagString(parsed, "model") ? { model: flagString(parsed, "model") as string } : {}),
+      ...(flagString(parsed, "harness")
+        ? { harness: flagString(parsed, "harness") as string }
+        : {}),
+      scope,
+      waitForIndex: true,
+    });
+  } finally {
+    service.close();
+  }
+  void explicitScope;
+  if (flagBool(parsed, "json")) {
+    console.log(JSON.stringify(response, null, 2));
+    return 0;
+  }
+  if (response.results.length === 0) {
+    const note = response.complete ? "" : " (index still building; retry shortly)";
+    console.log(`No sessions matched "${query}" in scope ${response.scope}${note}.`);
+    return 0;
+  }
+  console.log(
+    `Found ${response.totalMatches} matching session(s) for "${query}" (scope ${response.scope}${response.hasMore ? `, showing top ${response.results.length}` : ""}):`,
+  );
+  for (let i = 0; i < response.results.length; i += 1) {
+    const hit = response.results[i]!;
+    console.log("");
+    console.log(
+      `${i + 1}. ${hit.sessionId}  score=${hit.score}  outcome=${hit.outcome ?? "-"}  status=${hit.status ?? "-"}`,
+    );
+    if (hit.taskId) console.log(`   task: ${hit.taskId}`);
+    if (hit.updatedAt) console.log(`   updated: ${hit.updatedAt}`);
+    console.log(`   fields: ${hit.fields.join(", ")}`);
+    console.log(`   snippet: ${hit.marked}`);
+    if (hit.modelId || hit.harnessId) {
+      console.log(`   model: ${hit.modelId ?? "-"}  harness: ${hit.harnessId ?? "-"}`);
+    }
+  }
+  if (response.hasMore) {
+    console.log("");
+    console.log("(more matches exist; narrow the query or add --since/--outcome/--field/--limit)");
+  }
+  return 0;
+}
+
+function cmdSessionsIndex(parsed: ParsedArgs): number {
+  const rootDir = resolveRoot(parsed);
+  const service = new SessionSearchService({ rootDir, env: process.env });
+  const rebuild = flagBool(parsed, "rebuild") || flagString(parsed, "rebuild") === "true";
+  const statsOnly = flagBool(parsed, "stats");
+  const project = flagString(parsed, "project");
+  const stats =
+    statsOnly && !rebuild
+      ? service.getStats({ sync: true, project })
+      : service.runSync({ rebuild, ...(project ? { project } : {}) });
+  service.close();
+  if (flagBool(parsed, "json")) {
+    console.log(JSON.stringify(stats, null, 2));
+    return 0;
+  }
+  console.log(`sessions: ${stats.totalSessions}`);
+  console.log(`indexed: ${stats.indexed}`);
+  console.log(`skipped: ${stats.skipped}`);
+  console.log(`removed: ${stats.removed}`);
+  console.log(`errors: ${stats.errors}`);
+  console.log(`docs: ${stats.docs}`);
+  console.log(`dbBytes: ${stats.dbBytes}`);
+  console.log(`rebuilt: ${stats.rebuilt}`);
+  console.log(`elapsedMs: ${stats.elapsedMs}`);
+  if (stats.errorDetails && stats.errorDetails.length > 0) {
+    console.log("issues:");
+    for (const issue of stats.errorDetails.slice(0, 20)) {
+      console.log(`  - ${issue.sessionId ? `${issue.sessionId}: ` : ""}${issue.reason}`);
+    }
+  }
+  return 0;
+}
+
 async function cmdSessionsResume(parsed: ParsedArgs): Promise<void> {
   const id = parsed.positional[2];
   if (!id) throw new Error("sessions resume requires <id>");
@@ -1853,6 +2022,12 @@ Usage:
   likewater sessions list
   likewater sessions show <id>
   likewater show <id>                    Alias for sessions show <id>
+  likewater sessions search <query> [--limit n] [--since <date>] [--until <date>]
+                     [--outcome <o>] [--status s] [--field f] [--scope workspace|all]
+                     [--project <name>] [--model m] [--harness h] [--json]
+                                         Full-text search local historical sessions (local, read-only)
+  likewater sessions index [--rebuild] [--stats] [--project <name>] [--json]
+                                         Build/update the local session search index
   likewater sessions resume <id> [--max-turns n]
                                          Continue any session (including finished+success) in its
                                          workspace/trace, appending turns; use fork to branch off
@@ -2097,7 +2272,13 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         await cmdSessionsResume(parsed);
         return 0;
       }
-      throw new Error("sessions requires subcommand list|show|resume");
+      if (sub === "search") {
+        return await cmdSessionsSearch(parsed);
+      }
+      if (sub === "index") {
+        return cmdSessionsIndex(parsed);
+      }
+      throw new Error("sessions requires subcommand list|show|resume|search|index");
     default:
       throw new Error(`Unknown command: ${cmd}`);
   }

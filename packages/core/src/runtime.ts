@@ -67,6 +67,11 @@ import {
   type WorkspaceMode,
   type WorkspaceOrigin,
 } from "./schema.js";
+import {
+  buildSessionQueryScope,
+  type SessionQueryScope,
+  type SessionSearchService,
+} from "./session-search/index.js";
 import { ALL_TOOL_NAMES, ToolRegistry, ToolRejectedError } from "./tools.js";
 import { generateTraceId, TraceWriter, traceCost } from "./trace.js";
 import { appendJsonl, ensureDir, round, toTokenCount, writeJsonFileAtomic } from "./util.js";
@@ -210,7 +215,15 @@ export type UiEvent =
 
 export type UiEventHandler = (event: UiEvent) => void;
 
-const READ_ONLY_TOOLS = new Set(["read_file", "list_dir", "glob", "grep", "context_query"]);
+const READ_ONLY_TOOLS = new Set([
+  "read_file",
+  "list_dir",
+  "glob",
+  "grep",
+  "context_query",
+  "session_search",
+  "session_read",
+]);
 
 /** True when a tool can edit files or run commands and should be approved first. */
 export function toolRequiresApproval(toolName: string): boolean {
@@ -292,6 +305,12 @@ export interface RunTaskOptions {
   onEvent?: (event: TraceEvent) => void;
   /** Optional live UI-event observer (text deltas, tool started/finished, approvals). */
   onUiEvent?: UiEventHandler;
+  /** Optional local session search service (core SessionSearchService, injected by Pipeline). */
+  sessionSearch?: SessionSearchService;
+  /** Override session search scope mode ("all" must be explicitly enabled by config/task/CLI). */
+  sessionScopeMode?: "workspace" | "all";
+  /** Explicit project label override for session scope (CLI --project). */
+  project?: string;
 }
 
 export interface ResumeTaskOptions {
@@ -326,6 +345,12 @@ export interface ResumeTaskOptions {
   onEvent?: (event: TraceEvent) => void;
   /** Optional live UI-event observer (text deltas, tool started/finished, approvals). */
   onUiEvent?: UiEventHandler;
+  /** Optional local session search service (injected by Pipeline). */
+  sessionSearch?: SessionSearchService;
+  /** Override session search scope mode ("all" must be explicitly enabled). */
+  sessionScopeMode?: "workspace" | "all";
+  /** Explicit project label override for session scope (CLI --project). */
+  project?: string;
 }
 
 export interface RunResult {
@@ -472,6 +497,10 @@ interface ExecutionSetup {
   commandTimeoutMs: number;
   onToolApproval?: ToolApprovalHandler;
   onUiEvent?: UiEventHandler;
+  /** Optional session search service and scope settings. */
+  sessionSearch?: SessionSearchService;
+  sessionScopeMode?: "workspace" | "all";
+  project?: string;
 }
 
 interface LoopOutcome {
@@ -810,6 +839,9 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
     }),
     onToolApproval: options.onToolApproval,
     onUiEvent: options.onUiEvent,
+    ...(options.sessionSearch ? { sessionSearch: options.sessionSearch } : {}),
+    ...(options.sessionScopeMode ? { sessionScopeMode: options.sessionScopeMode } : {}),
+    ...(options.project ? { project: options.project } : {}),
     contextManager:
       options.contextMode === "on"
         ? (() => {
@@ -1013,6 +1045,9 @@ export async function resumeTask(
     contextWindow: 200_000,
     onToolApproval: options.onToolApproval,
     onUiEvent: options.onUiEvent,
+    ...(options.sessionSearch ? { sessionSearch: options.sessionSearch } : {}),
+    ...(options.sessionScopeMode ? { sessionScopeMode: options.sessionScopeMode } : {}),
+    ...(options.project ? { project: options.project } : {}),
   };
   const loop = await executeLoop(setup, deps);
   return finalizeRun(setup, loop, deps, finish);
@@ -1028,6 +1063,34 @@ function loadResumeTask(session: SessionState): TaskSpec {
     throw new Error(`Task id mismatch: session expects ${session.taskId}, file has ${parsed.id}`);
   }
   return parsed;
+}
+
+/** Build the session search authorization scope for a run (workspace/project derived). */
+function buildSessionSearchScope(setup: ExecutionSetup): SessionQueryScope {
+  const origin = setup.workspaceOrigin;
+  const workspacePaths = [
+    origin?.originWorkspaceDir,
+    origin?.sourceWorkspaceDir,
+    origin?.runWorkspaceDir,
+    setup.workspaceDir,
+  ].filter((value): value is string => Boolean(value));
+  const mainWorkspace =
+    origin?.originWorkspaceDir ??
+    origin?.sourceWorkspaceDir ??
+    origin?.runWorkspaceDir ??
+    setup.workspaceDir;
+  const explicitProject = setup.project ?? setup.task.project;
+  const mode =
+    setup.sessionScopeMode ??
+    setup.task.sessionSearch?.scope ??
+    setup.sessionSearch?.config.scope ??
+    "workspace";
+  return buildSessionQueryScope({
+    mode,
+    workspacePaths,
+    ...(explicitProject ? { explicitProject } : {}),
+    mainWorkspace,
+  });
 }
 
 async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<LoopOutcome> {
@@ -1080,6 +1143,19 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
   });
   if (contextManager) {
     systemPrompt += "\n若存在 Archived 蓝图且需要细节，调用 context_query。";
+  }
+
+  // Authorized session search scope derived from the run context (never model args).
+  const sessionScope: SessionQueryScope | undefined = setup.sessionSearch
+    ? buildSessionSearchScope(setup)
+    : undefined;
+  if (
+    setup.sessionSearch?.enabled &&
+    (allowedTools.includes("session_search") || allowedTools.includes("session_read"))
+  ) {
+    // Kick off chunked background indexing; queries wait at most queryWaitMs.
+    setup.sessionSearch.setExcludedSessionIds([setup.sessionState.traceId]);
+    setup.sessionSearch.startBackgroundIndex();
   }
 
   const emitContextEvents = (
@@ -1852,6 +1928,9 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
             isolation: setup.isolation,
             commandTimeoutMs: setup.commandTimeoutMs,
             ...(setup.signal ? { signal: setup.signal } : {}),
+            ...(setup.sessionSearch ? { sessionSearch: setup.sessionSearch } : {}),
+            ...(sessionScope ? { sessionScope } : {}),
+            currentSessionId: setup.sessionState.traceId,
           });
           toolCalls += 1;
           if (!result.ok) {
