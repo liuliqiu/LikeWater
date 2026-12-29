@@ -669,6 +669,15 @@ likewater run --text "修复 hello.txt 的拼写" --acp "my-acp-agent" --json
 - 与 Phase A 的区别：Phase A（`likewater acp`）中 LikeWater 是 **agent**（被编辑器驱动、执行自己的模型/工具循环）；Phase B（`run --acp` / `delegate`）中 LikeWater 是 **client**（驱动外部 agent，自己不调用模型，costUsd 为 0，只负责协议编排与结果归档）。两者互不影响，可同时使用。
 - 限制：不实现双向文件系统/terminal client 能力（`clientCapabilities` 全部声明为 false），只处理 `session/update` 与 `session/request_permission`；不回写外部 agent 的 session；不创建 `sessions/` 快照（只写 trace 与 `runs/<id>/result.json`）。
 
+## 交接合同（HandoffContract / HandoffReceipt，issue #34）
+
+`packages/core/src/handoff.ts` 定义协议无关的交接语义合同（不接 ACP/A2A 网络、不触发路由、不自动执行）：
+
+- `HandoffContractSchema` / `HandoffReceiptSchema`（zod，`schemaVersion: 1`）：direction（`escalate | delegate | offload`）、briefProfile（`strong-to-weak | weak-to-strong`）、源/目标引用、目标、原始约束、验收标准、workspace/artifacts/evidence/attemptedRoutes/openIssues、最小权限、预算、停止/升级条件、回滚策略、ownership（发起方为最终 verifier）与回执状态。
+- `validateHandoffContractForDirection` + `renderHandoffBrief`：按 profile 校验并生成稳定 Markdown brief；强到弱必填目标/约束/验收/权限/停止与升级条件，弱到强必填任务/约束/workspace/diff/artifacts/测试或错误证据/attemptedRoutes/openIssues；过滤私有推理与猜测，超限 evidence 截断并标 `truncated: true`，敏感信息脱敏；缺必填字段返回显式 issues（`needs-input`）并拒绝生成空壳 brief。
+- `writeHandoffFiles` / `readHandoffFiles`：在 `runs/<traceId>/handoff/<handoffId>/` 原子写入并校验 `contract.json`、`brief.md`、`receipt.json`。
+- Trace 新增 `handoff.decided` / `handoff.sent` / `handoff.received` / `handoff.verified` / `handoff.failed`，`verification.result` 可带可选 `handoffId`；`summarizeHandoffTraceEvents` 可从 trace 还原交接生命周期。
+
 ## context_tool
 
 `context_tool` 是 Agent 侧的长对话上下文压缩与检索机制（`packages/core/src/context/`）。开启后，运行循环在每轮开始前检查上下文占用比例与剩余轮数：跨过 checkpoint（或在 `forceAt`/`hardAt` 阈值）时，把较早的完整 turn group 切块、去重、建簇并归档到 `<run>/context/`，同时把一段压缩后的 **Archived 蓝图** 注入回上下文窗口；模型需要早先细节时可调用 `context_query` 工具按 token 预算检索被压缩历史。注入的块带锚点并有 TTL（`injectTtlTurns`），过期后自动驱逐，原始消息与归档数据不受影响。

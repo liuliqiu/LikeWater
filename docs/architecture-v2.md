@@ -223,6 +223,17 @@ interface AgentTarget {
 - **结果**：`AgentResult` 回来后走同样的校验与 `ExecutionReport`（复盘里记录委派值不值、哪类子任务适合委派），回写 `AgentScore`。
 - 原则：委派出去的工作**不能只剩对方一句话**——结果要过我们自己的校验；失败可回退到自己执行（升级路径之一）。
 
+### 5.3 交接合同（HandoffContract，issue #34）
+
+协议无关的语义合同，先定义「交接什么、交给谁、允许做什么、如何验收、失败怎么回滚」，后续再由 ACP/A2A 映射信封与传输。
+
+- **`HandoffContract`**（`packages/core/src/handoff.ts`，`schemaVersion: 1`）：`direction`（`escalate | delegate | offload`）、`briefProfile`（`strong-to-weak | weak-to-strong`）、源/目标 `HandoffTargetRef`、objective、原始约束、验收标准（可复用 `verifierSpecs`）、`state`（workspace/diff 引用、artifacts、evidence、一行结果的 attemptedRoutes、openIssues）、最小权限 `permissions`、`budget`、`stopConditions` / `escalateConditions`、`rollback`、`ownership`（发起方默认且始终是最终 verifier，不能仅凭对方 `claimedResult` 宣称成功）。
+- **`HandoffReceipt`**：接收方回执（`status`、stopReason、artifacts/evidence、`claimedResult`、成本未知时用 `costUnknown` 而不是伪造 0、`nextAction`）。
+- **方向化 brief**：`validateHandoffContractForDirection` + `renderHandoffBrief` 纯函数。强到弱必填目标/约束/验收/权限（工具、写范围、审批策略）/停止与升级条件；弱到强必填原始任务与约束、workspace/diff/artifact 引用、测试/错误证据、attemptedRoutes、openIssues，并过滤私有推理与猜测。超限 evidence 截断并标 `truncated: true`，保留引用；写入前清洗密钥/凭据。缺关键字段返回显式 issue / `needs-input`，不生成空壳 brief。
+- **落盘**：`writeHandoffFiles` / `readHandoffFiles` 在 `runs/<traceId>/handoff/<handoffId>/` 下原子写入并校验 `contract.json`、`brief.md`、`receipt.json`；回放不依赖外部 agent 或网络。
+- **Trace 事件**：`handoff.decided`、`handoff.sent`、`handoff.received`、`handoff.verified`、`handoff.failed`（均可选向后兼容），`verification.result` 可携带可选 `handoffId` 关联；`summarizeHandoffTraceEvents` 可从 trace 还原「为什么交接、交了什么、验收是否通过」。
+- **非目标**：本层不触发路由、不自动执行交接、不接网络协议（分别由 #2/#3/#4 负责）。
+
 ## 6. 数据与知识库
 
 | 数据 | 位置 | 谁写 |

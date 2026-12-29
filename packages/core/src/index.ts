@@ -3,6 +3,7 @@ export * from "./config.js";
 export * from "./context/index.js";
 export * from "./custom-tools.js";
 export * from "./exec.js";
+export * from "./handoff.js";
 export * from "./isolation.js";
 export * from "./model.js";
 export * from "./report.js";

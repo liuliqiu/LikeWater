@@ -134,6 +134,16 @@ export function summarizeTrace(events: TraceEvent[]): string {
           }`;
         case "escalated":
           return `${base} ${event.fromModelId}→${event.toModelId}: ${event.reason}`;
+        case "handoff.decided":
+          return `${base} ${event.handoffId} ${event.direction} ${event.fromTargetId}→${event.toTargetId}: ${event.reason}${event.policyVersion ? ` policy=${event.policyVersion}` : ""}`;
+        case "handoff.sent":
+          return `${base} ${event.handoffId} → ${event.toTargetId} brief=${event.briefRef}${event.briefBytes !== undefined ? ` (${event.briefBytes}B)` : ""}`;
+        case "handoff.received":
+          return `${base} ${event.handoffId} status=${event.status}${event.stopReason ? ` stop=${event.stopReason}` : ""}${event.receiptRef ? ` receipt=${event.receiptRef}` : ""}`;
+        case "handoff.verified":
+          return `${base} ${event.handoffId} pass=${event.pass} checks=${event.checks.map((c) => `${c.type}:${c.pass ? "ok" : "fail"}`).join(",")}`;
+        case "handoff.failed":
+          return `${base} ${event.handoffId} failed: ${event.reason}${event.recoverable !== undefined ? ` recoverable=${event.recoverable}` : ""}`;
         case "budget.exceeded":
           return `${base} ${event.kind} actual=${event.actual} limit=${event.limit}${event.stage ? ` stage=${event.stage}` : ""}${event.singleCallOvershoot ? " singleCallOvershoot=true" : ""}${event.estimatedCallCostUsd !== undefined ? ` estimated=${event.estimatedCallCostUsd}` : ""}`;
         case "budget.estimated":

@@ -239,9 +239,9 @@ describe("zod schemas", () => {
     expect(() => DispatchDecisionSchema.parse({ ...decision, delegate: true })).toThrow();
   });
 
-  it("has exactly 24 trace event types and validates events", () => {
-    expect(TRACE_EVENT_TYPES).toHaveLength(24);
-    expect(new Set(TRACE_EVENT_TYPES).size).toBe(24);
+  it("has exactly 29 trace event types and validates events", () => {
+    expect(TRACE_EVENT_TYPES).toHaveLength(29);
+    expect(new Set(TRACE_EVENT_TYPES).size).toBe(29);
     const event = TraceEventSchema.parse({
       traceId: "t",
       seq: 0,
@@ -271,7 +271,7 @@ describe("zod schemas", () => {
 });
 
 describe("trace writer/reader", () => {
-  it("writes and reads all 24 event types in sequence (golden trace)", () => {
+  it("writes and reads all 29 event types in sequence (golden trace)", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "lw-trace-"));
     try {
       const traceId = generateTraceId("test");
@@ -346,6 +346,42 @@ describe("trace writer/reader", () => {
         checks: [{ type: "command", pass: true, detail: "exit 0" }],
       });
       writer.emit({ type: "escalated", fromModelId: "cheap", toModelId: "strong", reason: "fail" });
+      writer.emit({
+        type: "handoff.decided",
+        handoffId: "ho-1",
+        direction: "escalate",
+        fromTargetId: "cheap",
+        toTargetId: "strong",
+        reason: "verification failed",
+        policyVersion: "v1",
+      });
+      writer.emit({
+        type: "handoff.sent",
+        handoffId: "ho-1",
+        toTargetId: "strong",
+        briefRef: "runs/tr/handoff/ho-1/brief.md",
+        briefBytes: 512,
+      });
+      writer.emit({
+        type: "handoff.received",
+        handoffId: "ho-1",
+        status: "completed",
+        receiptRef: "runs/tr/handoff/ho-1/receipt.json",
+        artifactRefs: ["artifact-1"],
+        evidenceRefs: ["evidence-1"],
+      });
+      writer.emit({
+        type: "handoff.verified",
+        handoffId: "ho-1",
+        pass: true,
+        checks: [{ type: "command", pass: true, detail: "exit 0" }],
+      });
+      writer.emit({
+        type: "handoff.failed",
+        handoffId: "ho-2",
+        reason: "timeout",
+        recoverable: true,
+      });
       writer.emit({ type: "budget.exceeded", kind: "cost", limit: 0.01, actual: 0.02 });
       writer.emit({
         type: "budget.estimated",
@@ -421,17 +457,17 @@ describe("trace writer/reader", () => {
       writer.emit({ type: "context.evicted", anchor: "[ctx-blueprint#bp-1]", reason: "ttl" });
       writer.emit({ type: "report.produced", report: SAMPLE_REPORT });
       writer.emit({ type: "run.finished", outcome: "success", costUsd: 0.001, latencyMs: 100 });
-      expect(writer.events).toHaveLength(24);
+      expect(writer.events).toHaveLength(29);
       const lines = fs
         .readFileSync(writer.filePath, "utf8")
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line));
-      expect(lines).toHaveLength(24);
+      expect(lines).toHaveLength(29);
       const read = readTrace(writer.filePath);
-      expect(read).toHaveLength(24);
+      expect(read).toHaveLength(29);
       expect(read.map((e) => e.type)).toEqual(TRACE_EVENT_TYPES);
-      expect(read.map((e) => e.seq)).toEqual([...Array(24).keys()]);
+      expect(read.map((e) => e.seq)).toEqual([...Array(29).keys()]);
       expect(read.every((e) => e.traceId === traceId)).toBe(true);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
