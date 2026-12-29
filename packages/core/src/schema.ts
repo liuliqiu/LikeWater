@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { PartialContextConfigSchema } from "./context/config.js";
 import { MAX_COMMAND_TIMEOUT_MS } from "./exec.js";
+import { HandoffDecisionSchema } from "./handoff-decision.js";
 import { TaskIsolationSchema } from "./isolation.js";
 
 /** A JSON value, used for verifier expected values and tool arguments. */
@@ -217,6 +218,12 @@ export const DispatchDecisionSchema = z.object({
     })
     .optional(),
   candidates: z.array(CandidateEvaluationSchema).optional(),
+  /**
+   * Optional handoff decision block (issue #35). Present only when handoff
+   * routing is enabled; legacy decisions without it parse unchanged. `delegate`
+   * stays `literal(false)` for backward compatibility.
+   */
+  handoff: HandoffDecisionSchema.optional(),
 });
 export type DispatchDecision = z.infer<typeof DispatchDecisionSchema>;
 

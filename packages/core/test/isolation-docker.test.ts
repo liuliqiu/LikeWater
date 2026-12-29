@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_ISOLATION_CONFIG, ToolRegistry } from "../src/index.js";
+import { DEFAULT_ISOLATION_CONFIG, type ToolContext, ToolRegistry } from "../src/index.js";
 
 /**
  * Real Docker integration tests for run_command container isolation.
@@ -53,7 +53,7 @@ describe.skipIf(!hasDocker)(`run_command container isolation (Docker, image ${IM
     new ToolRegistry({
       isolation: { ...DEFAULT_ISOLATION_CONFIG, mode: "container", image: IMAGE },
     });
-  const ctx = () => ({
+  const ctx = (): ToolContext => ({
     workspaceDir: workspace,
     allowedTools: ["run_command"],
     isolation: { ...DEFAULT_ISOLATION_CONFIG, mode: "container", image: IMAGE },

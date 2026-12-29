@@ -234,6 +234,19 @@ interface AgentTarget {
 - **Trace 事件**：`handoff.decided`、`handoff.sent`、`handoff.received`、`handoff.verified`、`handoff.failed`（均可选向后兼容），`verification.result` 可携带可选 `handoffId` 关联；`summarizeHandoffTraceEvents` 可从 trace 还原「为什么交接、交了什么、验收是否通过」。
 - **非目标**：本层不触发路由、不自动执行交接、不接网络协议（分别由 #2/#3/#4 负责）。
 
+### 5.4 交接决策（HandoffDecision / AgentTarget / AgentScore，issue #35）
+
+决策层：回答「该不该交接、交给谁、为什么不重做」，不发起真实外部调用（ACP/A2A 执行由 #36/#37 接入）。
+
+- **类型/校验（core）**：`packages/core/src/handoff-decision.ts` 导出 `AgentTargetDescriptorSchema`（`internal | acp | a2a | human | restart`、capabilities、costModel、permissions、`trust`、可用性 `requirements`）、`HandoffTrigger`（15 个稳定 code）、`HandoffDecision`（`action: execute-local | handoff | restart-stronger | human`、`direction`、`briefProfile`、`from/selected`、`triggers`、`reasons`、`candidates`、`fallback`、`policyVersion`）、`HandoffCandidateEvaluation`、`AgentScoreEntry`/`AgentScoresFile`。`DispatchDecisionSchema` 新增可选 `handoff` 块，`delegate` 仍为 `literal(false)`，旧 trace/session 完全兼容。
+- **配置**：根目录可选 `handoff.yaml`（缺失时默认 `enabled: false`，路由行为不变）。`loadHandoffConfig(rootDir)` / `parseHandoffConfig` 拒绝未知 kind、缺必填字段、重复 id、手工声明 internal/restart、未知 `fallbackTargetId`；错误带 target id。质量门槛/容差复用 `scoring/scoring.yaml` 的 `router.qualityFloor`/`qualityTolerance`；交接特有约束放在 `handoff.policy`（`maxHops`、`cooldownMs`、`restartCandidate`、`allowDowngradeWithoutVerification`、`irreversibleRequires`、`maxTransferBudgetRatio`、`verificationCostRatio`、transfer 成本率、`triggers`）。
+- **目标注册（meta）**：`buildTargetRegistry` 生成内部 `model × harness` 目标、`restart`（强模型从头重做）目标与默认 `human` fallback，并与配置声明的 ACP/A2A/human 目标合并；`checkTargetAvailability` 只做本地 env/command 检查（不 spawn、不联网）。
+- **选择算法**：`routeTaskWithHandoff` 按字典序执行：硬约束（能力/可用性/权限/预算/不可逆门控/`maxHops`/`cooldownMs`/已访问/禁 ping-pong/无验证不降级）→ 质量门槛（floor + tolerance，human 仅作 fallback 或强制 gate，绝不为省钱选低成功率目标）→ composite（执行 + 交接/上下文转移 + 验收；`restart` 只计完整重做成本）→ 确定性 tie-break（composite、P_success、utility、targetId）。每个候选记录 `eliminatedReason` 与 `scoreSource`。
+- **触发器**：纯函数 `evaluateHandoffTriggers` 覆盖执行前（能力/上下文/工具/预算/风险/不可用）与执行中（verifier 失败、连续工具失败、轮数/上下文接近上限、成本/延迟超阈值、范围变化、agent/human 请求）；健康任务返回空列表。触发器只建议重新决策，候选选择仍走 Router/硬约束。
+- **AgentScore**：`data/scores/agents.json`（`repoPaths().agentsScoresPath`），按 `(targetId, taskClass)` 查找；无实测样本时用 descriptor `trust` 冷启动先验并标记 `source: "cold-start"`，缺失分数不会被当成 0。回写由 #36/#37 实现。
+- **Runtime 接口（仅类型）**：`RuntimeDeps` 增加可选 `handoffExecutor?: HandoffExecutor` 与 `evaluateHandoff?: HandoffEvaluator`（接收 `HandoffContract` / `HandoffDecision`，返回 `HandoffReceipt` / `HandoffDecision`）。未注入时行为与旧版一致；#35 只用 test double 验证接口。
+- **Pipeline 接入**：`Pipeline` 在 `handoff.yaml` 启用时用 `routeTaskWithHandoff`（附 `loadAgentScores` 与初始 history），未启用/无文件时仍调用原 `routeTask`。
+
 ## 6. 数据与知识库
 
 | 数据 | 位置 | 谁写 |

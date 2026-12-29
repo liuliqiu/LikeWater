@@ -25,6 +25,7 @@ import {
 } from "./context/index.js";
 import { loadCustomTools } from "./custom-tools.js";
 import { resolveCommandTimeoutMs } from "./exec.js";
+import type { HandoffEvaluator, HandoffExecutor } from "./handoff-decision.js";
 import {
   type IsolationConfig,
   type IsolationMode,
@@ -256,6 +257,13 @@ export interface RuntimeDeps {
   getModelCachePricing?: (modelId: string) => ModelCachePricing;
   /** Optional effective per-token pricing lookup for pre-call cost estimation. */
   getModelPricing?: (modelId: string) => ModelPricingHint | undefined;
+  /**
+   * Optional handoff execution hook (issue #35, types only). When absent the
+   * runtime behaves exactly as before. #36/#37 provide real implementations.
+   */
+  handoffExecutor?: HandoffExecutor;
+  /** Optional handoff re-decision hook invoked when a trigger fires. */
+  evaluateHandoff?: HandoffEvaluator;
 }
 
 export type { WorkspaceMode } from "./schema.js";

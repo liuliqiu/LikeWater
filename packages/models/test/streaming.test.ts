@@ -359,7 +359,7 @@ describe("streaming adapter: OpenAI-compatible SSE", () => {
         sleep: async () => {},
         random: () => 0.5,
         circuitBreakerRegistry: new CircuitBreakerRegistry(),
-        fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        fetch: (async (input: string | URL | Request, init?: RequestInit) => {
           requests += 1;
           if (requests === 1) {
             return new Response(

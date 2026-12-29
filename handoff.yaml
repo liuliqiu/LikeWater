@@ -1,0 +1,30 @@
+# Optional handoff routing configuration (issue #35).
+# Missing file or enabled: false keeps legacy Router behavior unchanged.
+# This file is an example template; handoff stays disabled by default.
+handoff:
+  enabled: false
+  policy:
+    maxHops: 2
+    cooldownMs: 30000
+    restartCandidate: true
+    allowDowngradeWithoutVerification: false
+    irreversibleRequires: "human-or-strong" # human | strong | human-or-strong
+    triggers:
+      maxToolFailures: 3
+      contextRatio: 0.85
+      costRatio: 1.5
+      latencyRatio: 2.0
+  targets:
+    - id: local-acp-example
+      kind: acp
+      label: "External ACP agent"
+      capabilities:
+        tools: true
+        workspaceWrite: true
+        taskKinds: ["code-fix", "refactor"]
+      costModel:
+        unit: "time"
+        perSecondUsd: 0.001
+      permissions:
+        approvalPolicy: "ask"
+      trust: 0.6

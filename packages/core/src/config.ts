@@ -8,6 +8,8 @@ export interface RepoPaths {
   dataDir: string;
   scoresDir: string;
   modelsScoresPath: string;
+  agentsScoresPath: string;
+  handoffConfigPath: string;
   calibrationPath: string;
   reportsJsonl: string;
   estimatesJsonl: string;
@@ -30,6 +32,8 @@ export function repoPaths(rootDir?: string): RepoPaths {
     dataDir,
     scoresDir: path.join(dataDir, "scores"),
     modelsScoresPath: path.join(dataDir, "scores", "models.json"),
+    agentsScoresPath: path.join(dataDir, "scores", "agents.json"),
+    handoffConfigPath: path.join(root, "handoff.yaml"),
     calibrationPath: path.join(dataDir, "calibration.json"),
     reportsJsonl: path.join(dataDir, "reports.jsonl"),
     estimatesJsonl: path.join(dataDir, "estimates.jsonl"),

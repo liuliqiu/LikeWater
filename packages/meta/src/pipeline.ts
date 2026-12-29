@@ -39,6 +39,13 @@ import {
 import { loadModelBlendedScores } from "./benchmarks.js";
 import { loadScoringConfig, type ScoringConfig } from "./config.js";
 import { Estimator, ruleEstimate } from "./estimator.js";
+import {
+  type HandoffConfig,
+  type HandoffHistoryState,
+  loadAgentScores,
+  loadHandoffConfig,
+  routeTaskWithHandoff,
+} from "./handoff.js";
 import { loadObservedLatency, refreshObservedLatency } from "./latency.js";
 import { Reporter } from "./reporter.js";
 import { routeTask } from "./router.js";
@@ -159,6 +166,8 @@ export class Pipeline {
   readonly pricingOverride?: PricingOverrideFile;
   readonly library: HarnessLibrary;
   readonly sessionSearch?: SessionSearchService;
+  /** Optional handoff config (default disabled: legacy routing unchanged). */
+  readonly handoff: HandoffConfig;
   private readonly adapterFactory?: AdapterFactory;
   private readonly solutionDirName: string;
   private readonly rng?: () => number;
@@ -170,6 +179,7 @@ export class Pipeline {
     this.env = options.env ?? process.env;
     this.fake = options.fake ?? isFakeModelEnv(this.env);
     this.scoring = loadScoringConfig(this.rootDir);
+    this.handoff = loadHandoffConfig(this.rootDir);
     const loadedModels = loadModelsConfigWithOverrides(
       path.join(this.rootDir, "models", "models.yaml"),
       {
@@ -398,20 +408,29 @@ export class Pipeline {
         }
         const harnesses = this.library.listSpecs();
         const modelScores = loadModelBlendedScores(this.rootDir);
-        return routeTask(
-          {
-            task: ctx.task,
-            estimate: ctx.estimate,
-            modelScores,
-            models: partition.available,
-            harnesses,
-            modelOverride: options.modelId,
-            harnessOverride: options.harnessId,
-            observedLatency: loadObservedLatency(this.rootDir),
-            ...(this.now ? { now: this.now() } : {}),
-          },
-          this.scoring.router,
-        );
+        const routeInput = {
+          task: ctx.task,
+          estimate: ctx.estimate,
+          modelScores,
+          models: partition.available,
+          harnesses,
+          modelOverride: options.modelId,
+          harnessOverride: options.harnessId,
+          observedLatency: loadObservedLatency(this.rootDir),
+          ...(this.now ? { now: this.now() } : {}),
+        };
+        if (!this.handoff.handoff.enabled) {
+          return routeTask(routeInput, this.scoring.router);
+        }
+        const history: HandoffHistoryState = { hops: 0, visitedTargetIds: [] };
+        return routeTaskWithHandoff({
+          ...routeInput,
+          history,
+          agentScores: loadAgentScores(this.rootDir),
+          config: this.handoff,
+          routerConfig: this.scoring.router,
+          env: this.env,
+        });
       },
       loadHarness: (idRef) => this.library.load(idRef),
       getAdapter: (modelId) => {

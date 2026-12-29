@@ -18,7 +18,7 @@ import {
 } from "../src/index.js";
 
 type FetchArgs = Parameters<typeof globalThis.fetch>;
-type FetchImpl = (input: FetchArgs[0], init?: FetchArgs[1]) => Promise<Response>;
+type FetchImpl = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
 function baseConfig(overrides: Partial<ModelConfig> = {}): ModelConfig {
   return {
@@ -63,7 +63,9 @@ function errorResponse(
 }
 
 function makeAdapter(
-  responses: Array<Response | ((init?: RequestInit) => Promise<Response>)>,
+  responses: Array<
+    Response | ((input: string | URL | Request, init?: RequestInit) => Promise<Response>)
+  >,
   options: {
     config?: Partial<ModelConfig>;
     sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -75,7 +77,7 @@ function makeAdapter(
   const fetchMock = vi.fn<FetchImpl>(async (_input, init) => {
     const entry = responses[Math.min(call, responses.length - 1)];
     call += 1;
-    if (typeof entry === "function") return entry(init);
+    if (typeof entry === "function") return entry(_input, init);
     if (!entry) throw new Error("no mock response");
     return entry.clone();
   });
@@ -158,7 +160,12 @@ describe("AiSdkAdapter retries and backoff", () => {
       errorResponse(429),
       okResponse("recovered"),
     ]);
-    const retries: Array<{ attempt: number; delayMs: number; statusCode?: number }> = [];
+    const retries: Array<{
+      attempt: number;
+      delayMs: number;
+      statusCode?: number;
+      reason?: string;
+    }> = [];
     const response = await adapter.call(REQ, undefined, {
       onRetry: (info) => retries.push(info),
     });

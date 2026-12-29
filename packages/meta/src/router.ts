@@ -6,13 +6,22 @@ import {
   type TaskEstimate,
   type TaskSpec,
 } from "@likewater/core";
-import { type ModelConfig, resolveEffectivePricing } from "@likewater/models";
+import type { ModelConfig } from "@likewater/models";
 import {
   DEFAULT_UTILITY_COST_WEIGHT,
   DEFAULT_UTILITY_LATENCY_WEIGHT,
   type RouterConfig,
 } from "./config.js";
-import { type ObservedLatencyFile, resolveModelLatency } from "./latency.js";
+import {
+  estimateModelCost,
+  estimateModelLatency,
+  harnessLevelFit,
+  isStrongModel,
+  strengthOf,
+} from "./cost.js";
+import type { ObservedLatencyFile } from "./latency.js";
+
+export { harnessLevelFit } from "./cost.js";
 
 export class RouterError extends Error {
   constructor(message: string) {
@@ -34,44 +43,6 @@ export interface RouterInput {
   observedLatency?: ObservedLatencyFile;
   /** Injectable clock for pricing/night-discount evaluation (tests). */
   now?: Date;
-}
-
-export function harnessLevelFit(
-  level: HarnessSpec["level"],
-  difficulty: number,
-  strongModel: boolean,
-  verifiability: TaskEstimate["verifiability"],
-): number {
-  if (verifiability === "weak" || verifiability === "none") {
-    if (level === "tight") return 1.0;
-    if (level === "medium") return 0.88;
-    return 0.75;
-  }
-  if (level === "tight") return difficulty >= 4 ? 1.0 : 0.9;
-  if (level === "medium") {
-    if (difficulty === 3) return 1.0;
-    if (difficulty <= 2) return 0.98;
-    return 0.9;
-  }
-  // loose
-  if (difficulty <= 2) return strongModel ? 1.0 : 0.85;
-  if (difficulty === 3) return 0.9;
-  return 0.78;
-}
-
-function tierRank(tier: ModelConfig["tier"]): number {
-  if (tier === "strong") return 3;
-  if (tier === "medium") return 2;
-  return 1;
-}
-
-function strengthOf(model: ModelConfig, score: number): number {
-  const rank = model.tier ? tierRank(model.tier) : score >= 0.85 ? 3 : score >= 0.7 ? 2 : 1;
-  return rank * 100 + score * 10;
-}
-
-function isStrongModel(model: ModelConfig, score: number): boolean {
-  return model.tier === "strong" || (model.tier === undefined && score >= 0.85);
 }
 
 export function findStrongerFallback(
@@ -99,43 +70,12 @@ export function findStrongerFallback(
   };
 }
 
-function estimateCost(
-  model: ModelConfig,
-  estimate: TaskEstimate,
-  router: RouterConfig,
-  now?: Date,
-): number {
-  const pricing = resolveEffectivePricing(model, now ? { now } : {});
-  const inputCost = (router.contextTokensPerTurn / 1_000_000) * pricing.costPerMTok.in;
-  const outputCost = (router.outputTokensPerTurn / 1_000_000) * pricing.costPerMTok.out;
-  return (inputCost + outputCost) * estimate.expectedTurns;
-}
-
-function estimateLatency(
-  model: ModelConfig,
-  estimate: TaskEstimate,
-  router: RouterConfig,
-  observedLatency?: ObservedLatencyFile,
-): number {
-  const resolution = resolveModelLatency(model, observedLatency);
-  return resolution.latencyP95Ms * estimate.expectedTurns + router.toolLatencyMs;
-}
-
-/**
- * Router v0 + P2-2 utility rules: lexicographic selection.
- * 1) hard constraints, 2) quality gate (floor + tolerance), 3) composite cost+time.
- * Every candidate also gets an explicit rule utility for ranking/recording:
- *   utility = pSuccess - utilityCostWeight * costEstUsd
- *                      - utilityLatencyWeight * (latencyEstMs / 1000)
- * Utility never rescues a candidate outside the quality gate; it is recorded on
- * each candidate and used as a tie-break among quality-gate-passing candidates.
- */
-export function routeTask(input: RouterInput, routerConfig: RouterConfig): DispatchDecision {
-  const { task, estimate, models, harnesses, modelScores } = input;
-  const reasons: string[] = [];
-  const utilityCostWeight = routerConfig.utilityCostWeight ?? DEFAULT_UTILITY_COST_WEIGHT;
-  const utilityLatencyWeight = routerConfig.utilityLatencyWeight ?? DEFAULT_UTILITY_LATENCY_WEIGHT;
-
+/** Filter/sort models and harnesses for routing (shared by routeTask and handoff). */
+export function resolveRouterCandidates(
+  input: RouterInput,
+  reasons: string[],
+): { models: ModelConfig[]; harnesses: HarnessSpec[] } {
+  const { models, harnesses } = input;
   let candidateModels = [...models].sort((a, b) => a.id.localeCompare(b.id));
   let candidateHarnesses = [...harnesses].sort(
     (a, b) => a.id.localeCompare(b.id) || a.version - b.version,
@@ -175,91 +115,120 @@ export function routeTask(input: RouterInput, routerConfig: RouterConfig): Dispa
   if (candidateModels.length === 0) {
     throw new RouterError("No models available");
   }
+  return { models: candidateModels, harnesses: candidateHarnesses };
+}
 
-  type Evaluation = CandidateEvaluation & {
-    costEst: number;
-    latencyEst: number;
-    composite: number;
-    costEstUsd: number;
-    latencyEstMs: number;
-    utility: number;
-    model: ModelConfig;
-    harness: HarnessSpec;
+export interface InternalCandidateEvaluation extends CandidateEvaluation {
+  costEst: number;
+  latencyEst: number;
+  composite: number;
+  costEstUsd: number;
+  latencyEstMs: number;
+  utility: number;
+  model: ModelConfig;
+  harness: HarnessSpec;
+}
+
+/** Evaluate one internal model × harness pair (hard constraints included). */
+export function evaluateInternalCandidate(
+  model: ModelConfig,
+  harness: HarnessSpec,
+  input: RouterInput,
+  routerConfig: RouterConfig,
+): InternalCandidateEvaluation {
+  const { task, estimate, modelScores } = input;
+  const utilityCostWeight = routerConfig.utilityCostWeight ?? DEFAULT_UTILITY_COST_WEIGHT;
+  const utilityLatencyWeight = routerConfig.utilityLatencyWeight ?? DEFAULT_UTILITY_LATENCY_WEIGHT;
+  const classScores = modelScores[model.id] ?? {};
+  const score = classScores[task.kind] ?? 0.5;
+  const strong = isStrongModel(model, score);
+  const fit = harnessLevelFit(harness.level, estimate.difficulty, strong, estimate.verifiability);
+  const pSuccess = round(score * fit, 4);
+  const costEst = round(estimateModelCost(model, estimate, routerConfig, input.now), 6);
+  const latencyEst = round(
+    estimateModelLatency(model, estimate, routerConfig, input.observedLatency),
+    2,
+  );
+  const composite = round(costEst + routerConfig.timeWeight * (latencyEst / 1000), 6);
+  const utility = round(
+    pSuccess - utilityCostWeight * costEst - utilityLatencyWeight * (latencyEst / 1000),
+    6,
+  );
+  let eliminatedReason: string | undefined;
+
+  if (harness.target?.models && harness.target.models.length > 0) {
+    if (!harness.target.models.includes(model.id)) {
+      eliminatedReason = `harness target models excludes ${model.id}`;
+    }
+  }
+  if (!eliminatedReason && harness.target?.taskKinds && harness.target.taskKinds.length > 0) {
+    if (!harness.target.taskKinds.includes(task.kind)) {
+      eliminatedReason = `harness target taskKinds excludes ${task.kind}`;
+    }
+  }
+  const needsTools = (task.tools?.length ?? 0) > 0 || harness.tools.allow.length > 0;
+  if (!eliminatedReason && needsTools && !model.capabilities.tools) {
+    eliminatedReason = "model does not support tools";
+  }
+  if (
+    !eliminatedReason &&
+    (harness.outputSchema || estimate.neededCapabilities.includes("structured-output")) &&
+    !model.capabilities.structuredOutput
+  ) {
+    eliminatedReason = "model does not support structured output";
+  }
+  if (
+    !eliminatedReason &&
+    task.sideEffect === "irreversible" &&
+    (!strong || harness.level === "loose")
+  ) {
+    eliminatedReason =
+      "irreversible-requires-strong: irreversible task requires a strong model and medium/tight harness";
+  }
+  if (!eliminatedReason && task.budget?.maxUsd !== undefined && costEst > task.budget.maxUsd) {
+    eliminatedReason = `budget-exceeded: estimated cost $${costEst} exceeds budget $${task.budget.maxUsd}`;
+  }
+
+  return {
+    modelId: model.id,
+    harnessId: `${harness.id}@${harness.version}`,
+    pSuccess,
+    costEst,
+    latencyEst,
+    composite,
+    costEstUsd: costEst,
+    latencyEstMs: latencyEst,
+    utility,
+    passedQualityGate: false,
+    eliminatedReason,
+    model,
+    harness,
   };
-  const evaluations: Evaluation[] = [];
+}
 
+/**
+ * Router v0 + P2-2 utility rules: lexicographic selection.
+ * 1) hard constraints, 2) quality gate (floor + tolerance), 3) composite cost+time.
+ * Every candidate also gets an explicit rule utility for ranking/recording:
+ *   utility = pSuccess - utilityCostWeight * costEstUsd
+ *                      - utilityLatencyWeight * (latencyEstMs / 1000)
+ * Utility never rescues a candidate outside the quality gate; it is recorded on
+ * each candidate and used as a tie-break among quality-gate-passing candidates.
+ */
+export function routeTask(input: RouterInput, routerConfig: RouterConfig): DispatchDecision {
+  const { task, models, modelScores } = input;
+  const reasons: string[] = [];
+  const utilityCostWeight = routerConfig.utilityCostWeight ?? DEFAULT_UTILITY_COST_WEIGHT;
+  const utilityLatencyWeight = routerConfig.utilityLatencyWeight ?? DEFAULT_UTILITY_LATENCY_WEIGHT;
+
+  const resolved = resolveRouterCandidates(input, reasons);
+  const candidateModels = resolved.models;
+  const candidateHarnesses = resolved.harnesses;
+
+  const evaluations: InternalCandidateEvaluation[] = [];
   for (const model of candidateModels) {
-    const classScores = modelScores[model.id] ?? {};
-    const score = classScores[task.kind] ?? 0.5;
-    const strong = isStrongModel(model, score);
     for (const harness of candidateHarnesses) {
-      const fit = harnessLevelFit(
-        harness.level,
-        estimate.difficulty,
-        strong,
-        estimate.verifiability,
-      );
-      const pSuccess = round(score * fit, 4);
-      const costEst = round(estimateCost(model, estimate, routerConfig, input.now), 6);
-      const latencyEst = round(
-        estimateLatency(model, estimate, routerConfig, input.observedLatency),
-        2,
-      );
-      const composite = round(costEst + routerConfig.timeWeight * (latencyEst / 1000), 6);
-      const utility = round(
-        pSuccess - utilityCostWeight * costEst - utilityLatencyWeight * (latencyEst / 1000),
-        6,
-      );
-      let eliminatedReason: string | undefined;
-
-      if (harness.target?.models && harness.target.models.length > 0) {
-        if (!harness.target.models.includes(model.id)) {
-          eliminatedReason = `harness target models excludes ${model.id}`;
-        }
-      }
-      if (!eliminatedReason && harness.target?.taskKinds && harness.target.taskKinds.length > 0) {
-        if (!harness.target.taskKinds.includes(task.kind)) {
-          eliminatedReason = `harness target taskKinds excludes ${task.kind}`;
-        }
-      }
-      const needsTools = (task.tools?.length ?? 0) > 0 || harness.tools.allow.length > 0;
-      if (!eliminatedReason && needsTools && !model.capabilities.tools) {
-        eliminatedReason = "model does not support tools";
-      }
-      if (
-        !eliminatedReason &&
-        (harness.outputSchema || estimate.neededCapabilities.includes("structured-output")) &&
-        !model.capabilities.structuredOutput
-      ) {
-        eliminatedReason = "model does not support structured output";
-      }
-      if (
-        !eliminatedReason &&
-        task.sideEffect === "irreversible" &&
-        (!strong || harness.level === "loose")
-      ) {
-        eliminatedReason =
-          "irreversible-requires-strong: irreversible task requires a strong model and medium/tight harness";
-      }
-      if (!eliminatedReason && task.budget?.maxUsd !== undefined && costEst > task.budget.maxUsd) {
-        eliminatedReason = `budget-exceeded: estimated cost $${costEst} exceeds budget $${task.budget.maxUsd}`;
-      }
-
-      evaluations.push({
-        modelId: model.id,
-        harnessId: `${harness.id}@${harness.version}`,
-        pSuccess,
-        costEst,
-        latencyEst,
-        composite,
-        costEstUsd: costEst,
-        latencyEstMs: latencyEst,
-        utility,
-        passedQualityGate: false,
-        eliminatedReason,
-        model,
-        harness,
-      });
+      evaluations.push(evaluateInternalCandidate(model, harness, input, routerConfig));
     }
   }
 

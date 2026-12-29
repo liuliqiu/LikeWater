@@ -678,6 +678,17 @@ likewater run --text "修复 hello.txt 的拼写" --acp "my-acp-agent" --json
 - `writeHandoffFiles` / `readHandoffFiles`：在 `runs/<traceId>/handoff/<handoffId>/` 原子写入并校验 `contract.json`、`brief.md`、`receipt.json`。
 - Trace 新增 `handoff.decided` / `handoff.sent` / `handoff.received` / `handoff.verified` / `handoff.failed`，`verification.result` 可带可选 `handoffId`；`summarizeHandoffTraceEvents` 可从 trace 还原交接生命周期。
 
+## 交接决策（HandoffDecision / AgentTarget / AgentScore，issue #35）
+
+决策层只回答「该不该交接、交给谁、为什么不重做」，不发起真实外部调用（ACP/A2A target 执行由 #36/#37 接入）。
+
+- **配置**：根目录可选 `handoff.yaml`（仓库内示例默认 `enabled: false`）。缺失或未启用时 Router 行为与旧版完全一致（仍走 `routeTask`）。启用后 `Pipeline` 调用 `routeTaskWithHandoff`，在 `DispatchDecision` 上附加可选 `handoff` 块；`delegate` 仍为 `false`，旧 trace/session 可继续解析。
+- **目标**：`AgentTargetDescriptor`（`internal | acp | a2a | human | restart`）描述能力、成本模型、权限、`trust` 与本地可用性要求（env/command，不 spawn/联网）。内部 `model × harness`、`restart`（强模型从头重做）与 `human` fallback 自动生成，ACP/A2A/human 可由 `handoff.yaml` 声明；非法配置（未知 kind、缺字段、重复 id、手工 internal/restart、未知 fallback）加载时报带 target id 的错误。
+- **决策**：`HandoffDecision` 给出 `action`（`execute-local | handoff | restart-stronger | human`）、`direction`、`briefProfile`、`from/selected`、`triggers`、`reasons`、逐候选 `pSuccess/costEstUsd/transferCostUsd/latencyEstMs/composite/utility/passedQualityGate/eliminatedReason/scoreSource` 与 `fallback`。选择按硬约束（能力/可用性/权限/预算/不可逆门控/`maxHops`/`cooldownMs`/visited/禁 ping-pong/无验证不降级）→ 质量门槛（复用 `scoring.yaml` 的 `qualityFloor`/`qualityTolerance`）→ composite（执行 + 交接转移 + 验收；`restart` 仅计完整重做成本）→ 确定性 tie-break。交接代价高时 `restart-stronger` 会胜过 `handoff`；不可逆/人工请求走 `human`。
+- **触发器**：`evaluateHandoffTriggers` 纯函数覆盖执行前（`preflight-capability-mismatch`、`preflight-context-limit`、`preflight-tools-missing`、`preflight-risk`、`preflight-budget`、`preflight-unavailable`）与执行中（`verification-failed`、`tool-failures`、`turns-near-limit`、`context-near-limit`、`cost-over-threshold`、`latency-over-threshold`、`scope-changed`、`agent-requested`、`human-requested`）；健康任务无触发，触发器只建议重新决策。
+- **AgentScore**：`data/scores/agents.json`（`repoPaths().agentsScoresPath`）按 `(targetId, taskClass)` 查找；缺样本时用 `trust` 冷启动先验并标 `source: "cold-start"`，不把缺失当 0 分；#35 只定义 schema/加载/路由使用，回写由 #36/#37 完成。
+- **Runtime 接口**：`RuntimeDeps` 新增可选 `handoffExecutor?: HandoffExecutor` 与 `evaluateHandoff?: HandoffEvaluator`（类型定义，本 issue 不执行）。不注入时 Runtime 行为不变。
+
 ## context_tool
 
 `context_tool` 是 Agent 侧的长对话上下文压缩与检索机制（`packages/core/src/context/`）。开启后，运行循环在每轮开始前检查上下文占用比例与剩余轮数：跨过 checkpoint（或在 `forceAt`/`hardAt` 阈值）时，把较早的完整 turn group 切块、去重、建簇并归档到 `<run>/context/`，同时把一段压缩后的 **Archived 蓝图** 注入回上下文窗口；模型需要早先细节时可调用 `context_query` 工具按 token 预算检索被压缩历史。注入的块带锚点并有 TTL（`injectTtlTurns`），过期后自动驱逐，原始消息与归档数据不受影响。

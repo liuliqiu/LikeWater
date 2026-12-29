@@ -25,18 +25,19 @@ export type HandoffDirection = z.infer<typeof HandoffDirectionSchema>;
 export const HandoffBriefProfileSchema = z.enum(["strong-to-weak", "weak-to-strong"]);
 export type HandoffBriefProfile = z.infer<typeof HandoffBriefProfileSchema>;
 
-export const HandoffTargetKindSchema = z.enum(["internal", "acp", "a2a", "human", "restart"]);
-export type HandoffTargetKind = z.infer<typeof HandoffTargetKindSchema>;
+import {
+  type HandoffTargetKind,
+  HandoffTargetKindSchema,
+  type HandoffTargetRef,
+  HandoffTargetRefSchema,
+} from "./handoff-target.js";
 
-export const HandoffTargetRefSchema = z.object({
-  targetId: z.string().min(1),
-  kind: HandoffTargetKindSchema,
-  modelId: z.string().min(1).optional(),
-  harnessId: z.string().min(1).optional(),
-  agentId: z.string().min(1).optional(),
-  label: z.string().optional(),
-});
-export type HandoffTargetRef = z.infer<typeof HandoffTargetRefSchema>;
+export {
+  type HandoffTargetKind,
+  HandoffTargetKindSchema,
+  type HandoffTargetRef,
+  HandoffTargetRefSchema,
+};
 
 export const HandoffWorkspaceRefSchema = z.object({
   mode: z.enum(["copy", "worktree", "inPlace"]).optional(),
