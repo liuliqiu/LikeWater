@@ -4,7 +4,7 @@ import { isDirectRun } from "../src/direct-run.js";
 describe("isDirectRun", () => {
   it("matches POSIX dist, src and bin shim paths", () => {
     expect(isDirectRun("/usr/local/lib/node_modules/@likewater/cli/dist/index.js")).toBe(true);
-    expect(isDirectRun("~/LikeWater/packages/cli/src/index.ts")).toBe(true);
+    expect(isDirectRun("/home/alice/LikeWater/packages/cli/src/index.ts")).toBe(true);
     expect(isDirectRun("/usr/local/bin/likewater")).toBe(true);
   });
 
@@ -25,8 +25,8 @@ describe("isDirectRun", () => {
         "C:\\Users\\Omar\\AppData\\Local\\pnpm\\global\\v11\\hash\\node_modules\\@likewater\\cli\\dist\\other.js",
       ),
     ).toBe(false);
-    expect(isDirectRun("~/LikeWater/packages/cli/dist/other.js")).toBe(false);
-    expect(isDirectRun("~/LikeWater/packages/core/src/index.ts")).toBe(false);
+    expect(isDirectRun("/home/alice/LikeWater/packages/cli/dist/other.js")).toBe(false);
+    expect(isDirectRun("/home/alice/LikeWater/packages/core/src/index.ts")).toBe(false);
     expect(isDirectRun("vitest")).toBe(false);
   });
 });

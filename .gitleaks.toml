@@ -1,0 +1,21 @@
+# Gitleaks configuration: use defaults plus narrow allowlists for synthetic test fixtures.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow synthetic test/example fixtures only"
+paths = [
+  'tests/.*',
+  'packages/.*/test/.*',
+  'examples/.*',
+  'samples/.*',
+  'docs/.*\.md$',
+]
+regexes = [
+  'sk-(test|example|fake|super-secret|livekey)[A-Za-z0-9_-]*',
+  'sk-ant-\.\.\.',
+  'ghp_example[A-Za-z0-9]*',
+  'github_pat_example[A-Za-z0-9_]*',
+  'tc_xxx',
+  'Bearer (<token>|tc_xxx|test[A-Za-z0-9_-]*)',
+]
