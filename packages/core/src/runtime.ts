@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import {
   BUDGET_WARNING_THRESHOLDS,
@@ -26,6 +25,17 @@ import {
 import { loadCustomTools } from "./custom-tools.js";
 import { resolveCommandTimeoutMs } from "./exec.js";
 import type { HandoffEvaluator, HandoffExecutor } from "./handoff-decision.js";
+import type {
+  HandoffHistoryState,
+  HandoffRuntimeOptions,
+  HandoffTrigger,
+} from "./handoff-execution.js";
+import {
+  type HandoffScoreSample,
+  runHandoffPhase,
+  summarizeHandoffReport,
+  verifyWorkspace,
+} from "./handoff-runtime.js";
 import {
   type IsolationConfig,
   type IsolationMode,
@@ -76,7 +86,6 @@ import {
 import { ALL_TOOL_NAMES, ToolRegistry, ToolRejectedError } from "./tools.js";
 import { generateTraceId, TraceWriter, traceCost } from "./trace.js";
 import { appendJsonl, ensureDir, round, toTokenCount, writeJsonFileAtomic } from "./util.js";
-import { runVerifiers } from "./verifier.js";
 import {
   buildCopyPathMappings,
   buildCopyWorkspaceOrigin,
@@ -264,6 +273,8 @@ export interface RuntimeDeps {
   handoffExecutor?: HandoffExecutor;
   /** Optional handoff re-decision hook invoked when a trigger fires. */
   evaluateHandoff?: HandoffEvaluator;
+  /** Optional AgentScore sink invoked after each handoff attempt (#36). */
+  recordAgentScore?: (sample: HandoffScoreSample) => void | Promise<void>;
 }
 
 export type { WorkspaceMode } from "./schema.js";
@@ -319,6 +330,8 @@ export interface RunTaskOptions {
   sessionScopeMode?: "workspace" | "all";
   /** Explicit project label override for session scope (CLI --project). */
   project?: string;
+  /** Automatic handoff runtime options (issue #36; absent = disabled). */
+  handoff?: HandoffRuntimeOptions;
 }
 
 export interface ResumeTaskOptions {
@@ -359,6 +372,8 @@ export interface ResumeTaskOptions {
   sessionScopeMode?: "workspace" | "all";
   /** Explicit project label override for session scope (CLI --project). */
   project?: string;
+  /** Automatic handoff runtime options (issue #36; absent = disabled). */
+  handoff?: HandoffRuntimeOptions;
 }
 
 export interface RunResult {
@@ -509,6 +524,10 @@ interface ExecutionSetup {
   sessionSearch?: SessionSearchService;
   sessionScopeMode?: "workspace" | "all";
   project?: string;
+  /** Automatic handoff runtime options (issue #36). */
+  handoff?: HandoffRuntimeOptions;
+  /** Mutable handoff attempt history shared with the Router evaluator. */
+  handoffHistory?: HandoffHistoryState;
 }
 
 interface LoopOutcome {
@@ -850,6 +869,7 @@ export async function runTask(options: RunTaskOptions, deps: RuntimeDeps): Promi
     ...(options.sessionSearch ? { sessionSearch: options.sessionSearch } : {}),
     ...(options.sessionScopeMode ? { sessionScopeMode: options.sessionScopeMode } : {}),
     ...(options.project ? { project: options.project } : {}),
+    ...(options.handoff ? { handoff: options.handoff } : {}),
     contextManager:
       options.contextMode === "on"
         ? (() => {
@@ -1056,6 +1076,7 @@ export async function resumeTask(
     ...(options.sessionSearch ? { sessionSearch: options.sessionSearch } : {}),
     ...(options.sessionScopeMode ? { sessionScopeMode: options.sessionScopeMode } : {}),
     ...(options.project ? { project: options.project } : {}),
+    ...(options.handoff ? { handoff: options.handoff } : {}),
   };
   const loop = await executeLoop(setup, deps);
   return finalizeRun(setup, loop, deps, finish);
@@ -1113,7 +1134,6 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
     startTurns,
     baseCostUsd,
   } = setup;
-  const taskVerifiersDir = path.join(setup.taskDir, "verifiers");
 
   const registry = new ToolRegistry({
     isolation: setup.isolation,
@@ -1283,27 +1303,128 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
     if (task.verifiers.length === 0) {
       return { pass: true, checks: [] };
     }
-    // Hidden verifiers must never live under runs/<traceId>/ where the model can
+    // Hidden verifiers never live under runs/<traceId>/ where the model can
     // reach them. Stage a one-shot copy of the workspace + verifiers in an
     // unpredictable temp directory only after the model has stopped, then delete it.
-    const stagingRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lw-verify-"));
-    try {
-      const stagingWorkspace = path.join(stagingRoot, "workspace");
-      copyDirIfExists(workspaceDir, stagingWorkspace);
-      if (!fs.existsSync(stagingWorkspace)) ensureDir(stagingWorkspace);
-      const stagingVerifiers = path.join(stagingRoot, "verifiers");
-      copyDirIfExists(taskVerifiersDir, stagingVerifiers);
-      return await runVerifiers(task.verifiers, {
-        workspaceDir: stagingWorkspace,
-        runDir: stagingRoot,
-        // Full verifier output is persisted under the real run directory so it
-        // survives the staging temp dir cleanup and is traceable after failure.
-        logDir: setup.runDir,
-        logFileName: "verification.log",
-      });
-    } finally {
-      fs.rmSync(stagingRoot, { recursive: true, force: true });
+    return await verifyWorkspace({
+      task,
+      taskDir: setup.taskDir,
+      workspaceDir,
+      runDir: setup.runDir,
+      logFileName: "verification.log",
+    });
+  };
+
+  // -------------------------------------------------------------------------
+  // Automatic handoff (issue #36). Executes at most one handoff phase per
+  // segment: preflight (before local model calls) or after a local verifier
+  // failure. Returns true when the run should stop (handoff resolved it) or
+  // updates the selected model for a restart-stronger re-decision.
+  // -------------------------------------------------------------------------
+  const handoffPhase = async (
+    mode: "preflight" | "post-verification",
+    triggers: HandoffTrigger[],
+    previousVerification?: Awaited<ReturnType<typeof verify>>,
+  ): Promise<{
+    stop: boolean;
+    outcome?: Outcome;
+    lastError?: string;
+    restartModelId?: string;
+    restartHarnessId?: string;
+  }> => {
+    const decisionWithHandoff = decision.handoff;
+    if (!setup.handoff || !deps.handoffExecutor) return { stop: false };
+    if (!decisionWithHandoff || decisionWithHandoff.action !== "handoff") return { stop: false };
+    if (mode === "post-verification") {
+      // Only run in-loop when the Router actually re-decided to an external target.
+      if (triggers.length === 0) return { stop: false };
     }
+    const history: HandoffHistoryState = setup.handoffHistory ?? {
+      hops: 0,
+      visitedTargetIds: [],
+    };
+    setup.handoffHistory = history;
+    const descriptorLookup = setup.handoff.targetDescriptor;
+    const result = await runHandoffPhase({
+      task,
+      taskDir: setup.taskDir,
+      rootDir: setup.rootDir,
+      runDir: setup.runDir,
+      workspaceDir,
+      ...(setup.workspaceOrigin ? { workspaceOrigin: setup.workspaceOrigin } : {}),
+      trace,
+      decision: decisionWithHandoff,
+      triggers,
+      history,
+      fromTargetId: decisionWithHandoff.from.targetId,
+      fromTargetKind: decisionWithHandoff.from.kind,
+      ...(decisionWithHandoff.direction ? { direction: decisionWithHandoff.direction } : {}),
+      ...(decisionWithHandoff.briefProfile
+        ? { briefProfile: decisionWithHandoff.briefProfile }
+        : {}),
+      ...(previousVerification ? { previousVerification } : {}),
+      attemptedRoutes: [
+        `local:${decision.modelId}×${decision.harnessId}: ${
+          mode === "post-verification" ? "verifier failed" : "preflight handoff"
+        }`,
+      ],
+      targetPermissions: setup.handoff.targetPermissions ?? {},
+      ...(descriptorLookup ? { targetDescriptor: descriptorLookup } : {}),
+      executor: deps.handoffExecutor,
+      ...(deps.evaluateHandoff ? { evaluator: deps.evaluateHandoff } : {}),
+      ...(setup.onToolApproval
+        ? {
+            onToolApproval: async (request) => {
+              try {
+                return await setup.onToolApproval!({
+                  toolName: request.toolName,
+                  args: request.args,
+                  ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
+                  ...(request.sideEffect ? { sideEffect: request.sideEffect } : {}),
+                  workspaceDir,
+                });
+              } catch {
+                return false;
+              }
+            },
+          }
+        : {}),
+      options: {
+        ...setup.handoff,
+        ...(descriptorLookup ? { targetDescriptor: descriptorLookup } : {}),
+      },
+      ...(setup.signal ? { signal: setup.signal } : {}),
+      onScore: (sample) => {
+        void deps.recordAgentScore?.(sample);
+      },
+      startedAt,
+      baseCostUsd,
+    });
+
+    if (result.verifiedPassed > 0 || result.verifiedFailed > 0) {
+      verificationsPassed += result.verifiedPassed;
+      verificationsFailed += result.verifiedFailed;
+    }
+    if (result.resolved) {
+      return {
+        stop: true,
+        outcome: result.outcome,
+        ...(result.error ? { lastError: result.error } : {}),
+      };
+    }
+    if (result.restart) {
+      return {
+        stop: false,
+        ...(result.error ? { lastError: result.error } : {}),
+        ...(result.restart.modelId ? { restartModelId: result.restart.modelId } : {}),
+        ...(result.restart.harnessId ? { restartHarnessId: result.restart.harnessId } : {}),
+      };
+    }
+    return {
+      stop: true,
+      outcome: result.outcome,
+      ...(result.error ? { lastError: result.error } : {}),
+    };
   };
 
   const checkBudget = (): boolean => {
@@ -1367,6 +1488,26 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
     }
     return false;
   };
+
+  // Preflight automatic handoff: when Router selected an external target before
+  // any local model call, skip the local loop entirely.
+  if (
+    setup.handoff &&
+    deps.handoffExecutor &&
+    decision.handoff &&
+    decision.handoff.action === "handoff"
+  ) {
+    const preflight = await handoffPhase("preflight", decision.handoff.triggers);
+    if (preflight.lastError) lastError = preflight.lastError;
+    if (preflight.stop) {
+      outcome = preflight.outcome ?? "failed";
+      persistTurn();
+    } else if (preflight.restartModelId) {
+      currentModelId = preflight.restartModelId;
+      adapter = deps.getAdapter(currentModelId);
+      escalations += 1;
+    }
+  }
 
   while (turns < maxTurns) {
     if (setup.signal?.aborted) {
@@ -2065,6 +2206,70 @@ async function executeLoop(setup: ExecutionSetup, deps: RuntimeDeps): Promise<Lo
       break;
     }
 
+    // Automatic handoff after local verifier failure (issue #36). Only when a
+    // HandoffDecision existed (handoff.yaml enabled) and an executor is injected.
+    if (setup.handoff && deps.handoffExecutor && decision.handoff) {
+      let handoffDecision = decision.handoff;
+      if (deps.evaluateHandoff) {
+        const history: HandoffHistoryState = setup.handoffHistory ?? {
+          hops: 0,
+          visitedTargetIds: [],
+        };
+        setup.handoffHistory = history;
+        try {
+          handoffDecision = await deps.evaluateHandoff({
+            taskId: task.id,
+            triggers: [
+              {
+                code: "verification-failed",
+                detail: `local verifier failed (${verification.checks
+                  .filter((c) => !c.pass)
+                  .map((c) => `${c.type}: ${c.detail ?? "failed"}`)
+                  .join("; ")})`,
+              },
+            ],
+            decision: handoffDecision,
+            ...(setup.signal ? { signal: setup.signal } : {}),
+            history,
+          });
+        } catch (error) {
+          lastError = `evaluateHandoff failed: ${error instanceof Error ? error.message : String(error)}`;
+        }
+      }
+      if (handoffDecision.action === "handoff") {
+        // Propagate the fresh decision to the phase by attaching it to a shallow
+        // ExecutionSetup view (keeps original decision intact for the session).
+        const originalHandoff = setup.handoff;
+        const savedDecision = decision.handoff;
+        decision.handoff = handoffDecision;
+        const result = await handoffPhase(
+          "post-verification",
+          handoffDecision.triggers,
+          verification,
+        );
+        decision.handoff = savedDecision;
+        setup.handoff = originalHandoff;
+        if (result.lastError) lastError = result.lastError;
+        if (result.stop) {
+          outcome = result.outcome ?? "failed";
+          persistTurn();
+          break;
+        }
+        if (result.restartModelId) {
+          currentModelId = result.restartModelId;
+          adapter = deps.getAdapter(currentModelId);
+          escalations += 1;
+          maxTurns = Math.max(maxTurns, setup.turnLimit + segmentBudget);
+          messages.push({
+            role: "user",
+            content: `Handoff fallback requests restarting with stronger model ${currentModelId}. Fix the issues and deliver the result again.`,
+          });
+          persistTurn();
+          continue;
+        }
+      }
+    }
+
     const policy = harness.spec.escalationPolicy?.onVerificationFail;
     const fallbackModel = decision.fallback?.modelId;
     if (
@@ -2235,6 +2440,7 @@ async function finalizeRun(
     const workspaceDiff = setup.workspaceOrigin
       ? collectWorkspaceDiff(setup.workspaceDir, setup.workspaceOrigin)
       : undefined;
+    const handoffSummary = summarizeHandoffReport(trace.events);
     report = ExecutionReportSchema.parse({
       ...report,
       traceId: setup.sessionState.traceId,
@@ -2252,6 +2458,7 @@ async function finalizeRun(
       ...(partial ? { partial } : {}),
       ...(setup.workspaceOrigin ? { workspaceOrigin: setup.workspaceOrigin } : {}),
       ...(workspaceDiff ? { workspaceDiff } : {}),
+      ...(handoffSummary ? { handoff: handoffSummary } : {}),
     });
     const review = evaluateThoroughReview({
       outcome: report.outcome,

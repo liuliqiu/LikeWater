@@ -1,5 +1,4 @@
 import { z } from "zod";
-import type { HandoffContract, HandoffReceipt } from "./handoff.js";
 import {
   HandoffTargetKindSchema,
   type HandoffTargetRef,
@@ -102,6 +101,22 @@ export const AgentTargetDescriptorSchema = z.object({
     })
     .optional(),
   notes: z.string().optional(),
+  // -------------------------------------------------------------------------
+  // External ACP target configuration (issue #36). Optional so legacy
+  // descriptors/tests that only declare capabilities/cost/permissions keep
+  // parsing unchanged; an ACP target without `command` is reported unavailable
+  // at execution time.
+  // -------------------------------------------------------------------------
+  /** Command line for an ACP agent (quotes/paths split via splitAcpCommand). */
+  command: z.string().min(1).optional(),
+  /** Working directory override ("workspace" = current run workspace, or explicit path). */
+  cwd: z.string().min(1).optional(),
+  /** Environment variable allowlist passed to the external agent (minimal env). */
+  envAllowlist: z.array(z.string().min(1)).optional(),
+  /** Per-attempt timeout in ms (defaults to 120000). */
+  timeoutMs: z.number().int().positive().optional(),
+  /** Max chars of the brief sent in session/prompt (full brief stays on disk). */
+  maxPromptChars: z.number().int().positive().optional(),
 });
 export type AgentTargetDescriptor = z.infer<typeof AgentTargetDescriptorSchema>;
 export type AgentTargetDescriptorInput = z.input<typeof AgentTargetDescriptorSchema>;
@@ -126,6 +141,17 @@ export const AgentScoreEntrySchema = z.object({
   trust: z.number().min(0).max(1).optional(),
   source: AgentScoreSourceSchema,
   updatedAt: z.string().min(1),
+  /** Additive accumulators used for incremental AgentScore updates (#36). */
+  successCount: z.number().int().nonnegative().optional(),
+  reworkCount: z.number().int().nonnegative().optional(),
+  escalationCount: z.number().int().nonnegative().optional(),
+  totalLatencyMs: z.number().nonnegative().optional(),
+  totalCostUsd: z.number().nonnegative().optional(),
+  /** Number of samples whose cost was known (costUnknown samples excluded). */
+  knownCostSamples: z.number().int().nonnegative().optional(),
+  firstPassCount: z.number().int().nonnegative().optional(),
+  /** Rolling latency samples (capped) used to compute p95LatencyMs. */
+  latencySamples: z.array(z.number().nonnegative()).optional(),
 });
 export type AgentScoreEntry = z.infer<typeof AgentScoreEntrySchema>;
 
@@ -217,34 +243,28 @@ export const HandoffDecisionSchema = z.object({
 export type HandoffDecision = z.infer<typeof HandoffDecisionSchema>;
 
 // ---------------------------------------------------------------------------
-// Injectable Runtime handoff interfaces (types only; no execution in #35)
+// Attempt history shared by Router and Runtime (#35/#36)
 // ---------------------------------------------------------------------------
 
-export interface HandoffExecutionRequest {
-  contract: HandoffContract;
-  decision: HandoffDecision;
-  signal?: AbortSignal;
+export interface HandoffHistoryState {
+  hops: number;
+  visitedTargetIds: string[];
+  lastFailureTargetId?: string;
+  lastHandoffAtMs?: number;
+  spentHandoffUsd?: number;
 }
 
-/**
- * Executes a prepared handoff contract on an external/internal target and
- * returns the receiver receipt. Later issues (#36 ACP / #37 A2A) implement it.
- */
-export type HandoffExecutor = (
-  request: HandoffExecutionRequest,
-) => Promise<HandoffReceipt> | HandoffReceipt;
+// ---------------------------------------------------------------------------
+// Injectable Runtime handoff interfaces (types only; execution lives in #36/#37)
+// ---------------------------------------------------------------------------
 
-export interface HandoffEvaluationRequest {
-  taskId: string;
-  triggers?: HandoffTrigger[];
-  decision?: HandoffDecision;
-  signal?: AbortSignal;
-}
-
-/**
- * Optional re-evaluation hook: Runtime may call it when a trigger fires to get
- * a fresh HandoffDecision. #35 only defines the type.
- */
-export type HandoffEvaluator = (
-  request: HandoffEvaluationRequest,
-) => Promise<HandoffDecision> | HandoffDecision;
+export type {
+  HandoffApprovalHandler,
+  HandoffApprovalRequest,
+  HandoffEvaluationRequest,
+  HandoffEvaluator,
+  HandoffExecutionOutcome,
+  HandoffExecutionRequest,
+  HandoffExecutor,
+  HandoffRuntimeOptions,
+} from "./handoff-execution.js";

@@ -17,6 +17,7 @@
     "test": "vitest run --config ../../vitest.config.ts --passWithNoTests"
   },
   "dependencies": {
+    "@likewater/agents": "workspace:*",
     "@likewater/core": "workspace:*",
     "@likewater/harness": "workspace:*",
     "@likewater/models": "workspace:*",

@@ -91,11 +91,21 @@ export function readTrace(filePath: string): TraceEvent[] {
 }
 
 export function traceCost(events: TraceEvent[]): number {
-  return sum(
+  const modelCost = sum(
     events
       .filter((e): e is Extract<TraceEvent, { type: "model.called" }> => e.type === "model.called")
       .map((e) => e.costUsd),
   );
+  // External handoff cost (when known) counts toward the parent task budget.
+  const handoffCost = sum(
+    events
+      .filter(
+        (e): e is Extract<TraceEvent, { type: "handoff.received" }> =>
+          e.type === "handoff.received",
+      )
+      .map((e) => (typeof e.costUsd === "number" ? e.costUsd : 0)),
+  );
+  return modelCost + handoffCost;
 }
 
 export function summarizeTrace(events: TraceEvent[]): string {

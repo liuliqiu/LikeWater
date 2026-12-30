@@ -689,6 +689,47 @@ likewater run --text "修复 hello.txt 的拼写" --acp "my-acp-agent" --json
 - **AgentScore**：`data/scores/agents.json`（`repoPaths().agentsScoresPath`）按 `(targetId, taskClass)` 查找；缺样本时用 `trust` 冷启动先验并标 `source: "cold-start"`，不把缺失当 0 分；#35 只定义 schema/加载/路由使用，回写由 #36/#37 完成。
 - **Runtime 接口**：`RuntimeDeps` 新增可选 `handoffExecutor?: HandoffExecutor` 与 `evaluateHandoff?: HandoffEvaluator`（类型定义，本 issue 不执行）。不注入时 Runtime 行为不变。
 
+## ACP 自动交接（issue #36）
+
+`@likewater/agents` 承载 ACP client、JSON-RPC framing 与 `AcpAgentTarget`（`packages/cli/src/acp-client.ts` 与 `packages/cli/src/acp.ts` 保留兼容重导出，手动 `delegate --acp` 行为不变）。自动交接默认关闭，需在根目录 `handoff.yaml` 显式开启并声明一个 `kind: acp` 且带 `command` 的目标：
+
+```yaml
+handoff:
+  enabled: true
+  policy:
+    maxHops: 2
+    cooldownMs: 30000
+  targets:
+    - id: external-acp
+      kind: acp
+      command: "my-acp-agent --flag" # 支持引号/路径拆分（splitAcpCommand）
+      cwd: "workspace" # 默认当前 run workspace；也支持显式目录
+      envAllowlist: ["PATH", "HOME"] # 默认最小环境；API key/密钥类变量永不透传
+      timeoutMs: 120000
+      maxPromptChars: 12000 # 发送给外部 agent 的 prompt 上限
+      capabilities: { tools: true, workspaceWrite: true, taskKinds: ["code-fix", "refactor"] }
+      costModel: { unit: "time", perSecondUsd: 0.001 } # token 单位 => costUnknown=true
+      permissions:
+        approvalPolicy: "ask" # none | ask | human-required | deny
+        tools: ["read_file", "edit_file", "write_file", "run_command"]
+        allowIrreversible: false
+```
+
+执行流（父 trace 独立可解释，通过 `handoffId` 关联证据）：
+
+1. Router 决策：`enabled: true` 时 `Pipeline` 调用 `routeTaskWithHandoff`。被选中的外部 ACP 目标在本地模型调用前进入交接（预检能力不匹配/显式 `--handoff-target`）；否则本地执行后 verifier 失败时由 `evaluateHandoff` 重新决策并进入交接。
+2. 生成 #34 方向化 `HandoffContract` + brief，写到 `runs/<traceId>/handoff/<handoffId>/contract.json`、`brief.md`，记录 `handoff.decided` / `handoff.sent`。brief 去除私有推理、脱敏密钥；外部 prompt 受 `maxPromptChars` 限制，完整 brief 仍在磁盘（不假设外部进程可读）。
+3. `AcpAgentTarget` 启动外部 ACP agent：`initialize`（校验 `protocolVersion === 1`、agent 能力满足任务的硬约束否则按 capability-mismatch 拒绝）→ `session/new { cwd, mcpServers: [] }` → `session/prompt`（brief）。采集 `agent_message_chunk` / `tool_call` / `tool_call_update` / `plan`（未知 update 忽略），写 `external-result.json` 证据。
+4. 权限映射：合同权限 ∩ 目标权限（任一方不允许即拒绝，合同不能扩权）。`session/request_permission` 仅在工具/动作被允许且审批策略允许时选 `allow_once`；`ask`/`human-required` 需要审批回调（CLI/TUI 可注入），无审批通道保守拒绝；不可逆动作要求双方 `allowIrreversible`。决定（`toolCallId`/`allowed`/`optionId`/`reason`）写入 `permissionDecisions` 与 trace。
+5. 回执与验收：写 `receipt.json` 并记录 `handoff.received`；随后在任务 workspace 运行任务自己的 verifier（staging 隔离）。`handoff.verified` 只在有 verifier 且通过时为成功；**外部 agent 的 `end_turn` 只是接收方自述，不等于验收通过**。无 verifier 标记 `unverified`，不自动当验证成功（保守失败/转人工）。verifier 失败记录 `handoff.failed`，按 `maxHops` / visited target / ping-pong 规则重决策到下一候选、restart-stronger 或 human；不会无限循环。
+6. 超时/取消/失败：`session/cancel` + 短暂宽限后终止子进程；回执 `cancelled`/`failed`。执行前按策略拍 workspace checkpoint（默认 `workspace-snapshot`），失败自动恢复（`--handoff-rollback none` 可关闭），不丢弃工作区改动。
+7. AgentScore 写回：`data/scores/agents.json` 按 `(targetId, taskClass)` 增量更新成功/返工/升级/首过/耗时/成本（`packages/meta/src/scoring.ts` 的 `recordAgentScore`）；`token` 成本模型或未返回成本的样本记 `costUnknown: true`，不伪造成 0，`data/scores/models.json` 不受影响。
+8. 报告扩展：`ExecutionReport.handoff`（可选）汇总 attempts/targets/verifiedPassed/verifiedFailed/unverified/costUsd/costUnknown，旧报告格式仍可解析。
+
+CLI：`likewater run --handoff-target <id>` 强制使用 `handoff.yaml` 中声明的 ACP 目标；`--no-handoff`（或 `LW_NO_HANDOFF=1`）关闭自动交接；`--handoff-rollback none|workspace-snapshot` 控制回滚策略。手动 `likewater delegate --acp ...` / `run --acp` 不走自动交接，输出与 `result.json` 形状不变。
+
+已知限制：外部 ACP agent 的 token 费用无法精确获取（`unit: token` 记 `costUnknown`）；无 verifier 的任务不会被自动宣称成功；非 git/无快照策略的工作区无法回滚会显式标记 `rollback.restored=false`；不继承外部 MCP 配置（`mcpServers: []`）；不做 agent 自动发现或 A2A（#37）。
+
 ## context_tool
 
 `context_tool` 是 Agent 侧的长对话上下文压缩与检索机制（`packages/core/src/context/`）。开启后，运行循环在每轮开始前检查上下文占用比例与剩余轮数：跨过 checkpoint（或在 `forceAt`/`hardAt` 阈值）时，把较早的完整 turn group 切块、去重、建簇并归档到 `<run>/context/`，同时把一段压缩后的 **Archived 蓝图** 注入回上下文窗口；模型需要早先细节时可调用 `context_query` 工具按 token 预算检索被压缩历史。注入的块带锚点并有 TTL（`injectTtlTurns`），过期后自动驱逐，原始消息与归档数据不受影响。

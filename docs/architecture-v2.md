@@ -247,6 +247,17 @@ interface AgentTarget {
 - **Runtime 接口（仅类型）**：`RuntimeDeps` 增加可选 `handoffExecutor?: HandoffExecutor` 与 `evaluateHandoff?: HandoffEvaluator`（接收 `HandoffContract` / `HandoffDecision`，返回 `HandoffReceipt` / `HandoffDecision`）。未注入时行为与旧版一致；#35 只用 test double 验证接口。
 - **Pipeline 接入**：`Pipeline` 在 `handoff.yaml` 启用时用 `routeTaskWithHandoff`（附 `loadAgentScores` 与初始 history），未启用/无文件时仍调用原 `routeTask`。
 
+
+### 5.5 ACP 自动交接（issue #36）
+
+- **包抽离**：新增 `@likewater/agents`（`packages/agents`）承载 ACP JSON-RPC framing、`AcpClient`、`splitAcpCommand`、`runAcpDelegate` 与 `AcpAgentTarget`；`packages/cli/src/acp-client.ts` / `acp.ts` 保留兼容重导出，ACP server 协议行为不变。依赖方向：`core` ← `agents` ← `meta`/`cli`，无 `meta → cli` 循环依赖。
+- **AcpAgentTarget**：实现 #35 `HandoffExecutor`。`initialize` 校验 `protocolVersion === 1` 与 agent 能力（不满足按 capability-mismatch 拒绝，不硬发任务）；`session/new` 使用任务 workspace 的 `cwd`（`cwd: "workspace"` 或显式目录），`mcpServers: []`；`session/prompt` 发送 #34 方向化 brief（私有推理剔除、密钥脱敏、`maxPromptChars` 限制，完整 brief 存 `runs/<traceId>/handoff/<handoffId>/brief.md`）；采集 `agent_message_chunk` / `tool_call(_update)`（保留 id/title/kind/status/diff/输出摘要）/`plan`，未知 update 忽略；写 `external-result.json` 证据。`session/cancel` + 宽限后终止子进程；`end_turn` 仅表示接收方自述，Runtime 仍运行任务 verifier。
+- **Runtime 闭环**（`packages/core/src/handoff-runtime.ts` + `runtime.ts`）：Router 决策进入交接时先记录 `handoff.decided`，生成/落盘 contract+brief，记录 `handoff.sent`，调用注入的 `handoffExecutor`；构造 `HandoffReceipt` 记录 `handoff.received`（含 `costUsd`/`costUnknown`/`latencyMs`/`permissionDecisions`）。有 verifier 时复用 staging 隔离在任务 workspace 验收，记录 `verification.result`（带 `handoffId`）与 `handoff.verified`；无 verifier 标记 `unverified` 不宣称验证成功。失败/超时/取消记录 `handoff.failed`，在 `maxHops`/visited/cooldown/预算内通过 `evaluateHandoff` 回退下一候选、`restart-stronger` 或 `human`，不形成 ping-pong。失败时按 checkpoint 恢复 workspace 并记录 `rollback`。
+- **权限**：合同权限 ∩ 目标权限（不扩权）；无审批通道且策略非 `none` 保守拒绝；不可逆动作需双方允许或人工回调；决策写入 trace/receipt。
+- **AgentScore**：`recordAgentScore` 按 `(targetId, taskClass)` 写 `data/scores/agents.json`（成功/返工/升级/首过/耗时/成本；未知成本样本不写 0 且不计入成本统计），不触碰 `models.json`。
+- **兼容**：`handoff.yaml` 未启用或未声明带 `command` 的 ACP 目标时不注入 executor/evaluator，现有运行与测试不变；手动 `delegate --acp` / `run --acp` 保持原有输出与 `result.json`。
+- **限制与 #37 复用**：不实现 A2A；`AcpAgentTarget` 与 `handoff-runtime.ts`（contract 构建、权限交集、验收、回滚、AgentScore 样本）可直接复用于 A2A target；外部 token 费用未知时保留 `costUnknown`。
+
 ## 6. 数据与知识库
 
 | 数据 | 位置 | 谁写 |

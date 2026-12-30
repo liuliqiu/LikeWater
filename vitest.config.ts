@@ -8,6 +8,7 @@ export default defineConfig({
   resolve: {
     alias: {
       "@likewater/core": pkg("core"),
+      "@likewater/agents": pkg("agents"),
       "@likewater/models": pkg("models"),
       "@likewater/harness": pkg("harness"),
       "@likewater/meta": pkg("meta"),

@@ -17,7 +17,12 @@ handoff:
   targets:
     - id: local-acp-example
       kind: acp
-      label: "External ACP agent"
+      label: "External ACP agent (example; uncomment command to enable)"
+      # command: "my-acp-agent --flag"   # supports quotes/paths (splitAcpCommand)
+      # cwd: "workspace"                 # default current run workspace; or explicit dir
+      # envAllowlist: ["PATH", "HOME"]   # minimal env; secrets are never propagated
+      # timeoutMs: 120000
+      # maxPromptChars: 12000            # prompt size cap; full brief saved to runs/.../handoff/
       capabilities:
         tools: true
         workspaceWrite: true
@@ -27,4 +32,6 @@ handoff:
         perSecondUsd: 0.001
       permissions:
         approvalPolicy: "ask"
+        tools: ["read_file", "edit_file", "write_file", "run_command"]
+        allowIrreversible: false
       trust: 0.6

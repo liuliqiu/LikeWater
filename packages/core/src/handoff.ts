@@ -232,6 +232,21 @@ export const HandoffReceiptSchema = z
     latencyMs: z.number().nonnegative().optional(),
     nextAction: HandoffNextActionSchema.optional(),
     error: z.string().optional(),
+    /** Permission decisions recorded during handoff execution (for replay). */
+    permissionDecisions: z
+      .array(
+        z.object({
+          toolCallId: z.string().optional(),
+          toolKind: z.string().optional(),
+          toolName: z.string().optional(),
+          allowed: z.boolean(),
+          optionId: z.string().optional(),
+          reason: z.string().optional(),
+        }),
+      )
+      .optional(),
+    /** Evidence file paths (e.g. external tool/diff/answer result JSON). */
+    evidenceRefs: z.array(z.string()).optional(),
   })
   .superRefine((receipt, ctx) => {
     if (receipt.costUnknown === true && receipt.costUsd !== undefined && receipt.costUsd !== 0) {

@@ -5,6 +5,7 @@ export * from "./custom-tools.js";
 export * from "./exec.js";
 export * from "./handoff.js";
 export * from "./handoff-decision.js";
+export * from "./handoff-runtime.js";
 export * from "./handoff-target.js";
 export * from "./isolation.js";
 export * from "./model.js";

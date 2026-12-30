@@ -1,7 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
+import { AcpAgentTarget } from "@likewater/agents";
 import {
+  type AgentTargetDescriptor,
   commandTimeoutMsFromEnv,
+  fallbackEstimate,
+  type HandoffExecutionRequest,
+  type HandoffPermissions,
+  type HandoffReceipt,
+  type HandoffRuntimeOptions,
+  type HandoffScoreSample,
   isolationModeFromEnv,
   loadContextConfig,
   loadCustomTools,
@@ -40,6 +48,7 @@ import { loadModelBlendedScores } from "./benchmarks.js";
 import { loadScoringConfig, type ScoringConfig } from "./config.js";
 import { Estimator, ruleEstimate } from "./estimator.js";
 import {
+  evaluateHandoffTriggers,
   type HandoffConfig,
   type HandoffHistoryState,
   loadAgentScores,
@@ -49,7 +58,7 @@ import {
 import { loadObservedLatency, refreshObservedLatency } from "./latency.js";
 import { Reporter } from "./reporter.js";
 import { routeTask } from "./router.js";
-import { loadCalibration, recomputeScores } from "./scoring.js";
+import { loadCalibration, recomputeScores, recordAgentScore } from "./scoring.js";
 
 export type AdapterStage = "estimate" | "execute" | "report";
 
@@ -72,6 +81,11 @@ export interface PipelineOptions {
   pricingOverridePath?: string;
   /** Optional local session search service override (tests / CLI reuse). */
   sessionSearch?: SessionSearchService;
+  /** Optional handoff config overrides (CLI --handoff-target / --no-handoff, tests). */
+  handoffEnabled?: boolean;
+  handoffTargetId?: string;
+  /** Optional explicit handoff config (tests / programmatic use). */
+  handoffConfig?: HandoffConfig;
 }
 
 export interface PipelineRunOptions extends Omit<RunTaskOptions, "rootDir" | "task" | "taskDir"> {
@@ -87,6 +101,8 @@ export interface PipelineRunOptions extends Omit<RunTaskOptions, "rootDir" | "ta
   sessionScopeMode?: "workspace" | "all";
   /** Explicit project label for session scope (CLI --project / task.project). */
   project?: string;
+  /** Rollback strategy override for automatic handoff (default workspace-snapshot). */
+  handoffRollbackStrategy?: "workspace-snapshot" | "git-worktree" | "restore-checkpoint" | "none";
 }
 
 export function loadTaskFile(taskPath: string): {
@@ -168,6 +184,8 @@ export class Pipeline {
   readonly sessionSearch?: SessionSearchService;
   /** Optional handoff config (default disabled: legacy routing unchanged). */
   readonly handoff: HandoffConfig;
+  /** CLI/test override: only allow this external target for automatic handoff. */
+  private readonly handoffTargetId?: string;
   private readonly adapterFactory?: AdapterFactory;
   private readonly solutionDirName: string;
   private readonly rng?: () => number;
@@ -179,7 +197,35 @@ export class Pipeline {
     this.env = options.env ?? process.env;
     this.fake = options.fake ?? isFakeModelEnv(this.env);
     this.scoring = loadScoringConfig(this.rootDir);
-    this.handoff = loadHandoffConfig(this.rootDir);
+    const loadedHandoff = options.handoffConfig ?? loadHandoffConfig(this.rootDir);
+    if (options.handoffTargetId) {
+      const declared = loadedHandoff.handoff.targets.find(
+        (target) => target.id === options.handoffTargetId,
+      );
+      if (!declared) {
+        throw new Error(
+          `--handoff-target "${options.handoffTargetId}" is not declared in handoff.yaml targets`,
+        );
+      }
+      if (declared.kind !== "acp") {
+        throw new Error(
+          `--handoff-target "${options.handoffTargetId}" is not an acp target (kind=${declared.kind})`,
+        );
+      }
+      if (!declared.command) {
+        throw new Error(`--handoff-target "${options.handoffTargetId}" has no command configured`);
+      }
+      loadedHandoff.handoff.targets = loadedHandoff.handoff.targets.filter(
+        (target) => target.kind !== "acp" || target.id === options.handoffTargetId,
+      );
+      loadedHandoff.handoff.enabled = true;
+    }
+    if (options.handoffEnabled !== undefined) {
+      // Explicit enable/disable override (CLI --no-handoff) wins over config.
+      loadedHandoff.handoff.enabled = options.handoffEnabled;
+    }
+    this.handoff = loadedHandoff;
+    this.handoffTargetId = options.handoffTargetId;
     const loadedModels = loadModelsConfigWithOverrides(
       path.join(this.rootDir, "models", "models.yaml"),
       {
@@ -351,6 +397,78 @@ export class Pipeline {
     return estimator.estimate({ task, taskDir });
   }
 
+  /** Resolve target descriptor from handoff.yaml targets. */
+  private handoffDescriptor(targetId: string): AgentTargetDescriptor | undefined {
+    return this.handoff.handoff.targets.find((target) => target.id === targetId);
+  }
+
+  /** Build the Runtime handoff options (only when enabled + ACP target configured). */
+  private handoffRuntimeOptions(options: PipelineRunOptions): HandoffRuntimeOptions | undefined {
+    if (!this.handoff.handoff.enabled) return undefined;
+    const allowedTargets = this.handoff.handoff.targets.filter((target) => {
+      if (target.kind !== "acp") return false;
+      if (this.handoffTargetId && target.id !== this.handoffTargetId) return false;
+      return Boolean(target.command && target.command.trim().length > 0);
+    });
+    if (allowedTargets.length === 0) return undefined;
+    const targetPermissions: Record<string, Partial<HandoffPermissions>> = {};
+    for (const target of allowedTargets) {
+      if (target.permissions) targetPermissions[target.id] = { ...target.permissions };
+    }
+    const policy = this.handoff.handoff.policy;
+    return {
+      rollbackStrategy: options.handoffRollbackStrategy ?? "workspace-snapshot",
+      restoreOnFailure: true,
+      maxHops: Math.max(0, policy.maxHops),
+      cooldownMs: policy.cooldownMs,
+      targetPermissions,
+      allowUnverifiedCompletion: false,
+      targetDescriptor: (targetId: string) => this.handoffDescriptor(targetId),
+    };
+  }
+
+  /** Build a HandoffExecutor that dispatches ACP targets from handoff.yaml. */
+  private handoffExecutor():
+    | ((request: HandoffExecutionRequest) => Promise<HandoffReceipt>)
+    | undefined {
+    if (!this.handoff.handoff.enabled) return undefined;
+    const acpTargets = new Map<string, AgentTargetDescriptor>();
+    for (const target of this.handoff.handoff.targets) {
+      if (target.kind === "acp" && target.command) acpTargets.set(target.id, target);
+    }
+    if (acpTargets.size === 0) return undefined;
+    if (this.handoffTargetId) {
+      for (const id of [...acpTargets.keys()]) {
+        if (id !== this.handoffTargetId) acpTargets.delete(id);
+      }
+      if (acpTargets.size === 0) return undefined;
+    }
+    return async (request: HandoffExecutionRequest): Promise<HandoffReceipt> => {
+      const targetId = request.decision.selected.targetId;
+      const descriptor = acpTargets.get(targetId);
+      if (!descriptor) {
+        return {
+          schemaVersion: 1,
+          handoffId: request.contract.handoffId,
+          receivedAt: new Date().toISOString(),
+          status: "failed",
+          error: `no configured ACP target for ${targetId}`,
+          nextAction: "escalate",
+          artifacts: [],
+          evidence: [],
+          costUnknown: true,
+        };
+      }
+      const acpTarget = new AcpAgentTarget({
+        descriptor,
+        env: this.env,
+        log: (line) => console.warn(line),
+      });
+      const result = await acpTarget.execute(request);
+      return result.receipt;
+    };
+  }
+
   async run(options: PipelineRunOptions): Promise<RunResult> {
     let resumedSession: SessionState | undefined;
     let task = options.task;
@@ -373,6 +491,39 @@ export class Pipeline {
     const resolvedTask = task;
     const resolvedTaskDir = taskDir;
     const executionAdapters = new Map<string, ModelAdapter>();
+    const handoffHistory: HandoffHistoryState = { hops: 0, visitedTargetIds: [] };
+    const runtimeHandoffOptions = this.handoffRuntimeOptions(options);
+    const handoffExecutor = this.handoffExecutor();
+    let lastEstimate: import("@likewater/core").TaskEstimate | undefined;
+    const evaluateHandoff = (
+      request: import("@likewater/core").HandoffEvaluationRequest,
+    ):
+      | import("@likewater/core").HandoffDecision
+      | Promise<import("@likewater/core").HandoffDecision> => {
+      const last = request.decision;
+      if (!last) throw new Error("evaluateHandoff requires a prior decision");
+      if (!this.handoff.handoff.enabled) return last;
+      const partition = this.modelAvailability();
+      if (partition.available.length === 0) return last;
+      const modelScores = loadModelBlendedScores(this.rootDir);
+      const harnesses = this.library.listSpecs();
+      const estimate = lastEstimate ?? fallbackEstimate(resolvedTask);
+      const decision = routeTaskWithHandoff({
+        task: resolvedTask,
+        estimate,
+        modelScores,
+        models: partition.available,
+        harnesses,
+        agentScores: loadAgentScores(this.rootDir),
+        config: this.handoff,
+        routerConfig: this.scoring.router,
+        env: this.env,
+        history: request.history ?? handoffHistory,
+        triggers: request.triggers ?? [],
+        handoffId: `ho-${resolvedTask.id}-${Date.now()}`,
+      });
+      return decision.handoff ?? last;
+    };
 
     const deps: RuntimeDeps = {
       estimate: async (ctx) => {
@@ -401,6 +552,7 @@ export class Pipeline {
         };
       },
       route: (ctx) => {
+        lastEstimate = ctx.estimate;
         const partition = this.requireAvailableModels();
         if (options.modelId) {
           const overrideError = this.explainUnavailableOverride(options.modelId, partition);
@@ -422,10 +574,36 @@ export class Pipeline {
         if (!this.handoff.handoff.enabled) {
           return routeTask(routeInput, this.scoring.router);
         }
-        const history: HandoffHistoryState = { hops: 0, visitedTargetIds: [] };
+        const internalRoute = routeTask(routeInput, this.scoring.router);
+        const triggers: import("@likewater/core").HandoffTrigger[] = this.handoffTargetId
+          ? [
+              {
+                code: "agent-requested",
+                detail: `automatic handoff explicitly requested via --handoff-target ${this.handoffTargetId}`,
+              },
+            ]
+          : evaluatePreflightHandoffTriggers({
+              task: ctx.task,
+              estimate: ctx.estimate,
+              policy: this.handoff.handoff.policy,
+              internal: {
+                targetId: `internal:${internalRoute.modelId}::${internalRoute.harnessId}`,
+                kind: "internal",
+                capabilities: {
+                  tools: ctx.estimate.neededCapabilities.includes("tools"),
+                  structuredOutput:
+                    ctx.estimate.neededCapabilities.includes("structured-output") ||
+                    ctx.estimate.neededCapabilities.includes("json_schema"),
+                  workspaceWrite: ctx.task.tools?.includes("write_file") === true,
+                },
+                permissions: { approvalPolicy: "ask" },
+                available: true,
+              },
+            });
         return routeTaskWithHandoff({
           ...routeInput,
-          history,
+          history: handoffHistory,
+          triggers,
           agentScores: loadAgentScores(this.rootDir),
           config: this.handoff,
           routerConfig: this.scoring.router,
@@ -477,6 +655,15 @@ export class Pipeline {
         });
         return reporter.report(ctx);
       },
+      ...(handoffExecutor ? { handoffExecutor } : {}),
+      ...(runtimeHandoffOptions
+        ? {
+            evaluateHandoff,
+            recordAgentScore: (sample: HandoffScoreSample) => {
+              recordAgentScore(this.rootDir, sample);
+            },
+          }
+        : {}),
     };
 
     const result = resumedSession
@@ -506,6 +693,7 @@ export class Pipeline {
             ...(options.project || task.project
               ? { project: options.project ?? task.project }
               : {}),
+            ...(runtimeHandoffOptions ? { handoff: runtimeHandoffOptions } : {}),
           },
           deps,
         )
@@ -541,6 +729,7 @@ export class Pipeline {
             ...(options.project || task.project
               ? { project: options.project ?? task.project }
               : {}),
+            ...(runtimeHandoffOptions ? { handoff: runtimeHandoffOptions } : {}),
           },
           deps,
         );
@@ -553,4 +742,41 @@ export class Pipeline {
     }
     return result;
   }
+}
+
+/**
+ * Preflight triggers for automatic handoff. Conservative: only hard capability
+ * mismatches of the local executor skip the local loop up front; budget/context
+ * thresholds are handled in-flight by the Runtime.
+ */
+function evaluatePreflightHandoffTriggers(input: {
+  task: TaskSpec;
+  estimate: import("@likewater/core").TaskEstimate;
+  policy: HandoffConfig["handoff"]["policy"];
+  internal: {
+    targetId: string;
+    kind: "internal";
+    capabilities: {
+      tools: boolean;
+      structuredOutput: boolean;
+      workspaceWrite: boolean;
+    };
+    permissions: { approvalPolicy: "ask" };
+    available: boolean;
+  };
+}): import("@likewater/core").HandoffTrigger[] {
+  const result = evaluateHandoffTriggers({
+    task: input.task,
+    estimate: input.estimate,
+    policy: input.policy,
+    current: input.internal,
+  });
+  return result.triggers.filter((trigger) =>
+    [
+      "preflight-tools-missing",
+      "preflight-capability-mismatch",
+      "preflight-risk",
+      "preflight-unavailable",
+    ].includes(trigger.code),
+  );
 }

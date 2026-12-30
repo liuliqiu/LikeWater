@@ -373,6 +373,17 @@ export const PartialResultSchema = z.object({
 });
 export type PartialResult = z.infer<typeof PartialResultSchema>;
 
+export const ReportHandoffSchema = z.object({
+  attempts: z.number().int().nonnegative(),
+  targets: z.array(z.string()),
+  verifiedPassed: z.number().int().nonnegative(),
+  verifiedFailed: z.number().int().nonnegative(),
+  unverified: z.number().int().nonnegative().optional(),
+  costUsd: z.number().nonnegative().optional(),
+  costUnknown: z.boolean().optional(),
+});
+export type ReportHandoff = z.infer<typeof ReportHandoffSchema>;
+
 export const ExecutionReportSchema = z.object({
   traceId: z.string(),
   taskId: z.string(),
@@ -408,6 +419,8 @@ export const ExecutionReportSchema = z.object({
   workspaceOrigin: WorkspaceOriginSchema.optional(),
   /** Git status/diff summary of the run workspace after execution (when available). */
   workspaceDiff: WorkspaceDiffSchema.optional(),
+  /** Optional handoff summary for runs that used automatic handoff (issue #36). */
+  handoff: ReportHandoffSchema.optional(),
 });
 export type ExecutionReport = z.infer<typeof ExecutionReportSchema>;
 
@@ -634,6 +647,22 @@ export const TraceEventSchema = z.discriminatedUnion("type", [
     receiptRef: z.string().optional(),
     artifactRefs: z.array(z.string()).optional(),
     evidenceRefs: z.array(z.string()).optional(),
+    costUsd: z.number().nonnegative().optional(),
+    costUnknown: z.boolean().optional(),
+    latencyMs: z.number().nonnegative().optional(),
+    targetId: z.string().optional(),
+    permissionDecisions: z
+      .array(
+        z.object({
+          toolCallId: z.string().optional(),
+          toolKind: z.string().optional(),
+          toolName: z.string().optional(),
+          allowed: z.boolean(),
+          optionId: z.string().optional(),
+          reason: z.string().optional(),
+        }),
+      )
+      .optional(),
   }),
   z.object({
     ...traceBase,
@@ -655,6 +684,15 @@ export const TraceEventSchema = z.discriminatedUnion("type", [
     handoffId: z.string().min(1),
     reason: z.string(),
     recoverable: z.boolean().optional(),
+    /** Rollback status for the failed handoff attempt (additive, optional). */
+    rollback: z
+      .object({
+        strategy: z.string(),
+        checkpointRef: z.string().optional(),
+        restored: z.boolean(),
+        error: z.string().optional(),
+      })
+      .optional(),
   }),
   z.object({
     ...traceBase,

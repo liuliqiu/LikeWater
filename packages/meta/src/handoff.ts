@@ -12,6 +12,7 @@ import {
   type HandoffCandidateEvaluation,
   type HandoffDecision,
   type HandoffFallback,
+  type HandoffHistoryState,
   type HandoffTargetRef,
   type HandoffTrigger,
   type HarnessSpec,
@@ -20,6 +21,9 @@ import {
   type TaskEstimate,
   type TaskSpec,
 } from "@likewater/core";
+
+export type { HandoffHistoryState } from "@likewater/core";
+
 import type { ModelConfig } from "@likewater/models";
 import YAML from "yaml";
 import { z } from "zod";
@@ -759,14 +763,6 @@ export function evaluateHandoffTriggers(
 // Handoff routing decision
 // ---------------------------------------------------------------------------
 
-export interface HandoffHistoryState {
-  hops: number;
-  visitedTargetIds: string[];
-  lastFailureTargetId?: string;
-  lastHandoffAtMs?: number;
-  spentHandoffUsd?: number;
-}
-
 export interface HandoffRouteContext {
   task: TaskSpec;
   estimate: TaskEstimate;
@@ -1470,4 +1466,28 @@ export function describeHandoffDecision(decision: HandoffDecision): string {
     )
     .join(", ");
   return `handoff action=${decision.action} selected=${decision.selected.targetId} candidates=[${cands}]`;
+}
+
+/** Look up a target descriptor from a loaded handoff config (optional helper for #36). */
+export function findHandoffTargetDescriptor(
+  config: HandoffConfig,
+  targetId: string,
+): AgentTargetDescriptor | undefined {
+  return config.handoff.targets.find((target) => target.id === targetId);
+}
+
+/**
+ * Target-level permissions map for the Runtime contract ∩ target intersection.
+ * Only declared targets contribute; generated internal/restart/human targets are
+ * handled by their own permissions in the descriptor (not passed here).
+ */
+export function handoffTargetPermissions(
+  config: HandoffConfig,
+): Record<string, Partial<import("@likewater/core").HandoffPermissions>> {
+  const map: Record<string, Partial<import("@likewater/core").HandoffPermissions>> = {};
+  for (const target of config.handoff.targets) {
+    if (!target.permissions) continue;
+    map[target.id] = { ...target.permissions };
+  }
+  return map;
 }

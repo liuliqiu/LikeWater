@@ -240,6 +240,8 @@ const VALUE_FLAGS = new Set([
   "acp",
   "acp-timeout-ms",
   "workspace-mode",
+  "handoff-target",
+  "handoff-rollback",
 ]);
 
 const _BOOLEAN_ONLY_FLAGS = new Set([
@@ -371,11 +373,24 @@ function createPipeline(parsed: ParsedArgs, extraFake = false): Pipeline {
   });
   const fakeEnv = ["1", "true", "yes"].includes((env.LW_FAKE_MODEL ?? "").trim().toLowerCase());
   const pricingOverridePath = flagString(parsed, "pricing-override");
+  const handoffTargetId = flagString(parsed, "handoff-target");
+  const noHandoff = flagBool(parsed, "no-handoff") || envFlagEnabled("LW_NO_HANDOFF");
+  const handoffRollback = flagString(parsed, "handoff-rollback");
+  if (
+    handoffRollback !== undefined &&
+    !["workspace-snapshot", "git-worktree", "restore-checkpoint", "none"].includes(handoffRollback)
+  ) {
+    throw new Error(
+      `Invalid --handoff-rollback: ${handoffRollback} (expected workspace-snapshot|git-worktree|restore-checkpoint|none)`,
+    );
+  }
   return new Pipeline({
     rootDir,
     env,
     fake: extraFake || fakeEnv,
     ...(pricingOverridePath ? { pricingOverridePath } : {}),
+    ...(handoffTargetId ? { handoffTargetId } : {}),
+    ...(noHandoff ? { handoffEnabled: false } : {}),
   });
 }
 
@@ -837,6 +852,15 @@ async function cmdRun(
       isolationMode: isolationFlag,
       commandTimeoutMs,
       recompute: !flagBool(parsed, "no-score"),
+      ...(flagString(parsed, "handoff-rollback")
+        ? {
+            handoffRollbackStrategy: flagString(parsed, "handoff-rollback") as
+              | "workspace-snapshot"
+              | "git-worktree"
+              | "restore-checkpoint"
+              | "none",
+          }
+        : {}),
       ...(flagString(parsed, "project") ? { project: flagString(parsed, "project") } : {}),
       ...(parseSessionSearchScopeFlag(parsed)
         ? { sessionScopeMode: parseSessionSearchScopeFlag(parsed) }
@@ -2060,6 +2084,13 @@ Usage:
                                          worktree: detached git worktree of the fixture
                                          (dirty source snapshotted, source untouched);
                                          in-place: edit the target workspace directly.
+  likewater run ... --handoff-target <id> [--handoff-rollback none|workspace-snapshot]
+                                         Automatic ACP handoff (issue #36) requires handoff.yaml
+                                         handoff.enabled=true plus a kind: acp target with command.
+                                         Overrides: --handoff-target <id> forces that ACP target
+                                         (implies enabled), --no-handoff disables automatic
+                                         handoff for this run. Failed handoffs can be rolled back
+                                         to a workspace checkpoint (default workspace-snapshot).
   likewater run ... --bg                 Run in the background (prints session id)
   likewater ps                           List background/recent sessions
   likewater status <id>                  Show background session status/result

@@ -1,7 +1,11 @@
 import fs from "node:fs";
 import {
+  type AgentScoreEntry,
+  type AgentScoresFile,
+  AgentScoresFileSchema,
   type ExecutionReport,
   ExecutionReportSchema,
+  type HandoffScoreSample,
   mean,
   nowIso,
   p95,
@@ -11,6 +15,7 @@ import {
   round,
   safeDivide,
   writeJsonFile,
+  writeJsonFileAtomic,
 } from "@likewater/core";
 import { loadPublicBenchmarks, type StaticScore } from "./benchmarks.js";
 import { loadScoringConfig } from "./config.js";
@@ -257,3 +262,118 @@ export function calibrationNote(calibration: CalibrationFile | undefined, kind: 
 }
 
 export { loadReports };
+
+// ---------------------------------------------------------------------------
+// AgentScore write-back (issue #36)
+// ---------------------------------------------------------------------------
+
+const MAX_LATENCY_SAMPLES = 50;
+
+function clampRate(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(1, round(value, 4)));
+}
+
+/**
+ * Update one (targetId, taskClass) AgentScore entry with a handoff outcome.
+ * Unknown external cost is never written as a definite 0: only known-cost
+ * samples contribute to `costPerSuccessUsd` / `totalCostUsd`, and the sample
+ * count remains separate from `knownCostSamples`. Pure function (returns a new
+ * entries array) so callers can persist atomically.
+ */
+export function updateAgentScoreEntries(
+  entries: AgentScoreEntry[],
+  sample: HandoffScoreSample,
+  updatedAt = nowIso(),
+): AgentScoreEntry[] {
+  const index = entries.findIndex(
+    (entry) => entry.targetId === sample.targetId && entry.taskClass === sample.taskClass,
+  );
+  const existing = index >= 0 ? entries[index]! : undefined;
+  const priorSamples = existing?.samples ?? 0;
+  const samples = priorSamples + 1;
+  const priorSuccess =
+    existing?.successCount ?? Math.round((existing?.successRate ?? 0) * priorSamples);
+  const successCount = priorSuccess + (sample.success ? 1 : 0);
+  const priorRework =
+    existing?.reworkCount ?? Math.round((existing?.reworkRate ?? 0) * priorSamples);
+  const reworkCount = priorRework + (sample.rework ? 1 : 0);
+  const priorEscalation =
+    existing?.escalationCount ?? Math.round((existing?.escalationRate ?? 0) * priorSamples);
+  const escalationCount = priorEscalation + (sample.escalation ? 1 : 0);
+  const priorFirstPass =
+    existing?.firstPassCount ?? Math.round((existing?.firstPassRate ?? 0) * priorSamples);
+  const firstPassCount = priorFirstPass + (sample.firstPass ? 1 : 0);
+  const priorLatencyTotal =
+    existing?.totalLatencyMs ?? (existing?.p95LatencyMs ?? 0) * priorSamples;
+  const totalLatencyMs = round(priorLatencyTotal + sample.latencyMs, 2);
+  const latencySamples = [...(existing?.latencySamples ?? []), sample.latencyMs].slice(
+    -MAX_LATENCY_SAMPLES,
+  );
+  const priorKnownCostSamples =
+    existing?.knownCostSamples ?? (existing?.totalCostUsd !== undefined ? priorSamples : 0);
+  const priorTotalCost = existing?.totalCostUsd ?? 0;
+  const costKnown = !sample.costUnknown && typeof sample.costUsd === "number";
+  const knownCostSamples = priorKnownCostSamples + (costKnown ? 1 : 0);
+  const totalCostUsd = round(priorTotalCost + (costKnown ? sample.costUsd! : 0), 6);
+  const costPerSuccessKnown =
+    knownCostSamples > 0 && successCount > 0 ? round(totalCostUsd / successCount, 6) : undefined;
+
+  const updated: AgentScoreEntry = {
+    targetId: sample.targetId,
+    taskClass: sample.taskClass,
+    samples,
+    successRate: clampRate(successCount / samples),
+    firstPassRate: clampRate(firstPassCount / samples),
+    reworkRate: clampRate(reworkCount / samples),
+    escalationRate: clampRate(escalationCount / samples),
+    ...(costPerSuccessKnown !== undefined ? { costPerSuccessUsd: costPerSuccessKnown } : {}),
+    ...(latencySamples.length > 0 ? { p95LatencyMs: round(p95(latencySamples), 2) } : {}),
+    ...(existing?.trust !== undefined ? { trust: existing.trust } : {}),
+    source: "measured",
+    updatedAt,
+    successCount,
+    reworkCount,
+    escalationCount,
+    firstPassCount,
+    totalLatencyMs,
+    ...(knownCostSamples > 0 ? { totalCostUsd } : {}),
+    knownCostSamples,
+    latencySamples,
+  };
+  if (index >= 0) {
+    const next = [...entries];
+    next[index] = updated;
+    return next;
+  }
+  return [...entries, updated];
+}
+
+/**
+ * Persist an AgentScore sample to data/scores/agents.json. Merges with the
+ * existing file (read-modify-write) so concurrent task classes are preserved
+ * and model scores (data/scores/models.json) are never touched.
+ */
+export function recordAgentScore(
+  rootDir: string,
+  sample: HandoffScoreSample,
+  options: { generatedAt?: string } = {},
+): AgentScoresFile {
+  const filePath = repoPaths(rootDir).agentsScoresPath;
+  let existing: AgentScoresFile = { entries: [] };
+  if (fs.existsSync(filePath)) {
+    try {
+      const parsed = AgentScoresFileSchema.safeParse(JSON.parse(fs.readFileSync(filePath, "utf8")));
+      if (parsed.success) existing = parsed.data;
+    } catch {
+      // Corrupt file: start fresh rather than crash the run.
+    }
+  }
+  const updatedAt = options.generatedAt ?? nowIso();
+  const file: AgentScoresFile = {
+    generatedAt: updatedAt,
+    entries: updateAgentScoreEntries(existing.entries, sample, updatedAt),
+  };
+  writeJsonFileAtomic(filePath, file);
+  return file;
+}
