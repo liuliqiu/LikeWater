@@ -256,7 +256,23 @@ interface AgentTarget {
 - **权限**：合同权限 ∩ 目标权限（不扩权）；无审批通道且策略非 `none` 保守拒绝；不可逆动作需双方允许或人工回调；决策写入 trace/receipt。
 - **AgentScore**：`recordAgentScore` 按 `(targetId, taskClass)` 写 `data/scores/agents.json`（成功/返工/升级/首过/耗时/成本；未知成本样本不写 0 且不计入成本统计），不触碰 `models.json`。
 - **兼容**：`handoff.yaml` 未启用或未声明带 `command` 的 ACP 目标时不注入 executor/evaluator，现有运行与测试不变；手动 `delegate --acp` / `run --acp` 保持原有输出与 `result.json`。
-- **限制与 #37 复用**：不实现 A2A；`AcpAgentTarget` 与 `handoff-runtime.ts`（contract 构建、权限交集、验收、回滚、AgentScore 样本）可直接复用于 A2A target；外部 token 费用未知时保留 `costUnknown`。
+- **限制与 #37 复用**：`AcpAgentTarget` 与 `handoff-runtime.ts`（contract 构建、权限交集、验收、回滚、AgentScore 样本）可直接复用于 A2A target；外部 token 费用未知时保留 `costUnknown`。
+
+### 5.6 A2A v1.0 远程 AgentTarget 客户端（issue #37）
+
+`@likewater/agents` 新增 `packages/agents/src/a2a/`（`card.ts`、`client.ts`、`auth.ts`、`mapping.ts`、`artifact.ts`、`types.ts`、`index.ts`），实现 #35 的 `HandoffExecutor`，让 Router 把任务交接给远程 A2A agent。**只做客户端**（不做 A2A server）。
+
+- **支持矩阵**：A2A v1.0；仅 **JSONRPC** 绑定（gRPC / HTTP+JSON 不实现，若 Agent Card 无兼容接口则 target 不可用）；安全：`none` / `bearer` / `api-key`（凭据仅从 env 读取，不落 YAML/trace/日志/错误，日志与收据脱敏 `Authorization`/Bearer/密钥值）；**未实现**：OAuth/PKCE、mTLS、Agent Card JWS 签名、多租户、push notifications（不使用 Create/Get/List/DeleteTaskPushNotificationConfig，用流式/订阅/轮询替代）。Agent Card 声明必需但 LikeWater 不支持的 extension 或安全方案 → 明确拒绝，不降级。
+- **配置**（`handoff.yaml`，`kind: a2a`）：`agentCardUrl`（完整 URL 或 base URL → `/.well-known/agent-card.json`；仅 http/https，`http://` 仅允许 `127.0.0.1`/`localhost` 且需 `allowInsecureLocalhost: true`）、`auth`、`timeoutMs`、`pollIntervalMs`、`stream`、`cardCacheTtlMs`、`maxArtifactBytes`、`allowedArtifactHosts`、`materializeArtifacts`、`capabilities`、`costModel`。配置加载时校验 `agentCardUrl` 必填与 scheme；缺失 auth env 或非法 URL 使 target 不可用并给出原因（`checkTargetAvailability`），不阻塞其他 target。
+- **发现与接口选择**：`discoverAgentCard` 拉取并缓存 Card（TTL，可强制刷新；401/403 刷新一次后报鉴权错误），解析 v1.0 `supportedInterfaces`，只选 `protocolBinding === "JSONRPC"` 且 `protocolVersion` 与 1.0 兼容的接口；请求带 `A2A-Version: 1.0` 头。使用 v1.0 形状：`ROLE_USER`/`ROLE_AGENT`、统一 `Part`（text/data/url/raw）、`TASK_STATE_*` 枚举（不使用 v0.3 旧字段）。
+- **协议操作**（`A2AClient`，JSON-RPC 方法 `SendMessage` / `SendStreamingMessage` / `GetTask` / `CancelTask` / `SubscribeToTask`）：优先 `SendStreamingMessage`（SSE，解析 `statusUpdate`/`artifactUpdate`）；Card 不支持 streaming 时 `SendMessage(returnImmediately)` + `GetTask` 退避轮询；任务非终态时先 `SubscribeToTask`（不支持则回退轮询）。超时/调用方 abort 时用已创建的 `taskId` 尝试 `CancelTask` 并 `GetTask` 确认终态，**不重复发新 message 建任务**；仅对明确可重试错误（UNAVAILABLE/429/502/503/网络）有限重试且复用同一 `messageId`。
+- **状态映射**：`TASK_STATE_COMPLETED` → `completed`（仍须本地验收）；`FAILED`/`REJECTED` → `failed`；`CANCELED` → `cancelled`；`INPUT_REQUIRED` → `needs-input`（`nextAction: human`，不自动猜测回复）；`AUTH_REQUIRED` → `needs-auth`（不自动重试/不绕过）；`SUBMITTED`/`WORKING` 非终态。错误按 JSON-RPC/google.rpc `reason` 映射可读文本（如 `TASK_NOT_FOUND`、`UNSUPPORTED_OPERATION`），区分 `auth` / `http` / `protocol` / `rpc` / `timeout` / `cancelled`。
+- **HandoffContract ↔ A2A**：`buildHandoffMessage` 生成 `messageId: lw-handoff-<handoffId>`、`contextId`、文本 part（方向化 brief 摘要，`maxPromptChars`/上限截断）与 data part（`mediaType: application/json`，版本化扩展 URI **`urn:likewater:handoff:v1`**，含脱敏/去绝对路径/截断证据的 contract 与 refs）。不发送完整历史、私有推理/CoT、猜测、密钥/env、未脱敏绝对路径；`historyLength: 0`。回收 `Task`/`Message` 后若状态消息回显扩展 `urn:likewater:handoff:v1` 则 `contractEcho: true`；未回显则按标准 Task/Artifact 降级映射并记录 `contractEcho=false` 证据。
+- **artifact 安全落地**：仅写入 `runs/<traceId>/handoff/<handoffId>/artifacts/`；拒绝 `..`/绝对路径/控制字符文件名，单文件 `maxArtifactBytes` 与总量（4×）上限；远程 URL 仅 http/https 且主机需在 `allowedArtifactHosts`；不自动执行不可信文件；`workspaceWrite` 为真时按安全文件名复制到 workspace 供本地 verifier 使用。
+- **验收与 AgentScore**：`TASK_STATE_COMPLETED` 只是接收方自述；Runtime 复用 #36 的 staging 隔离验收，有 verifier 且证据落地则运行并记录 `handoff.verified`；无 verifier 标 `unverified`（不自动成功、不宣称验证通过）。失败/超时/取消/needs-input/needs-auth 计入 AgentScore（`(targetId, taskClass)`），cost 按 `costModel`（`token` 单位记录 `costUnknown` 而非 0），写入 `data/scores/agents.json`，不触碰 `models.json`。与 #35 `maxHops`/cooldown/visitedTargets/预算/回滚一致，A2A 失败后可按策略回退本地/ACP/restart/human。
+- **Pipeline 接线**：`Pipeline` 的 `--handoff-target` 接受 `acp`/`a2a`；`handoffExecutor` 按目标 kind 分派 `AcpAgentTarget` / `A2AAgentTarget`；`handoffRuntimeOptions` 同时识别 `kind: a2a` 目标。
+- **测试**：`packages/agents/test/a2a-mock-server.ts`（Node `node:http` 本地 mock，仅 127.0.0.1）覆盖 Agent Card、JSON-RPC 五个方法、SSE、可注入 401/不支持版本/缺 extension/INPUT_REQUIRED/AUTH_REQUIRED/超时/取消/artifact 安全；`a2a-target.test.ts` 与 `packages/meta/test/a2a-handoff.test.ts` 覆盖发现/缓存/接口选择、鉴权脱敏、同步/异步/流式/订阅/轮询、状态映射、扩展往返、artifact 安全、验收与 AgentScore 写回。无真实外网依赖。
+- **已知限制**：不支持 gRPC/HTTP+JSON、push notifications、OAuth/PKCE、mTLS、Agent Card 签名、多租户；不做 agent 市场/自动发现、不做支付协议（AP2/x402）、不做多 agent 并行编排；未与官方 A2A SDK 做在线互操作（仅按 v1.0 规范 + 本地 mock 验证，互操作 smoke 可后续手动执行）；TLS 证书校验使用 Node 默认（不提供跳过校验选项）。
 
 ## 6. 数据与知识库
 

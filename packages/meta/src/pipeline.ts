@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { AcpAgentTarget } from "@likewater/agents";
+import { A2AAgentTarget, AcpAgentTarget } from "@likewater/agents";
 import {
   type AgentTargetDescriptor,
   commandTimeoutMsFromEnv,
@@ -207,16 +207,22 @@ export class Pipeline {
           `--handoff-target "${options.handoffTargetId}" is not declared in handoff.yaml targets`,
         );
       }
-      if (declared.kind !== "acp") {
+      if (declared.kind !== "acp" && declared.kind !== "a2a") {
         throw new Error(
-          `--handoff-target "${options.handoffTargetId}" is not an acp target (kind=${declared.kind})`,
+          `--handoff-target "${options.handoffTargetId}" is not an external target (kind=${declared.kind}; expected acp or a2a)`,
         );
       }
-      if (!declared.command) {
+      if (declared.kind === "acp" && !declared.command) {
         throw new Error(`--handoff-target "${options.handoffTargetId}" has no command configured`);
       }
+      if (declared.kind === "a2a" && !declared.agentCardUrl) {
+        throw new Error(
+          `--handoff-target "${options.handoffTargetId}" has no agentCardUrl configured`,
+        );
+      }
       loadedHandoff.handoff.targets = loadedHandoff.handoff.targets.filter(
-        (target) => target.kind !== "acp" || target.id === options.handoffTargetId,
+        (target) =>
+          (target.kind !== "acp" && target.kind !== "a2a") || target.id === options.handoffTargetId,
       );
       loadedHandoff.handoff.enabled = true;
     }
@@ -402,13 +408,16 @@ export class Pipeline {
     return this.handoff.handoff.targets.find((target) => target.id === targetId);
   }
 
-  /** Build the Runtime handoff options (only when enabled + ACP target configured). */
+  /** Build the Runtime handoff options (only when enabled + external target configured). */
   private handoffRuntimeOptions(options: PipelineRunOptions): HandoffRuntimeOptions | undefined {
     if (!this.handoff.handoff.enabled) return undefined;
     const allowedTargets = this.handoff.handoff.targets.filter((target) => {
-      if (target.kind !== "acp") return false;
       if (this.handoffTargetId && target.id !== this.handoffTargetId) return false;
-      return Boolean(target.command && target.command.trim().length > 0);
+      if (target.kind === "acp") return Boolean(target.command && target.command.trim().length > 0);
+      if (target.kind === "a2a") {
+        return Boolean(target.agentCardUrl && target.agentCardUrl.trim().length > 0);
+      }
+      return false;
     });
     if (allowedTargets.length === 0) return undefined;
     const targetPermissions: Record<string, Partial<HandoffPermissions>> = {};
@@ -427,37 +436,47 @@ export class Pipeline {
     };
   }
 
-  /** Build a HandoffExecutor that dispatches ACP targets from handoff.yaml. */
+  /** Build a HandoffExecutor that dispatches ACP/A2A targets from handoff.yaml. */
   private handoffExecutor():
     | ((request: HandoffExecutionRequest) => Promise<HandoffReceipt>)
     | undefined {
     if (!this.handoff.handoff.enabled) return undefined;
-    const acpTargets = new Map<string, AgentTargetDescriptor>();
+    const externalTargets = new Map<string, AgentTargetDescriptor>();
     for (const target of this.handoff.handoff.targets) {
-      if (target.kind === "acp" && target.command) acpTargets.set(target.id, target);
+      if (target.kind === "acp" && target.command) externalTargets.set(target.id, target);
+      if (target.kind === "a2a" && target.agentCardUrl) externalTargets.set(target.id, target);
     }
-    if (acpTargets.size === 0) return undefined;
+    if (externalTargets.size === 0) return undefined;
     if (this.handoffTargetId) {
-      for (const id of [...acpTargets.keys()]) {
-        if (id !== this.handoffTargetId) acpTargets.delete(id);
+      for (const id of [...externalTargets.keys()]) {
+        if (id !== this.handoffTargetId) externalTargets.delete(id);
       }
-      if (acpTargets.size === 0) return undefined;
+      if (externalTargets.size === 0) return undefined;
     }
     return async (request: HandoffExecutionRequest): Promise<HandoffReceipt> => {
       const targetId = request.decision.selected.targetId;
-      const descriptor = acpTargets.get(targetId);
+      const descriptor = externalTargets.get(targetId);
       if (!descriptor) {
         return {
           schemaVersion: 1,
           handoffId: request.contract.handoffId,
           receivedAt: new Date().toISOString(),
           status: "failed",
-          error: `no configured ACP target for ${targetId}`,
+          error: `no configured external target for ${targetId}`,
           nextAction: "escalate",
           artifacts: [],
           evidence: [],
           costUnknown: true,
         };
+      }
+      if (descriptor.kind === "a2a") {
+        const a2aTarget = new A2AAgentTarget({
+          descriptor,
+          env: this.env,
+          log: (line) => console.warn(line),
+        });
+        const result = await a2aTarget.execute(request);
+        return result.receipt;
       }
       const acpTarget = new AcpAgentTarget({
         descriptor,

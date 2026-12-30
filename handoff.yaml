@@ -35,3 +35,44 @@ handoff:
         tools: ["read_file", "edit_file", "write_file", "run_command"]
         allowIrreversible: false
       trust: 0.6
+
+    # -----------------------------------------------------------------------
+    # A2A v1.0 remote AgentTarget (issue #37). Client only: LikeWater delegates
+    # a handoff to a remote A2A agent over the JSON-RPC binding.
+    # Supported: Agent Card discovery/interface selection (JSONRPC + A2A 1.0),
+    # SendMessage / SendStreamingMessage (SSE) / GetTask / CancelTask /
+    # SubscribeToTask, static auth (none | bearer | api-key) from env only,
+    # versioned handoff extension (urn:likewater:handoff:v1), safe artifact
+    # landing. NOT supported yet: gRPC / HTTP+JSON bindings, push
+    # notifications, OAuth/PKCE, mTLS, Agent Card JWS signatures, multi-tenant.
+    # Missing auth env vars or unsafe URLs mark the target unavailable.
+    # -----------------------------------------------------------------------
+    - id: remote-a2a-example
+      kind: a2a
+      label: "Remote A2A agent (example; replace agentCardUrl and set env)"
+      # Full Agent Card URL OR a base URL (resolved to /.well-known/agent-card.json).
+      agentCardUrl: "https://agent.example/.well-known/agent-card.json"
+      # Plain http is ONLY allowed for localhost/127.0.0.1 and only when
+      # allowInsecureLocalhost: true is set (tests/dev). Never for remote hosts.
+      # allowInsecureLocalhost: true
+      auth:
+        type: "bearer" # none | bearer | api-key (credentials from env only)
+        tokenEnv: "A2A_TOKEN"
+        # type: "api-key"
+        # headerName: "X-API-Key"
+        # apiKeyEnv: "A2A_API_KEY"
+      timeoutMs: 300000 # total handoff timeout (streams/polling respect it)
+      pollIntervalMs: 1000 # GetTask poll interval when streaming is unavailable
+      stream: true # prefer SendStreamingMessage (SSE) when card advertises streaming
+      cardCacheTtlMs: 300000 # Agent Card cache TTL (refreshed on expiry/401)
+      maxArtifactBytes: 1048576 # per landed artifact cap (total = 4x)
+      # Remote artifact URL downloads are only allowed for these hosts (empty = none):
+      # allowedArtifactHosts: ["agent.example"]
+      # materializeArtifacts: true # copy landed artifacts into workspace when workspaceWrite=true
+      capabilities:
+        tools: true
+        workspaceWrite: false
+        taskKinds: ["research", "data-extract"]
+      costModel:
+        unit: "call"
+        fixedUsd: 0.02 # token-based cost is recorded as costUnknown (never 0)

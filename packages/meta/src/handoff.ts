@@ -24,6 +24,7 @@ import {
 
 export type { HandoffHistoryState } from "@likewater/core";
 
+import { validateAgentCardUrl } from "@likewater/agents";
 import type { ModelConfig } from "@likewater/models";
 import YAML from "yaml";
 import { z } from "zod";
@@ -179,6 +180,23 @@ export function parseHandoffConfig(raw: unknown, source = "config"): HandoffConf
       throw new Error(
         `Invalid handoff config (${source}): target "${target.id}" has kind "${target.kind}" which is generated from models/harnesses and cannot be declared manually`,
       );
+    }
+    if (target.kind === "a2a") {
+      if (!target.agentCardUrl) {
+        throw new Error(
+          `Invalid handoff config (${source}): a2a target "${target.id}" requires agentCardUrl`,
+        );
+      }
+      const urlCheck = validateAgentCardUrl(target.agentCardUrl, {
+        ...(target.allowInsecureLocalhost !== undefined
+          ? { allowInsecureLocalhost: target.allowInsecureLocalhost }
+          : {}),
+      });
+      if (!urlCheck.ok) {
+        throw new Error(
+          `Invalid handoff config (${source}): a2a target "${target.id}" ${urlCheck.reason}`,
+        );
+      }
     }
   }
   if (section.fallbackTargetId) {
@@ -425,6 +443,7 @@ export function checkTargetAvailability(
   const requirements = target.requirements;
   const missingEnv: string[] = [];
   let missingCommand: string | undefined;
+  const extraReasons: string[] = [];
   if (requirements?.env) {
     for (const key of requirements.env) {
       if (!env[key]?.trim()) missingEnv.push(key);
@@ -434,12 +453,33 @@ export function checkTargetAvailability(
     const exists = commandExists ?? defaultCommandExists(env);
     if (!exists(requirements.command)) missingCommand = requirements.command;
   }
-  if (missingEnv.length === 0 && !missingCommand) {
+  if (target.kind === "a2a") {
+    // Local (no-network) static checks for A2A targets: card URL safety + auth env.
+    // Missing agentCardUrl is rejected at config load (parseHandoffConfig) and
+    // at execution preflight; descriptors built programmatically keep parsing.
+    if (target.agentCardUrl?.trim()) {
+      const urlCheck = validateAgentCardUrl(target.agentCardUrl, {
+        ...(target.allowInsecureLocalhost !== undefined
+          ? { allowInsecureLocalhost: target.allowInsecureLocalhost }
+          : {}),
+      });
+      if (!urlCheck.ok) extraReasons.push(urlCheck.reason);
+    }
+    const auth = target.auth;
+    if (auth?.type === "bearer" && !env[auth.tokenEnv]?.trim()) {
+      missingEnv.push(auth.tokenEnv);
+    }
+    if (auth?.type === "api-key" && !env[auth.apiKeyEnv]?.trim()) {
+      missingEnv.push(auth.apiKeyEnv);
+    }
+  }
+  if (missingEnv.length === 0 && !missingCommand && extraReasons.length === 0) {
     return { available: true, missingEnv: [] };
   }
   const parts: string[] = [];
   if (missingEnv.length > 0) parts.push(`missing env ${missingEnv.join(", ")}`);
   if (missingCommand) parts.push(`missing command ${missingCommand}`);
+  parts.push(...extraReasons);
   return {
     available: false,
     missingEnv,

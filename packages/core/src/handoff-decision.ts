@@ -117,6 +117,39 @@ export const AgentTargetDescriptorSchema = z.object({
   timeoutMs: z.number().int().positive().optional(),
   /** Max chars of the brief sent in session/prompt (full brief stays on disk). */
   maxPromptChars: z.number().int().positive().optional(),
+  // -------------------------------------------------------------------------
+  // External A2A target configuration (issue #37). Optional so ACP/internal
+  // descriptors keep parsing unchanged; an A2A target without `agentCardUrl`
+  // is rejected by handoff config validation and reported unavailable.
+  // -------------------------------------------------------------------------
+  /** Agent Card URL (full URL or base URL -> /.well-known/agent-card.json). */
+  agentCardUrl: z.string().min(1).optional(),
+  /** Static credential injection (resolved from env only; never stored in YAML). */
+  auth: z
+    .discriminatedUnion("type", [
+      z.object({ type: z.literal("none") }),
+      z.object({ type: z.literal("bearer"), tokenEnv: z.string().min(1) }),
+      z.object({
+        type: z.literal("api-key"),
+        apiKeyEnv: z.string().min(1),
+        headerName: z.string().min(1).optional(),
+      }),
+    ])
+    .optional(),
+  /** GetTask polling interval in ms (default 1000). */
+  pollIntervalMs: z.number().int().positive().optional(),
+  /** Prefer SendStreamingMessage when the Agent Card advertises streaming (default true). */
+  stream: z.boolean().optional(),
+  /** Max bytes per landed artifact (default 1048576). */
+  maxArtifactBytes: z.number().int().positive().optional(),
+  /** Host allowlist for remote artifact URL downloads (empty = no downloads). */
+  allowedArtifactHosts: z.array(z.string().min(1)).optional(),
+  /** Agent Card cache TTL in ms (default 300000). */
+  cardCacheTtlMs: z.number().int().positive().optional(),
+  /** Explicitly allow plain http:// for localhost/127.0.0.1 (tests/dev only; default false). */
+  allowInsecureLocalhost: z.boolean().optional(),
+  /** Copy landed artifacts into the run workspace when the target can write (default true). */
+  materializeArtifacts: z.boolean().optional(),
 });
 export type AgentTargetDescriptor = z.infer<typeof AgentTargetDescriptorSchema>;
 export type AgentTargetDescriptorInput = z.input<typeof AgentTargetDescriptorSchema>;

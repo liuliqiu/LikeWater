@@ -2085,12 +2085,15 @@ Usage:
                                          (dirty source snapshotted, source untouched);
                                          in-place: edit the target workspace directly.
   likewater run ... --handoff-target <id> [--handoff-rollback none|workspace-snapshot]
-                                         Automatic ACP handoff (issue #36) requires handoff.yaml
-                                         handoff.enabled=true plus a kind: acp target with command.
-                                         Overrides: --handoff-target <id> forces that ACP target
+                                         Automatic handoff (issues #36/#37) requires handoff.yaml
+                                         handoff.enabled=true plus a kind: acp target (with command)
+                                         or kind: a2a target (with agentCardUrl + auth env).
+                                         Overrides: --handoff-target <id> forces that external target
                                          (implies enabled), --no-handoff disables automatic
                                          handoff for this run. Failed handoffs can be rolled back
                                          to a workspace checkpoint (default workspace-snapshot).
+                                         A2A credentials are read from env only (bearer/API key);
+                                         unsupported schemes (OAuth/mTLS/card signatures) are refused.
   likewater run ... --bg                 Run in the background (prints session id)
   likewater ps                           List background/recent sessions
   likewater status <id>                  Show background session status/result
