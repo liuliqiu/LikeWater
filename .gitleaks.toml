@@ -9,7 +9,6 @@ paths = [
   'packages/.*/test/.*',
   'examples/.*',
   'samples/.*',
-  'docs/.*\.md$',
 ]
 regexes = [
   'sk-(test|example|fake|super-secret|livekey)[A-Za-z0-9_-]*',
