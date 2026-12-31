@@ -34,6 +34,7 @@
 
 - [安装](#安装)
 - [配置](#配置)
+- [配置安全与泄露应急](#配置安全与泄露应急)
 - [快速开始](#快速开始)
 - [命令参考](#命令参考)
 - [交互式 TUI（全屏工作台）](#交互式-tui全屏工作台)
@@ -139,6 +140,12 @@ LW_HOME=/path/to/likewater-home
 ```
 
 `.env` 会从解析出的仓库根目录加载（`init` 生成的 `.likewater/.env` 同样生效），并与个人配置目录 `credentials.env` 及进程环境按上述优先级合并。key 与 base URL **只从环境变量/个人凭据读取，不进仓库**；`models.yaml` 只保存环境变量名。只配阿里云一组时，`deepseek-flash-direct` 会因缺 `DEEPSEEK_*` 被标为不可用并自动剔除，不影响主力模型运行。
+
+### 配置安全与泄露应急
+
+- 公开安全政策与私下漏洞报告渠道见 [`SECURITY.md`](SECURITY.md)（支持版本、配置/信任边界、不要提交真实 key 或个人数据；欢迎用合成数据提供最小 PoC）。
+- 凭据边界：key 只来自环境变量或本地凭据文件（`.env`、`.likewater/.env`、`--config <file>`、个人配置 `credentials.env`）；`credentials.env` 应为 `0600`、目录 `0700`，不要提交 `.env`/`credentials.env` 或把 secrets 放进 workspace。A2A 的 `A2A_TOKEN` / `A2A_API_KEY` 同样只从环境读取。
+- **如果 API key / A2A token / 凭据文件泄露**：先按 [`docs/security/incident-response.md`](docs/security/incident-response.md) **在 provider 侧吊销/轮换**，再查用量/本地 trace/session 与 `credentials.env`/`.env` 副本，确认轮换后才清理工作区、Git 历史、CI 日志与归档；不要先把删除 commit 当成已解决。该 runbook 也包含纸面演练与仍缺的自动化清单。
 
 ### 多 provider：`models/models.yaml`
 

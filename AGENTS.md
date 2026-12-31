@@ -109,6 +109,8 @@ runs/ traces/ results/ data/  # 本地运行产物（忽略）
 3. 运行 secret scan（本地 `gitleaks` 或 CI 的 secret-scan 任务），不得有真实命中；测试 fixture 的合成假值应加入白名单而不是删除扫描。
 4. `git ls-files docs/selfdev` 应只列出 `YYYY-MM-DD.md`。
 5. 确认没有把测试日志、备份、数据库、依赖目录等带入提交。
+6. 阅读公开安全政策 [`SECURITY.md`](SECURITY.md)（支持版本、私下报告渠道、不要提交真实 key/个人数据、配置与信任边界）；提交前确认没有引导把漏洞细节或真实 key 发到公开 issue。
+7. 发现任何凭据泄露（API key、A2A token、`.env`/`credentials.env`、trace/session 等）时，按 [`docs/security/incident-response.md`](docs/security/incident-response.md) 处理：**先在 provider 侧吊销/轮换**，再查滥用，最后清理范围；不要先删文件或提交。
 
 ## 7. 完成定义（DoD）
 
