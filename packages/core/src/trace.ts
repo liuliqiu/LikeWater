@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { isRawDiagnosticsEnabled, redactSensitiveText, redactSensitiveValue } from "./redaction.js";
 import { type TraceEvent, type TraceEventInput, TraceEventSchema } from "./schema.js";
 import { ensureDir, nowIso, sum, truncate } from "./util.js";
 
@@ -15,6 +16,11 @@ export interface TraceWriterOptions {
   resume?: boolean;
   /** Optional synchronous observer invoked after each event is persisted. */
   onEvent?: (event: TraceEvent) => void;
+  /**
+   * Keep raw (unredacted) events on disk for local debugging. Off by default;
+   * can also be enabled with LW_RAW_DIAGNOSTICS=1 (see docs/security/redaction.md).
+   */
+  rawDiagnostics?: boolean;
 }
 
 export class TraceWriter {
@@ -23,10 +29,13 @@ export class TraceWriter {
   readonly events: TraceEvent[] = [];
   private readonly onEvent?: (event: TraceEvent) => void;
   private seq = 0;
+  readonly redacted: boolean;
+  private readonly rawDiagnostics: boolean;
 
   constructor(options: TraceWriterOptions) {
     this.traceId = options.traceId;
     this.onEvent = options.onEvent;
+    this.rawDiagnostics = options.rawDiagnostics === true || isRawDiagnosticsEnabled();
     if (options.filePath) {
       this.filePath = path.resolve(options.filePath);
     } else {
@@ -34,6 +43,7 @@ export class TraceWriter {
       const date = options.date ?? nowIso().slice(0, 10);
       this.filePath = path.join(rootDir, "traces", date, `${options.traceId}.jsonl`);
     }
+    this.redacted = !this.rawDiagnostics;
     ensureDir(path.dirname(this.filePath));
     if (options.resume && fs.existsSync(this.filePath)) {
       const existing = readTrace(this.filePath);
@@ -51,10 +61,21 @@ export class TraceWriter {
       seq: this.seq,
       at: nowIso(),
     };
-    const parsed = TraceEventSchema.parse(candidate) as TraceEvent;
+    const validated = TraceEventSchema.parse(candidate) as TraceEvent;
+    // Default: redact diagnostic fields before trace hits disk or observers.
+    const parsed = this.redacted
+      ? redactSensitiveValue(validated, { includeEnvSecrets: true })
+      : validated;
     this.seq += 1;
     this.events.push(parsed);
-    fs.appendFileSync(this.filePath, `${JSON.stringify(parsed)}\n`, "utf8");
+    const line = `${JSON.stringify(parsed)}\n`;
+    fs.appendFileSync(this.filePath, line, "utf8");
+    try {
+      // Raw trace/session files stay private to the current user.
+      fs.chmodSync(this.filePath, 0o600);
+    } catch {
+      // Best-effort on filesystems without POSIX permissions.
+    }
     this.onEvent?.(parsed);
     return parsed;
   }

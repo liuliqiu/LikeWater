@@ -5,6 +5,7 @@ import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import {
   readTrace,
+  redactSensitiveText,
   SessionStateSchema,
   type TaskSpec,
   type ToolApprovalRequest,
@@ -334,7 +335,7 @@ export async function runRepl(options: ReplOptions): Promise<number> {
 
   const printRunSummaryLines = (sessionId: string): void => {
     const view = readConversation(sessionId, env);
-    if (view.answer) write(`answer: ${view.answer}`);
+    if (view.answer) write(`answer: ${redactSensitiveText(view.answer)}`);
     write(`sessionId: ${sessionId}`);
   };
 
@@ -345,11 +346,11 @@ export async function runRepl(options: ReplOptions): Promise<number> {
       const result = spawnRun(args, options);
       const stdout = result.stdout.trimEnd();
       if (stdout) {
-        for (const line of stdout.split("\n")) write(line);
+        for (const line of stdout.split("\n")) write(redactSensitiveText(line));
       }
       if (result.status !== 0) {
         const stderr = result.stderr.trimEnd();
-        if (stderr) errorOutput.write(`${stderr}\n`);
+        if (stderr) errorOutput.write(`${redactSensitiveText(stderr)}\n`);
         return;
       }
       const match = /started background session (\S+)/.exec(result.stdout);
@@ -635,7 +636,7 @@ export async function runRepl(options: ReplOptions): Promise<number> {
         }
       }
     } catch (error) {
-      write(`Error: ${(error as Error).message}`);
+      write(`Error: ${redactSensitiveText((error as Error).message)}`);
       printStatus();
     }
     prompt();

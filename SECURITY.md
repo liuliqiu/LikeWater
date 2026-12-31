@@ -47,7 +47,7 @@ LikeWater 的凭据与运行数据边界：
 
 - **凭据只来自环境/本地凭据文件**：`models/models.yaml` 只保存环境变量名（如 `ALIYUN_TP_API_KEY`、`DEEPSEEK_API_KEY`、`ANTHROPIC_API_KEY`、`A2A_TOKEN`、`A2A_API_KEY`），不保存 key 本身。CLI 按优先级合并 `--config <file>` > `<root>/.likewater/.env` > `<root>/.env` > 个人配置 `$XDG_CONFIG_HOME/likewater/credentials.env`（Windows 为 `%APPDATA%\likewater\credentials.env`）> 进程环境变量。
 - **本地凭据文件权限**：`credentials.env` 应为 `0600`、所在目录为 `0700`（`likewater config init` 会创建并校正权限）；`.env`、`.likewater/`、`runs/`、`traces/`、`results/` 与本地数据在 `.gitignore` 中，绝不能提交。
-- **密钥不落盘、不打印**：模型/ACP/A2A 的错误与 trace 不应记录 key；`likewater models list` 只显示凭据来源和就绪状态，不打印 key。跨项目/跨主机复制会话、trace、备份或 shell 历史时，请按可能含敏感数据对待。
+- **密钥不落盘、不打印**：模型/ACP/A2A 的错误与 trace 不应记录 key（诊断输出默认经共享 redactor 脱敏，详见 [`docs/security/redaction.md`](docs/security/redaction.md)；`LW_RAW_DIAGNOSTICS=1` 仅本地调试且会保留原始值）；`likewater models list` 只显示凭据来源和就绪状态，不打印 key。跨项目/跨主机复制会话、trace、备份或 shell 历史时，请按可能含敏感数据对待。
 - **子进程/交接环境**：ACP/A2A 交接默认使用最小环境，API key/密钥类变量不应透传；`run_command` 默认会清理宿主环境变量（但 shell 不是安全沙箱），Docker 后端提供更强隔离，仍不要把 secrets 放进 workspace。
 - **A2A/远程目标**：`A2A_TOKEN` / `A2A_API_KEY` 只从环境读取；`agentCardUrl` 仅允许 `http`/`https`，`http://` 仅允许 localhost 且需显式 `allowInsecureLocalhost: true`。不要把远程 token、真实目标地址或带 token 的 Agent Card 提交进仓库。
 - **运行数据与归档**：`runs/`、`traces/`、`results/`、`data/*`、`LW_HOME`（默认 `~/.likewater`）下的 sessions/trace/日志可能包含任务内容与上下文；`docs/selfdev/` 只允许人工脱敏后的 `YYYY-MM-DD.md`。本仓库不要求也不建议提交运行数据。

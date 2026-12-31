@@ -1,6 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
-import { readTrace, type SessionMessage, type TraceEvent } from "@likewater/core";
+import {
+  isRawDiagnosticsEnabled,
+  readTrace,
+  redactSensitiveText,
+  redactSensitiveValue,
+  type SessionMessage,
+  type TraceEvent,
+} from "@likewater/core";
 import { findSession, sessionsDir } from "./sessions.js";
 
 export interface TuiTheme {
@@ -159,17 +166,29 @@ export function readConversation(
   sessionId: string,
   env: NodeJS.ProcessEnv = process.env,
 ): ConversationView {
-  const messages = readSessionState(sessionId, env);
-  const events = readSessionEvents(sessionId, env);
+  const rawMessages = readSessionState(sessionId, env);
+  const rawEvents = readSessionEvents(sessionId, env);
+  const raw = isRawDiagnosticsEnabled(env);
+  // Legacy/raw session diagnostics may still contain credentials: redact the
+  // diagnostic views without rewriting user prompts.
+  const messages = raw
+    ? rawMessages
+    : rawMessages.map((message) =>
+        message.role === "tool"
+          ? { ...message, content: redactSensitiveText(message.content ?? "") }
+          : message,
+      );
+  const events = raw ? rawEvents : redactSensitiveValue(rawEvents);
   const userMessages = messages
     .filter((m) => m.role === "user")
     .map((m) => (m.content ?? "").trim())
     .filter((text) => text.length > 0);
+  const answer = lastAssistantAnswer(messages);
   return {
     sessionId,
     messages,
     events,
-    answer: lastAssistantAnswer(messages),
+    answer: answer !== undefined && !raw ? redactSensitiveText(answer) : answer,
     userMessages,
   };
 }

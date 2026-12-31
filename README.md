@@ -146,6 +146,7 @@ LW_HOME=/path/to/likewater-home
 - 公开安全政策与私下漏洞报告渠道见 [`SECURITY.md`](SECURITY.md)（支持版本、配置/信任边界、不要提交真实 key 或个人数据；欢迎用合成数据提供最小 PoC）。
 - 凭据边界：key 只来自环境变量或本地凭据文件（`.env`、`.likewater/.env`、`--config <file>`、个人配置 `credentials.env`）；`credentials.env` 应为 `0600`、目录 `0700`，不要提交 `.env`/`credentials.env` 或把 secrets 放进 workspace。A2A 的 `A2A_TOKEN` / `A2A_API_KEY` 同样只从环境读取。
 - **如果 API key / A2A token / 凭据文件泄露**：先按 [`docs/security/incident-response.md`](docs/security/incident-response.md) **在 provider 侧吊销/轮换**，再查用量/本地 trace/session 与 `credentials.env`/`.env` 副本，确认轮换后才清理工作区、Git 历史、CI 日志与归档；不要先把删除 commit 当成已解决。该 runbook 也包含纸面演练与仍缺的自动化清单。
+- **诊断输出默认脱敏（issue #39）**：trace、session、`verification.log`、report、CLI 输出/错误/日志、handoff/A2A/ACP 错误与结果默认经过统一 redactor；临时查看原始诊断需显式 `LW_RAW_DIAGNOSTICS=1`（有泄露风险，仅本地调试并清理产物）。默认脱敏面、规则与限制见 [`docs/security/redaction.md`](docs/security/redaction.md)。
 - **提交前本地扫描（建议每个 clone 安装一次）**：运行 `git config core.hooksPath .githooks` 启用 `.githooks/pre-commit`；commit 前会用 `.gitleaks.toml` 扫描 staged diff（密钥值 redact，只报文件/行/规则）并拒绝 `docs/selfdev/` 原始运行产物（`session.json`/`trace.jsonl`/`task.yaml`/`result.json`，即使 `git add -f`）。也可手工执行 `pnpm secret-scan:staged`、`pnpm secret-scan`、`pnpm secret-scan:history`。`.gitleaks.toml` 不再放行整个测试目录；合成 fixture 例外只允许同行 `gitleaks:allow`、该值本身的精确 regex 或审核过的 `.gitleaksignore` 指纹。安装、加白流程与失败处理见 [`docs/security/secret-scan.md`](docs/security/secret-scan.md)。CI secret-scan 保留为 push/PR 兜底，不是第一道防线。
 
 ### 多 provider：`models/models.yaml`

@@ -49,6 +49,7 @@ import type {
   ModelResponse,
   ModelToolCall,
 } from "./model.js";
+import { isRawDiagnosticsEnabled, redactSensitiveText, redactSensitiveValue } from "./redaction.js";
 import {
   buildDeterministicReport,
   buildPartialResult,
@@ -552,6 +553,26 @@ type FinishFn = (
   pauseReason?: PauseReason,
 ) => RunResult;
 
+/** Redact tool output/arguments persisted to session diagnostics (issue #39). */
+function redactPersistedMessages(messages: MutableSessionState["messages"]) {
+  if (isRawDiagnosticsEnabled()) return messages;
+  return messages.map((message) => {
+    if (message.role === "tool") {
+      return { ...message, content: redactSensitiveText(message.content ?? "") };
+    }
+    if (message.toolCalls && message.toolCalls.length > 0) {
+      return {
+        ...message,
+        toolCalls: message.toolCalls.map((call) => ({
+          ...call,
+          arguments: redactSensitiveValue(call.arguments),
+        })),
+      };
+    }
+    return message;
+  });
+}
+
 function serializeSession(
   state: MutableSessionState,
   traceFile: string,
@@ -570,7 +591,7 @@ function serializeSession(
     harnessId: state.harnessId,
     turns: state.turns,
     maxTurns: state.maxTurns,
-    messages: state.messages,
+    messages: redactPersistedMessages(state.messages),
     counters: { ...state.counters },
     estimate: state.estimate,
     decision: state.decision,
@@ -2472,6 +2493,11 @@ async function finalizeRun(
       needsThoroughReview: review.needsThoroughReview,
       thoroughReasons: review.reasons,
     });
+    // Reports are diagnostics too: redact tool-derived error/output text
+    // before it reaches traces, JSONL data files or persisted session exports.
+    if (!isRawDiagnosticsEnabled()) {
+      report = ExecutionReportSchema.parse(redactSensitiveValue(report));
+    }
     trace.emit({ type: "report.produced", report });
     appendReportArtifacts(rootDir, task, report, review);
   }

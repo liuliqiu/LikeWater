@@ -9,6 +9,7 @@ export * from "./handoff-runtime.js";
 export * from "./handoff-target.js";
 export * from "./isolation.js";
 export * from "./model.js";
+export * from "./redaction.js";
 export * from "./report.js";
 export * from "./report-summary.js";
 export * from "./runtime.js";

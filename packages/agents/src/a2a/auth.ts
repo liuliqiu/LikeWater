@@ -7,6 +7,8 @@
  * Agent Cards, ...) are rejected explicitly — never silently downgraded.
  */
 
+import { redactSensitiveText } from "@likewater/core";
+
 export type A2AAuthConfig =
   | { type: "none" }
   | { type: "bearer"; tokenEnv: string }
@@ -65,13 +67,9 @@ export function collectSecretValues(
 
 /** Redact credential values and Authorization headers from arbitrary text. */
 export function redactA2ASecrets(text: string, secrets: readonly string[]): string {
-  let out = text.replace(/\bAuthorization\s*:\s*[^\r\n]+/gi, "Authorization: [REDACTED]");
-  out = out.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{4,}/g, "Bearer [REDACTED]");
-  for (const secret of secrets) {
-    if (!secret) continue;
-    out = out.split(secret).join("[REDACTED]");
-  }
-  return out;
+  // Delegate to the shared core redactor (issue #39) so A2A and trace/CLI
+  // surfaces share one rule set and one set of redaction fixtures.
+  return redactSensitiveText(text, { secrets });
 }
 
 /**

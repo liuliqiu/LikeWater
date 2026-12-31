@@ -7,6 +7,8 @@ import {
   fallbackEstimate,
   generateTraceId,
   type Outcome,
+  redactSensitiveText,
+  redactSensitiveValue,
   type TaskEstimate,
   TraceWriter,
   writeJsonFileAtomic,
@@ -245,7 +247,9 @@ export class AcpClient {
     if (!command) throw new AcpClientError("ACP command is empty");
     this.timeoutMs = options.timeoutMs ?? DEFAULT_ACP_TIMEOUT_MS;
     this.denyPermission = options.denyPermission ?? false;
-    this.log = options.log ?? (() => {});
+    const rawLog = options.log ?? (() => {});
+    // ACP agent stderr/errors are diagnostics: route through the shared redactor.
+    this.log = (line: string) => rawLog(redactSensitiveText(line));
     this.onUpdate = options.onUpdate;
     this.onPermission = options.onPermission;
     this.permissionHandler = options.permissionHandler;
@@ -1102,6 +1106,6 @@ export async function runAcpDelegate(options: AcpDelegateOptions): Promise<AcpDe
     externalAgent,
     ...(errorMessage ? { error: errorMessage } : {}),
   };
-  writeJsonFileAtomic(resultFile, result);
+  writeJsonFileAtomic(resultFile, redactSensitiveValue(result));
   return result;
 }

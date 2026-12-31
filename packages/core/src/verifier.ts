@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isRawDiagnosticsEnabled, redactSensitiveText } from "./redaction.js";
 import type { VerifierSpec } from "./schema.js";
 import { runShellCommand } from "./tools.js";
 import { deepEqual, ensureDir, getByPath } from "./util.js";
@@ -128,7 +129,14 @@ export function writeVerificationLog(
     result.stderr,
     "",
   ].join("\n");
-  fs.appendFileSync(logPath, content, "utf8");
+  // Verification logs are diagnostics: redact by default before writing.
+  const persisted = isRawDiagnosticsEnabled() ? content : redactSensitiveText(content);
+  fs.appendFileSync(logPath, persisted, "utf8");
+  try {
+    fs.chmodSync(logPath, 0o600);
+  } catch {
+    // Best-effort on filesystems without POSIX permissions.
+  }
   return logPath;
 }
 
@@ -308,19 +316,20 @@ export async function runVerifiers(
       }
       const output = [result.stdout, result.stderr].filter(Boolean).join("\n");
       const pass = result.ok;
+      const detail = pass
+        ? "exit 0"
+        : `exit=${result.exitCode}${result.timedOut ? " timeout" : ""} ${summarizeCommandFailure(
+            output,
+            {
+              ...options.summaryOptions,
+              ...(logPath ? { logPath } : {}),
+            },
+          )}`;
       checks.push({
         type: "command",
         pass,
         ...(logPath ? { logPath } : {}),
-        detail: pass
-          ? "exit 0"
-          : `exit=${result.exitCode}${result.timedOut ? " timeout" : ""} ${summarizeCommandFailure(
-              output,
-              {
-                ...options.summaryOptions,
-                ...(logPath ? { logPath } : {}),
-              },
-            )}`,
+        detail: isRawDiagnosticsEnabled() ? detail : redactSensitiveText(detail),
       });
     } else if (verifier.type === "json_schema") {
       const final = readFinalJson(options.workspaceDir);

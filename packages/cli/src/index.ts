@@ -7,9 +7,12 @@ import {
   dumpYaml,
   ExecutionReportSchema,
   formatReportSummary,
+  isRawDiagnosticsEnabled,
   loadCustomTools,
   normalizeSearchField,
   readTrace,
+  redactSensitiveText,
+  redactSensitiveValue,
   repoPaths,
   resolveHomeDir,
   resolveRootDir,
@@ -617,13 +620,13 @@ async function cmdAcpDelegate(
       denyPermission: flagBool(parsed, "acp-deny-permission"),
       timeoutMs,
       signal: controller.signal,
-      onStatus: jsonOutput ? undefined : (line) => console.error(line),
-      log: jsonOutput ? undefined : (line) => console.error(line),
+      onStatus: jsonOutput ? undefined : (line) => console.error(redactSensitiveText(line)),
+      log: jsonOutput ? undefined : (line) => console.error(redactSensitiveText(line)),
     });
   } finally {
     process.off("SIGINT", onSigint);
   }
-  const payload = {
+  const payload = redactSensitiveValue({
     traceId: result.traceId,
     outcome: result.outcome,
     stopReason: result.stopReason,
@@ -638,7 +641,7 @@ async function cmdAcpDelegate(
     permissions: result.permissions,
     externalAgent: result.externalAgent,
     ...(result.error ? { error: result.error } : {}),
-  };
+  });
   if (jsonOutput) {
     console.log(JSON.stringify(payload, null, 2));
   } else {
@@ -659,7 +662,7 @@ async function cmdAcpDelegate(
       console.log(`latencyMs: ${result.latencyMs}`);
     };
     if (result.error) {
-      console.error(`Error: ${result.error}`);
+      console.error(`Error: ${redactSensitiveText(result.error)}`);
       print();
     } else {
       print();
@@ -1125,7 +1128,8 @@ async function cmdAttach(parsed: ParsedArgs): Promise<number> {
     if (!fs.existsSync(logFile)) return;
     const { text, offset } = readLogFrom(logFile, logOffset);
     if (text) {
-      process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
+      const safeText = redactSensitiveText(text);
+      process.stdout.write(safeText.endsWith("\n") ? safeText : `${safeText}\n`);
     }
     logOffset = offset;
   };
@@ -1595,8 +1599,10 @@ function cmdReplay(parsed: ParsedArgs): void {
   const tracePath = flagString(parsed, "trace");
   if (!tracePath) throw new Error("replay requires --trace <trace.jsonl>");
   const events = readTrace(path.resolve(tracePath));
-  console.log(`Trace replay: ${path.resolve(tracePath)} (${events.length} events)`);
-  console.log(summarizeTrace(events));
+  console.log(
+    redactSensitiveText(`Trace replay: ${path.resolve(tracePath)} (${events.length} events)`),
+  );
+  console.log(redactSensitiveText(summarizeTrace(events)));
   const finished = [...events].reverse().find((e) => e.type === "run.finished");
   const report = [...events].reverse().find((e) => e.type === "report.produced");
   console.log("");
@@ -1746,7 +1752,7 @@ function cmdSessionsShow(parsed: ParsedArgs, idArg?: string): void {
   console.log("");
   const summary = renderSessionSummary(session);
   if (summary) {
-    console.log(summary);
+    console.log(redactSensitiveText(summary));
   } else {
     console.log("(summary.md not found)");
   }
@@ -2120,7 +2126,25 @@ Offline demo mode:
   likewater run --model fake:strong-a --task tasksets/core-v0/cf-sum-range/task.yaml`);
 }
 
+/** Route CLI console output through the shared redactor (issue #39). */
+function installRedactingConsole(): void {
+  if (isRawDiagnosticsEnabled()) return;
+  const marker = "__lwRedactedConsole";
+  const globalWithMarker = globalThis as Record<string, unknown>;
+  if (globalWithMarker[marker]) return;
+  globalWithMarker[marker] = true;
+  const wrap =
+    (original: (...args: unknown[]) => void) =>
+    (...args: unknown[]): void => {
+      original(...args.map((arg) => (typeof arg === "string" ? redactSensitiveText(arg) : arg)));
+    };
+  console.log = wrap(console.log.bind(console));
+  console.error = wrap(console.error.bind(console));
+  console.warn = wrap(console.warn.bind(console));
+}
+
 export async function main(argv = process.argv.slice(2)): Promise<number> {
+  installRedactingConsole();
   const versionError = nodeVersionError();
   if (versionError) {
     console.error(versionError);
@@ -2324,7 +2348,7 @@ if (isDirectRun(process.argv[1])) {
       process.exitCode = code;
     },
     (error: unknown) => {
-      console.error(`Error: ${(error as Error).message}`);
+      console.error(`Error: ${redactSensitiveText((error as Error).message)}`);
       process.exitCode = 1;
     },
   );

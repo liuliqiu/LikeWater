@@ -14,6 +14,7 @@ import {
   type HandoffReceiptStatus,
   handoffDir,
   redactHandoffSecrets,
+  redactSensitiveValue,
   round,
   type TaskSpec,
   truncate,
@@ -560,25 +561,28 @@ export class AcpAgentTarget {
       const evidenceRefs = evidence.flatMap((e) => (e.ref ? [e.ref] : []));
       if (dir) {
         try {
-          writeJsonFileAtomic(path.join(dir, "external-result.json"), {
-            handoffId,
-            outcome: status,
-            stopReason,
-            error: reason,
-            answer,
-            toolCalls: [...toolCalls.values()],
-            plans,
-            permissions: permissionDecisions,
-            externalAgent: {
-              command,
-              ...(sessionId ? { sessionId } : {}),
-              ...(protocolVersion ? { protocolVersion } : {}),
-            },
-            latencyMs,
-            costModel: this.descriptor.costModel,
-            ...(cost.costUsd !== undefined ? { costUsd: cost.costUsd } : {}),
-            ...(cost.costUnknown ? { costUnknown: true } : {}),
-          });
+          writeJsonFileAtomic(
+            path.join(dir, "external-result.json"),
+            redactSensitiveValue({
+              handoffId,
+              outcome: status,
+              stopReason,
+              error: reason,
+              answer,
+              toolCalls: [...toolCalls.values()],
+              plans,
+              permissions: permissionDecisions,
+              externalAgent: {
+                command,
+                ...(sessionId ? { sessionId } : {}),
+                ...(protocolVersion ? { protocolVersion } : {}),
+              },
+              latencyMs,
+              costModel: this.descriptor.costModel,
+              ...(cost.costUsd !== undefined ? { costUsd: cost.costUsd } : {}),
+              ...(cost.costUnknown ? { costUnknown: true } : {}),
+            }),
+          );
         } catch {
           // Best-effort evidence write.
         }
@@ -800,30 +804,33 @@ export class AcpAgentTarget {
     if (dir) {
       fs.mkdirSync(dir, { recursive: true });
       resultRef = path.join(dir, "external-result.json");
-      writeJsonFileAtomic(resultRef, {
-        handoffId,
-        outcome: status,
-        stopReason,
-        ...(errorMessage ? { error: errorMessage } : {}),
-        answer,
-        truncatedBrief: prompt.truncated,
-        toolCalls: toolList,
-        plans,
-        permissions: permissionDecisions,
-        externalAgent: {
-          command,
-          ...(sessionId ? { sessionId } : {}),
-          ...(agentName ? { name: agentName } : {}),
-          ...(agentVersion ? { version: agentVersion } : {}),
-          ...(protocolVersion ? { protocolVersion } : {}),
-          ...(capabilities ? { agentCapabilities: capabilities } : {}),
-        },
-        cwd,
-        latencyMs,
-        costModel: this.descriptor.costModel,
-        ...(cost.costUsd !== undefined ? { costUsd: cost.costUsd } : {}),
-        ...(cost.costUnknown ? { costUnknown: true } : {}),
-      });
+      writeJsonFileAtomic(
+        resultRef,
+        redactSensitiveValue({
+          handoffId,
+          outcome: status,
+          stopReason,
+          ...(errorMessage ? { error: errorMessage } : {}),
+          answer,
+          truncatedBrief: prompt.truncated,
+          toolCalls: toolList,
+          plans,
+          permissions: permissionDecisions,
+          externalAgent: {
+            command,
+            ...(sessionId ? { sessionId } : {}),
+            ...(agentName ? { name: agentName } : {}),
+            ...(agentVersion ? { version: agentVersion } : {}),
+            ...(protocolVersion ? { protocolVersion } : {}),
+            ...(capabilities ? { agentCapabilities: capabilities } : {}),
+          },
+          cwd,
+          latencyMs,
+          costModel: this.descriptor.costModel,
+          ...(cost.costUsd !== undefined ? { costUsd: cost.costUsd } : {}),
+          ...(cost.costUnknown ? { costUnknown: true } : {}),
+        }),
+      );
       artifacts.push({
         label: "external-result",
         ref: resultRef,

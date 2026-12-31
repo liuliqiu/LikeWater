@@ -7,6 +7,7 @@ import {
   type HandoffReceipt,
   handoffDir,
   redactHandoffSecrets,
+  redactSensitiveValue,
   round,
   type TaskSpec,
   truncate,
@@ -297,18 +298,21 @@ export class A2AAgentTarget {
       try {
         fs.mkdirSync(dir, { recursive: true });
         const resultPath = path.join(dir, "a2a-result.json");
-        writeJsonFileAtomic(resultPath, {
-          handoffId,
-          taskId,
-          contextId,
-          stopReason,
-          events,
-          finalState: stateOverride ?? finalTask?.status.state,
-          contractEcho: contractEcho?.found === true,
-          ...(contractEcho?.payload ? { extensionPayload: contractEcho.payload } : {}),
-          landedArtifacts,
-          ...extra,
-        });
+        writeJsonFileAtomic(
+          resultPath,
+          redactSensitiveValue({
+            handoffId,
+            taskId,
+            contextId,
+            stopReason,
+            events,
+            finalState: stateOverride ?? finalTask?.status.state,
+            contractEcho: contractEcho?.found === true,
+            ...(contractEcho?.payload ? { extensionPayload: contractEcho.payload } : {}),
+            landedArtifacts,
+            ...extra,
+          }),
+        );
         return resultPath;
       } catch {
         return undefined;
@@ -322,8 +326,8 @@ export class A2AAgentTarget {
     ): A2ATargetResult => {
       const latencyMs = Date.now() - startedAt;
       const cost = computeA2ACost(this.descriptor.costModel, latencyMs);
-      const resultRef = persistExternalResult({ error: message });
       const safeError = this.redact(message);
+      const resultRef = persistExternalResult({ error: safeError });
       const receipt = createHandoffReceipt({
         schemaVersion: 1,
         handoffId,

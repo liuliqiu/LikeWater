@@ -16,6 +16,8 @@ import {
   formatReportSummary,
   formatSessionStatus,
   listSessionMetadata,
+  redactSensitiveText,
+  redactSensitiveValue,
   type SessionMetadata,
   SessionStateSchema,
   sessionsDir,
@@ -123,6 +125,23 @@ function tokensFromEvents(events: RunResult["events"]): ReportSummaryExtra["toke
   return saw ? { input, output, total: input + output } : undefined;
 }
 
+/** Redact diagnostic fields in a session while preserving user/assistant content. */
+function redactPersistedSession(session: SessionState): SessionState {
+  const diagnostics = redactSensitiveValue({ ...session, messages: [] }) as SessionState;
+  const messages = session.messages.map((message) => {
+    const rest = redactSensitiveValue({
+      ...message,
+      content: "",
+    }) as SessionState["messages"][number];
+    return {
+      ...rest,
+      content:
+        message.role === "tool" ? redactSensitiveText(message.content ?? "") : message.content,
+    };
+  });
+  return { ...diagnostics, messages };
+}
+
 export interface PersistSessionOptions {
   /** Run result from pipeline.run. */
   result: RunResult;
@@ -228,7 +247,7 @@ export function persistSession(options: PersistSessionOptions): SessionMetadata 
           runWorkspaceDir: path.resolve(result.workspaceDir),
         }
     : undefined;
-  const persistedSession: SessionState = SessionStateSchema.parse({
+  const parsedSession: SessionState = SessionStateSchema.parse({
     ...baseState,
     workspaceDir: path.resolve(snapshotWorkspaceDir),
     ...(workspaceOrigin ? { workspaceOrigin } : {}),
@@ -237,6 +256,11 @@ export function persistSession(options: PersistSessionOptions): SessionMetadata 
     outcome,
     ...(pauseReason ? { pauseReason } : {}),
   });
+  // Redact persisted session diagnostics (covers resumed/legacy raw sessions too)
+  // without rewriting user/assistant prompt bodies.
+  const persistedSession: SessionState = SessionStateSchema.parse(
+    redactPersistedSession(parsedSession),
+  );
   writeJsonFileAtomic(sessionFile, persistedSession);
   writeJsonFileAtomic(path.join(sessionDir, "messages.json"), {
     sessionId,
@@ -257,7 +281,7 @@ export function persistSession(options: PersistSessionOptions): SessionMetadata 
   // Report + summary (+ git diff summary when the run workspace is a repo).
   const reportFile = path.join(sessionDir, "report.json");
   if (result.report) {
-    writeJsonFileAtomic(reportFile, result.report);
+    writeJsonFileAtomic(reportFile, redactSensitiveValue(result.report));
   } else if (fs.existsSync(reportFile)) {
     fs.rmSync(reportFile, { force: true });
   }
@@ -313,7 +337,7 @@ export function persistSession(options: PersistSessionOptions): SessionMetadata 
       tokens: tokensFromEvents(result.events),
     },
   });
-  writeTextFile(metadata.summaryFile, summary);
+  writeTextFile(metadata.summaryFile, redactSensitiveText(summary));
   writeJsonFileAtomic(metadataPath, metadata);
   return metadata;
 }

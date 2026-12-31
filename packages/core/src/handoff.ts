@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import { redactSensitiveText } from "./redaction.js";
 import { type VerifierSpec, VerifierSpecSchema } from "./schema.js";
 import { ensureDir, nowIso, truncate, writeJsonFileAtomic } from "./util.js";
 
@@ -480,9 +481,9 @@ const SECRET_PATTERNS: { name: string; pattern: RegExp; replacement: string }[] 
   },
 ];
 
-/** Remove/neutralize secret-looking values from text. */
+/** Remove/neutralize secret-looking values from text (shared redactor, issue #39). */
 export function redactHandoffSecrets(text: string): string {
-  let out = text;
+  let out = redactSensitiveText(text, { includeEnvSecrets: true });
   for (const { pattern, replacement } of SECRET_PATTERNS) {
     out = out.replace(pattern, replacement);
   }

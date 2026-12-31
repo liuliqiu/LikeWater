@@ -9,6 +9,7 @@ import {
   ensureDir,
   normalizeRootDir,
   type RunResult,
+  redactSensitiveText,
   SessionStateSchema,
   type ToolApprovalHandler,
   type TraceEvent,
@@ -658,7 +659,7 @@ export class AcpServer {
   }
 
   private log(line: string): void {
-    this.options.log?.(line);
+    this.options.log?.(redactSensitiveText(line));
   }
 
   sendError(id: JsonRpcId, code: number, message: string, data?: unknown): void {
@@ -1625,7 +1626,7 @@ export async function runAcp(options: AcpOptions = {}): Promise<void> {
     output.write(`${JSON.stringify(message)}\n`);
   };
   const log = (line: string): void => {
-    errorOutput.write(`${line}\n`);
+    errorOutput.write(`${redactSensitiveText(line)}\n`);
   };
   const server = new AcpServer({ ...options, send, log });
 
