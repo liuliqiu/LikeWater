@@ -1,20 +1,13 @@
-# Gitleaks configuration: use defaults plus narrow allowlists for synthetic test fixtures.
+# Gitleaks configuration: use defaults plus exact, audited synthetic fixture values only.
+# Do NOT add directory-wide path allowlists (tests/, packages/*/test/, examples/, ...):
+# a real key dropped into those directories must still be reported.
+# See docs/security/secret-scan.md for the fixture-exception review process.
 [extend]
 useDefault = true
 
 [allowlist]
-description = "Allow synthetic test/example fixtures only"
-paths = [
-  'tests/.*',
-  'packages/.*/test/.*',
-  'examples/.*',
-  'samples/.*',
-]
+description = "Audited synthetic fixture values only (exact match; no directory paths)"
 regexes = [
-  'sk-(test|example|fake|super-secret|livekey)[A-Za-z0-9_-]*',
-  'sk-ant-\.\.\.',
-  'ghp_example[A-Za-z0-9]*',
-  'github_pat_example[A-Za-z0-9_]*',
-  'tc_xxx',
-  'Bearer (<token>|tc_xxx|test[A-Za-z0-9_-]*)',
+  # Request hash in tests/fixtures/cassettes/sample.json (cassette fixture, not a credential).
+  'deceeb54aff709ff3932c04b3131b2b03707ba6300a0525642691860b5549d3a',
 ]

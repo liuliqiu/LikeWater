@@ -104,10 +104,32 @@ runs/ traces/ results/ data/  # 本地运行产物（忽略）
 
 ### 6.5 提交前检查
 
+> **push 之后的 CI 不是第一道防线。** 本地 pre-commit 钩子负责在 commit 之前拦截密钥与原始运行产物；CI secret-scan 只作兜底。
+
+0. 每个 clone 安装一次本地钩子（不需账号/网络，需要 `gitleaks` 在 `PATH`，否则可用 `GITLEAKS_BIN` 指定）：
+
+   ```sh
+   git config core.hooksPath .githooks
+   chmod +x .githooks/pre-commit scripts/secret-scan.mjs
+   ```
 1. `git status --ignored`：确认没有将 `docs/selfdev/*/`、`runs/`、`traces/`、`results/`、`var/`、`.env`、token、日志、缓存加入索引。
 2. `git diff --cached`：逐项检查是否含密钥、个人路径、服务器 IP、内部地址或原始日志。
-3. 运行 secret scan（本地 `gitleaks` 或 CI 的 secret-scan 任务），不得有真实命中；测试 fixture 的合成假值应加入白名单而不是删除扫描。
-4. `git ls-files docs/selfdev` 应只列出 `YYYY-MM-DD.md`。
+3. 运行 secret scan（钩子会在 commit 时自动运行；也可手工执行）：
+
+   ```sh
+   node scripts/secret-scan.mjs staged   # 或 pnpm secret-scan:staged
+   node scripts/secret-scan.mjs tree     # 或 pnpm secret-scan
+   node scripts/secret-scan.mjs history  # 或 pnpm secret-scan:history
+   # 等价手工命令（务必 --redact）
+   gitleaks git --pre-commit --staged --config .gitleaks.toml --redact --no-banner .
+   ```
+
+   不得有真实命中。**如何安全地加一个合成 fixture 例外**（细则见 [`docs/security/secret-scan.md`](docs/security/secret-scan.md)）：
+   - 首选改成明显占位符（`sk-example-...`、`replace-with-...`、`<your-token>`）；
+   - 必须保留密钥形状用于测试时，只在**同一行**加 `// gitleaks:allow`（或 `# gitleaks:allow`）并注释说明是合成值；
+   - 不可改动的 fixture 数据（如 cassette hash）才在 `.gitleaks.toml` 登记**该值本身**的精确 regex，或在 `.gitleaksignore` 加审核过的完整指纹；
+   - **禁止**恢复整目录白名单（`tests/.*`、`packages/.*/test/.*`、`examples/.*`、`samples/.*`）或 `sk-.*` 类宽泛豁免；加完例外后重新跑 tree/history/staged 扫描，并确认同目录新增未登记 `sk-...` 仍会被发现。
+4. `git ls-files docs/selfdev` 应只列出 `YYYY-MM-DD.md`；`docs/selfdev/<day>/session.json`、`trace.jsonl`、`task.yaml`、`result.json` 等原始产物即使 `git add -f` 也会被钩子拒绝，应放在仓库外或本地忽略目录。`task.yaml` 只允许出现在 `tasksets/`。
 5. 确认没有把测试日志、备份、数据库、依赖目录等带入提交。
 6. 阅读公开安全政策 [`SECURITY.md`](SECURITY.md)（支持版本、私下报告渠道、不要提交真实 key/个人数据、配置与信任边界）；提交前确认没有引导把漏洞细节或真实 key 发到公开 issue。
 7. 发现任何凭据泄露（API key、A2A token、`.env`/`credentials.env`、trace/session 等）时，按 [`docs/security/incident-response.md`](docs/security/incident-response.md) 处理：**先在 provider 侧吊销/轮换**，再查滥用，最后清理范围；不要先删文件或提交。

@@ -1,0 +1,4 @@
+# Audited gitleaks fingerprints (exact findings only; never add directory-wide paths).
+# Historical commit where the synthetic redaction test string was introduced.
+# Current tree uses an inline gitleaks:allow on the same line.
+f22b8fa59bbbda70d613c75303595498367ce135:packages/core/test/handoff.test.ts:generic-api-key:465

@@ -39,7 +39,7 @@ LikeWater 尚未发布稳定的长期支持（LTS）版本；安全修复不承�
 - 真实服务器 IP/内网地址/生产 URL、真实账号/邮箱、个人绝对路径（统一使用 `~/...` 或相对路径）；
 - 原始 session/trace/运行日志/环境变量 dump（详见 `AGENTS.md` 第 6 节）。
 
-示例与 fixture 必须使用占位符或合成假值，例如 `sk-example-...`、`<your-token>`、`Bearer <token>`、`<user>@<server>`。测试用的合成值应加入 secret scan 白名单，而不是删除或关闭扫描。
+示例与 fixture 必须使用占位符或合成假值，例如 `sk-example-...`、`<your-token>`、`Bearer <token>`、`<user>@<server>`。测试用的合成值按 [`docs/security/secret-scan.md`](docs/security/secret-scan.md) 做**精确**的 fixture 例外（同行 `gitleaks:allow`、该值本身的精确 regex 或审核过的 `.gitleaksignore` 指纹），不得恢复整目录白名单，也不要删除或关闭扫描。
 
 ## Configuration & trust boundaries
 

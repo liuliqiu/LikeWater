@@ -1,0 +1,12 @@
+# Optional compatibility for developers using https://pre-commit.com.
+# The default, network-free local hook is .githooks/pre-commit
+# (install once: git config core.hooksPath .githooks).
+repos:
+  - repo: local
+    hooks:
+      - id: likewater-secret-scan
+        name: secret scan (gitleaks) + selfdev raw-artifact guard
+        entry: node scripts/secret-scan.mjs staged
+        language: system
+        pass_filenames: false
+        always_run: true

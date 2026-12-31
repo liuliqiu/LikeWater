@@ -13,7 +13,10 @@
     "likewater": "node packages/cli/dist/index.js",
     "demo": "pnpm build && LW_FAKE_MODEL=1 node packages/cli/dist/index.js run --task tasksets/core-v0/cf-sum-range/task.yaml",
     "eval:fake": "pnpm build && LW_FAKE_MODEL=1 node packages/cli/dist/index.js eval run --matrix matrix.yaml --out results/fake-v0",
-    "verify": "pnpm build && pnpm -r test && tsc --noEmit -p tsconfig.json && pnpm lint"
+    "verify": "pnpm build && pnpm -r test && tsc --noEmit -p tsconfig.json && pnpm lint",
+    "secret-scan": "node scripts/secret-scan.mjs tree",
+    "secret-scan:staged": "node scripts/secret-scan.mjs staged",
+    "secret-scan:history": "node scripts/secret-scan.mjs history"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",

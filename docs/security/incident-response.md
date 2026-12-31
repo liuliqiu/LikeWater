@@ -122,7 +122,7 @@ git grep -I -n '<fingerprint-or-last4>' $(git rev-list --all) -- 2>/dev/null | h
 - [ ] **A2A 目标**：新 `A2A_TOKEN` / `A2A_API_KEY` 可用，旧 token 在远程侧失效；无鉴权回退被拒。
 - [ ] **重启相关进程**：重启仍持有旧环境变量的 shell、后台会话（`likewater ps`）、TUI/ACP 进程、CI runner 或长期运行的服务；仅改文件不会更新已启动进程的环境。
 - [ ] **重新生成或删除旧敏感副本**：必要时删除/重建旧 trace、session、workspace 快照、后台 `run.log`、`$LW_HOME` 下会话索引缓存；确认 `docs/selfdev/` 与 `results/` 不含敏感内容。
-- [ ] **Secret scan 通过**：本地 `gitleaks` 与 CI secret-scan 无真实命中（测试合成值应加入 `.gitleaks.toml` 白名单，而非关闭扫描）。
+- [ ] **Secret scan 通过**：本地 `gitleaks` / `.githooks/pre-commit`（见 [`secret-scan.md`](secret-scan.md)）与 CI secret-scan 无真实命中（合成 fixture 只做精确例外，不按目录放行，也不关闭扫描）。
 
 ```sh
 # 本地 secret scan（命令名称/版本因本地安装而异；示例）
@@ -159,7 +159,7 @@ likewater models list
 
 演练结论：流程顺序正确（轮换 → 查滥用 → 清理 → 验证），但下列步骤目前仍依赖人工判断/手工命令，缺少自动化（后续可开 issue，不在本次文档变更范围）：
 
-- **泄露检测到告警**：依赖 CI 的 gitleaks secret-scan；本地 pre-commit/提交前扫描未强制，无法阻止带 key 的提交进入本地历史。
+- **泄露检测到告警**：本地 commit 阶段已可通过 `.githooks/pre-commit`（`scripts/secret-scan.mjs`，见 [`secret-scan.md`](secret-scan.md)）阻止带密钥的提交；但需每个 clone 手工执行 `git config core.hooksPath .githooks`，未安装钩子或使用 `--no-verify` 时仍依赖 push/PR 的 CI gitleaks secret-scan 兜底。
 - **provider 侧吊销/轮换**：无统一 API/控制台自动化，需人工逐个 provider（模型 provider 与 A2A 远端）操作。
 - **滥用排查**：没有自动汇总 provider 用量/账单与本地 trace/session 异常调用的脚本；`grep` 仅按已知前缀，未统一“只输出指纹/文件名”的安全搜索工具。
 - **清理范围**：Git 历史改写（`git filter-repo`）与分支/tag/CI Artifact 清理需人工协调与强制推送；无自动生成“受影响 ref/副本”清单的检查。

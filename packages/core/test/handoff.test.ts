@@ -462,7 +462,8 @@ describe("handoff file persistence", () => {
               kind: "error",
               label: "auth failure",
               summary:
-                "Authorization: Bearer abcdefghijklmnopqrstuvwxyz OPENAI_API_KEY=sk-live-1234567890",
+                // Synthetic value used only to assert redaction; not a real credential.
+                "Authorization: Bearer abcdefghijklmnopqrstuvwxyz OPENAI_API_KEY=sk-live-1234567890", // gitleaks:allow
             },
           ],
           attemptedRoutes: ["route-a: failed"],
