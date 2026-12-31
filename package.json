@@ -20,7 +20,7 @@
     "audit:prod": "node scripts/dep-audit.mjs --audit-level high"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.11",
+    "@biomejs/biome": "^2.6.12",
     "@types/node": "^24.10.1",
     "tsx": "^4.23.16",
     "typescript": "^5.9.3",
