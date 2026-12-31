@@ -16,7 +16,8 @@
     "verify": "pnpm build && pnpm -r test && tsc --noEmit -p tsconfig.json && pnpm lint",
     "secret-scan": "node scripts/secret-scan.mjs tree",
     "secret-scan:staged": "node scripts/secret-scan.mjs staged",
-    "secret-scan:history": "node scripts/secret-scan.mjs history"
+    "secret-scan:history": "node scripts/secret-scan.mjs history",
+    "audit:prod": "node scripts/dep-audit.mjs --audit-level high"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",

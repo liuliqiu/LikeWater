@@ -91,3 +91,5 @@ node scripts/secret-scan.mjs check-paths docs/selfdev/2026-12-30/session.json
 ## 6. CI 兜底
 
 `.github/workflows/secret-scan.yml` 保留 `push`（main）与 `pull_request` 的 gitleaks-action，并继续使用 `.gitleaks.toml`。CI 只扫描已推送/PR 内容，是兜底而不是第一道防线；请所有人安装本地钩子。
+
+CI 中的 action 固定到 40 位 commit SHA 并带行尾版本注释，checkout 使用 `persist-credentials: false`，顶层权限保持 `contents: read`。SHA 升级流程、Dependabot PR 处理与依赖漏洞审计见 [`dependency-audit.md`](dependency-audit.md)。
