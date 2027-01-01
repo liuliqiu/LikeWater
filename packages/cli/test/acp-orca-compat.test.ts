@@ -242,6 +242,72 @@ function expectPureJsonRpc(client: OrcaMockClient): void {
   }
 }
 
+interface StrictConfigOptionChoice {
+  value: string;
+  name: string;
+  description?: string | null;
+}
+
+interface StrictConfigOption {
+  id: string;
+  name: string;
+  description?: string | null;
+  category?: string | null;
+  type: "select" | "boolean";
+  currentValue: string | boolean;
+  options?: StrictConfigOptionChoice[];
+}
+
+/**
+ * Strict validator mirroring Orca 1.4.308's ACP schema for `configOptions`:
+ * must be an array of option objects with id/name/type/currentValue and, for
+ * `select`, a non-empty `options` array of `{ value, name }` choices.
+ */
+function expectStrictConfigOptions(raw: unknown): StrictConfigOption[] {
+  expect(Array.isArray(raw)).toBe(true);
+  const options = raw as StrictConfigOption[];
+  for (const option of options) {
+    expect(option).toBeTruthy();
+    expect(typeof option.id).toBe("string");
+    expect(option.id.length).toBeGreaterThan(0);
+    expect(typeof option.name).toBe("string");
+    expect(option.name.length).toBeGreaterThan(0);
+    if (option.description !== undefined) {
+      expect(option.description === null || typeof option.description === "string").toBe(true);
+    }
+    if (option.category !== undefined) {
+      expect(option.category === null || typeof option.category === "string").toBe(true);
+    }
+    expect(["select", "boolean"]).toContain(option.type);
+    if (option.type === "select") {
+      expect(typeof option.currentValue).toBe("string");
+      expect(Array.isArray(option.options)).toBe(true);
+      expect((option.options ?? []).length).toBeGreaterThan(0);
+      for (const choice of option.options ?? []) {
+        expect(typeof choice.value).toBe("string");
+        expect(choice.value.length).toBeGreaterThan(0);
+        expect(typeof choice.name).toBe("string");
+        expect(choice.name.length).toBeGreaterThan(0);
+        if (choice.description !== undefined) {
+          expect(choice.description === null || typeof choice.description === "string").toBe(true);
+        }
+      }
+      const values = (option.options ?? []).map((choice) => choice.value);
+      expect(values).toContain(option.currentValue as string);
+    } else {
+      expect(typeof option.currentValue).toBe("boolean");
+    }
+  }
+  return options;
+}
+
+function optionById(
+  configOptions: StrictConfigOption[],
+  id: string,
+): StrictConfigOption | undefined {
+  return configOptions.find((option) => option.id === id);
+}
+
 beforeEach(() => {
   ensureBuilt();
   cliPath = path.join(REPO_ROOT, "packages", "cli", "dist", "index.js");
@@ -824,12 +890,17 @@ describe("likewater acp with an Orca-style mock client", () => {
         value: "ask",
       });
       expect(setConfig.error).toBeUndefined();
-      expect(setConfig.result).toMatchObject({
-        key: "mode",
-        value: "ask",
-        applied: true,
-        configOptions: { mode: "ask" },
-      });
+      const setConfigResult = setConfig.result as {
+        key: string;
+        value: string;
+        applied: boolean;
+        configOptions: Array<{ id: string; currentValue: string }>;
+      };
+      expect(setConfigResult).toMatchObject({ key: "mode", value: "ask", applied: true });
+      expect(Array.isArray(setConfigResult.configOptions)).toBe(true);
+      expect(
+        setConfigResult.configOptions.find((option) => option.id === "mode")?.currentValue,
+      ).toBe("ask");
 
       // Model override selected via set_model is used by the next prompt.
       await client.request("session/set_mode", { sessionId, mode: "auto" });
@@ -934,6 +1005,271 @@ describe("likewater acp with an Orca-style mock client", () => {
       await client.close();
     }
   }, 60000);
+
+  it("session/new returns strict configOptions (mode + model) and session/load/resume keep them in sync", async () => {
+    const client = new OrcaMockClient(fakeEnv());
+    try {
+      const created = await client.request("session/new", { cwd: targetDir });
+      expect(created.error).toBeUndefined();
+      const createdResult = created.result as {
+        sessionId: string;
+        configOptions: unknown;
+      };
+      const sessionId = createdResult.sessionId;
+      const options = expectStrictConfigOptions(createdResult.configOptions);
+
+      const modeOption = optionById(options, "mode");
+      expect(modeOption).toBeDefined();
+      expect(modeOption?.category).toBe("mode");
+      expect(modeOption?.type).toBe("select");
+      expect(modeOption?.currentValue).toBe("default");
+      const modeValues = (modeOption?.options ?? []).map((choice) => choice.value);
+      // Values Orca's Kimi slot sends: default (ask) / yolo (auto) / auto (full-access) + plan.
+      expect(modeValues).toEqual(expect.arrayContaining(["default", "yolo", "auto", "plan"]));
+
+      const modelOption = optionById(options, "model");
+      expect(modelOption).toBeDefined();
+      expect(modelOption?.category).toBe("model");
+      expect(modelOption?.type).toBe("select");
+      expect(modelOption?.currentValue).toBe("strong-a");
+      expect((modelOption?.options ?? []).map((choice) => choice.value)).toEqual(
+        expect.arrayContaining(["strong-a", "cheap-b"]),
+      );
+
+      // session/load returns the same canonical array.
+      const loaded = await client.request("session/load", { sessionId, cwd: targetDir });
+      expect(loaded.error).toBeUndefined();
+      const loadedOptions = expectStrictConfigOptions(
+        (loaded.result as { configOptions?: unknown }).configOptions,
+      );
+      expect(optionById(loadedOptions, "mode")?.currentValue).toBe("default");
+      expect(optionById(loadedOptions, "model")?.currentValue).toBe("strong-a");
+
+      // Orca 1.4.308 real shape: { sessionId, configId, value, type? }.
+      const setModelConfig = await client.request("session/set_config_option", {
+        sessionId,
+        configId: "model",
+        value: "cheap-b",
+        type: "select",
+      });
+      expect(setModelConfig.error).toBeUndefined();
+      const setModelResult = setModelConfig.result as { configOptions: unknown };
+      const afterModel = expectStrictConfigOptions(setModelResult.configOptions);
+      expect(optionById(afterModel, "model")?.currentValue).toBe("cheap-b");
+
+      const setModeConfig = await client.request("session/set_config_option", {
+        sessionId,
+        configId: "mode",
+        value: "yolo",
+        type: "select",
+      });
+      expect(setModeConfig.error).toBeUndefined();
+      const afterMode = expectStrictConfigOptions(
+        (setModeConfig.result as { configOptions: unknown }).configOptions,
+      );
+      expect(optionById(afterMode, "mode")?.currentValue).toBe("yolo");
+      // Model selection survives a mode change (full array returned).
+      expect(optionById(afterMode, "model")?.currentValue).toBe("cheap-b");
+
+      // config_option_update notifications use the canonical array too.
+      const configUpdates = client
+        .updates(sessionId)
+        .filter((u) => u.sessionUpdate === "config_option_update");
+      expect(configUpdates.length).toBeGreaterThan(0);
+      for (const update of configUpdates) {
+        expectStrictConfigOptions(update.configOptions);
+      }
+
+      // set_mode / set_model stay compatible and sync configOptions currentValue.
+      const setMode = await client.request("session/set_mode", { sessionId, mode: "auto" });
+      expect(setMode.error).toBeUndefined();
+      expect(setMode.result).toMatchObject({
+        mode: "auto",
+        modeOptionValue: "auto",
+        applied: true,
+      });
+      expect(
+        optionById(
+          expectStrictConfigOptions((setMode.result as { configOptions: unknown }).configOptions),
+          "mode",
+        )?.currentValue,
+      ).toBe("auto");
+
+      const setModel = await client.request("session/set_model", {
+        sessionId,
+        modelId: "strong-a",
+      });
+      expect(setModel.error).toBeUndefined();
+      const setModelViaMethod = setModel.result as {
+        modelId: string;
+        applied: boolean;
+        availableModels?: string[];
+        configOptions: unknown;
+      };
+      expect(setModelViaMethod).toMatchObject({ modelId: "strong-a", applied: true });
+      expect(setModelViaMethod.availableModels).toEqual(
+        expect.arrayContaining(["strong-a", "cheap-b"]),
+      );
+      expect(
+        optionById(expectStrictConfigOptions(setModelViaMethod.configOptions), "model")
+          ?.currentValue,
+      ).toBe("strong-a");
+
+      // Unknown configId yields a clear JSON-RPC error (no crash, connection works).
+      const unknownConfig = await client.request("session/set_config_option", {
+        sessionId,
+        configId: "does_not_exist",
+        value: "x",
+      });
+      expect(unknownConfig.error?.code).toBe(-32602);
+      expect(unknownConfig.error?.message).toContain("does_not_exist");
+      const badModeValue = await client.request("session/set_config_option", {
+        sessionId,
+        configId: "mode",
+        value: "warp-speed",
+      });
+      expect(badModeValue.error?.code).toBe(-32602);
+      const badModelValue = await client.request("session/set_config_option", {
+        sessionId,
+        configId: "model",
+        value: "no-such-model",
+      });
+      expect(badModelValue.error?.code).toBe(-32602);
+      const missingConfigId = await client.request("session/set_config_option", {
+        sessionId,
+        value: "x",
+      });
+      expect(missingConfigId.error?.code).toBe(-32602);
+
+      const init = await client.request("initialize", { protocolVersion: 1 });
+      expect(init.error).toBeUndefined();
+      expectPureJsonRpc(client);
+    } finally {
+      await client.close();
+    }
+  }, 60000);
+
+  it("maps Orca mode values (default/yolo/auto/plan/ask) to permission behavior", async () => {
+    seedSolution(targetDir, { "hello.txt": "mode-map\n" });
+    let permissionResponses = 0;
+    const client = new OrcaMockClient(fakeEnv(), {
+      onServerRequest: (message, self) => {
+        if (message.method !== "session/request_permission") return;
+        permissionResponses += 1;
+        self.respond(message.id, {
+          outcome: { outcome: "selected", optionId: "allow_once" },
+        });
+      },
+    });
+    const newSession = async (): Promise<string> => {
+      const created = await client.request("session/new", { cwd: targetDir });
+      expect(created.error).toBeUndefined();
+      return (created.result as { sessionId: string }).sessionId;
+    };
+    try {
+      // yolo = auto: irreversible task auto-approved without a permission request.
+      const yoloSession = await newSession();
+      const yoloSet = await client.request("session/set_config_option", {
+        sessionId: yoloSession,
+        configId: "mode",
+        value: "yolo",
+      });
+      expect(yoloSet.error).toBeUndefined();
+      fs.rmSync(path.join(targetDir, "hello.txt"), { force: true });
+      const yoloPrompt = await client.request("session/prompt", {
+        sessionId: yoloSession,
+        prompt: [{ type: "text", text: "write hello" }],
+        _meta: { sideEffect: "irreversible" },
+      });
+      expect(yoloPrompt.result).toEqual({ stopReason: "end_turn" });
+      expect(fs.readFileSync(path.join(targetDir, "hello.txt"), "utf8")).toBe("mode-map\n");
+      expect(client.permissionRequests(yoloSession)).toHaveLength(0);
+
+      // auto = full access: same auto-approval, no permission request.
+      const autoSession = await newSession();
+      const autoSet = await client.request("session/set_config_option", {
+        sessionId: autoSession,
+        configId: "mode",
+        value: "auto",
+      });
+      expect(autoSet.error).toBeUndefined();
+      fs.rmSync(path.join(targetDir, "hello.txt"), { force: true });
+      const autoPrompt = await client.request("session/prompt", {
+        sessionId: autoSession,
+        prompt: [{ type: "text", text: "write hello" }],
+        _meta: { sideEffect: "irreversible" },
+      });
+      expect(autoPrompt.result).toEqual({ stopReason: "end_turn" });
+      expect(fs.readFileSync(path.join(targetDir, "hello.txt"), "utf8")).toBe("mode-map\n");
+      expect(client.permissionRequests(autoSession)).toHaveLength(0);
+
+      // plan = read-only: mutating task refused, file never written.
+      const planSession = await newSession();
+      const planSet = await client.request("session/set_config_option", {
+        sessionId: planSession,
+        configId: "mode",
+        value: "plan",
+      });
+      expect(planSet.error).toBeUndefined();
+      fs.rmSync(path.join(targetDir, "hello.txt"), { force: true });
+      const planPrompt = await client.request("session/prompt", {
+        sessionId: planSession,
+        prompt: [{ type: "text", text: "write hello" }],
+      });
+      expect(planPrompt.result).toEqual({ stopReason: "refusal" });
+      expect(fs.existsSync(path.join(targetDir, "hello.txt"))).toBe(false);
+      expect(client.permissionRequests(planSession)).toHaveLength(0);
+
+      // default = normal permissions: irreversible task asks first.
+      const defaultSession = await newSession();
+      const beforeDefault = permissionResponses;
+      fs.rmSync(path.join(targetDir, "hello.txt"), { force: true });
+      const defaultPrompt = await client.request("session/prompt", {
+        sessionId: defaultSession,
+        prompt: [{ type: "text", text: "write hello" }],
+        _meta: { sideEffect: "irreversible" },
+      });
+      expect(defaultPrompt.result).toEqual({ stopReason: "end_turn" });
+      expect(permissionResponses).toBe(beforeDefault + 1);
+      expect(fs.readFileSync(path.join(targetDir, "hello.txt"), "utf8")).toBe("mode-map\n");
+
+      // ask = per-tool permission before mutating tool calls.
+      const askSession = await newSession();
+      const askSet = await client.request("session/set_config_option", {
+        sessionId: askSession,
+        configId: "mode",
+        value: "ask",
+      });
+      expect(askSet.error).toBeUndefined();
+      fs.rmSync(path.join(targetDir, "hello.txt"), { force: true });
+      const beforeAsk = permissionResponses;
+      const askPrompt = await client.request("session/prompt", {
+        sessionId: askSession,
+        prompt: [{ type: "text", text: "write hello" }],
+      });
+      expect(askPrompt.result).toEqual({ stopReason: "end_turn" });
+      expect(permissionResponses).toBeGreaterThan(beforeAsk);
+      expect(fs.readFileSync(path.join(targetDir, "hello.txt"), "utf8")).toBe("mode-map\n");
+
+      // Legacy explicit key/value phrasing still maps to the same behavior.
+      const legacySession = await newSession();
+      const legacySet = await client.request("session/set_config_option", {
+        sessionId: legacySession,
+        key: "mode",
+        value: "auto",
+      });
+      expect(legacySet.error).toBeUndefined();
+      expect(
+        optionById(
+          expectStrictConfigOptions((legacySet.result as { configOptions: unknown }).configOptions),
+          "mode",
+        )?.currentValue,
+      ).toBe("auto");
+      expectPureJsonRpc(client);
+    } finally {
+      await client.close();
+    }
+  }, 90000);
 
   it("times out an unanswered permission request as denied (in-process server)", async () => {
     const sent: Array<Record<string, unknown>> = [];

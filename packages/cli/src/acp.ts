@@ -114,10 +114,10 @@ interface AcpSessionRecord extends AcpSessionInfo {
   instructions?: string;
   /** Model override set via session/set_model for subsequent prompts. */
   modelId?: string;
-  /** Mode id set via session/set_mode ("auto"/"ask"/"plan"/...). */
+  /** Canonical mode id ("default"/"ask"/"auto"/"plan"). */
   mode?: string;
-  /** Arbitrary config options stored via session/set_config_option. */
-  configOptions?: Record<string, unknown>;
+  /** Raw mode config-option value last selected (one of ACP_MODE_CONFIG_OPTIONS). */
+  modeOptionValue?: string;
   /** Auto-approve mutating tools + irreversible tasks (set_mode auto). */
   autoApprove?: boolean;
   /** Ask session/request_permission before each mutating tool call. */
@@ -412,6 +412,65 @@ export const PERMISSION_OPTIONS: AcpPermissionOption[] = [
   { optionId: "reject_always", name: "Reject always", kind: "reject_always" },
 ];
 
+/**
+ * ACP config option shapes compatible with Orca 1.4.308's client schema
+ * (see `session/new`, `session/load` and `session/set_config_option`).
+ */
+export interface AcpConfigOptionChoice {
+  value: string;
+  name: string;
+  description?: string | null;
+}
+
+export interface AcpConfigOption {
+  id: string;
+  name: string;
+  description?: string | null;
+  category?: string | null;
+  type: "select";
+  currentValue: string;
+  options: AcpConfigOptionChoice[];
+}
+
+export const ACP_MODE_CONFIG_ID = "mode";
+export const ACP_MODEL_CONFIG_ID = "model";
+
+/**
+ * Mode option values Orca (Kimi slot) and other ACP clients send:
+ * - `default`: normal permissions (ask before irreversible tasks)
+ * - `yolo`: auto-approve tools/irreversible tasks
+ * - `auto`: full access (auto-approve tools/irreversible tasks)
+ * - `plan`: read-only, mutating tools rejected
+ * - `ask`: per-tool `session/request_permission`
+ */
+export const ACP_MODE_CONFIG_OPTIONS: AcpConfigOptionChoice[] = [
+  {
+    value: "default",
+    name: "Ask",
+    description: "Normal permissions: prompt before irreversible tasks",
+  },
+  {
+    value: "yolo",
+    name: "Auto",
+    description: "Auto-approve tool calls and irreversible tasks",
+  },
+  {
+    value: "auto",
+    name: "Full access",
+    description: "Auto-approve all tool calls (full access)",
+  },
+  {
+    value: "plan",
+    name: "Plan",
+    description: "Read-only plan mode; mutating tools are rejected",
+  },
+  {
+    value: "ask",
+    name: "Ask per tool",
+    description: "Prompt for permission before each mutating tool call",
+  },
+];
+
 export interface AcpPermissionDecision {
   allowed: boolean;
   optionId?: string;
@@ -600,12 +659,30 @@ export function buildAcpTaskInput(text: string, instructions?: string): string {
   return `<instructions>\n${capped}\n</instructions>\n\n${text}`;
 }
 
-function normalizeSessionMode(raw: string): string | undefined {
+/**
+ * Resolve a client-supplied mode string into the canonical LikeWater mode
+ * ("default" | "ask" | "auto" | "plan") and the stable config-option value
+ * reported back in `configOptions` currentValue.
+ *
+ * Mapping (Orca Kimi slot + ACP clients):
+ * - default / normal   -> normal permissions (prompt only for irreversible tasks)
+ * - ask                -> per-tool session/request_permission
+ * - yolo / auto / bypass -> auto-approve tools + irreversible tasks
+ * - plan / read-only   -> read-only, mutating tools rejected
+ */
+export function resolveModeSelection(
+  raw: string,
+): { mode: string; optionValue: string } | undefined {
   const value = raw.trim().toLowerCase();
-  if (value === "auto" || value === "yolo" || value === "bypass") return "auto";
-  if (value === "ask" || value === "approval" || value === "interactive") return "ask";
-  if (value === "plan" || value === "read-only" || value === "readonly") return "plan";
-  if (value === "default" || value === "normal") return "default";
+  if (value === "default" || value === "normal") return { mode: "default", optionValue: "default" };
+  if (value === "ask" || value === "approval" || value === "interactive") {
+    return { mode: "ask", optionValue: "ask" };
+  }
+  if (value === "yolo") return { mode: "auto", optionValue: "yolo" };
+  if (value === "auto" || value === "bypass") return { mode: "auto", optionValue: "auto" };
+  if (value === "plan" || value === "read-only" || value === "readonly") {
+    return { mode: "plan", optionValue: "plan" };
+  }
   return undefined;
 }
 
@@ -640,6 +717,9 @@ export class AcpServer {
   private readonly sessions = new Map<string, AcpSessionRecord>();
   private readonly pendingRequests = new Map<string, (message: JsonObject) => void>();
   private readonly inflight = new Set<Promise<void>>();
+  private modelCatalogCache:
+    | { choices: AcpConfigOptionChoice[]; defaultModelId?: string }
+    | undefined;
   private serverRequestSeq = 0;
   private pipeline?: AcpPipeline;
 
@@ -875,12 +955,130 @@ export class AcpServer {
       cwd,
       createdAt: metadata.createdAt,
       workspaceDir: cwd,
+      mode: "default",
+      modeOptionValue: "default",
       ...(title ? { title } : {}),
       ...(instructions ? { instructions } : {}),
     };
     if (title) this.persistSessionTitle(id, title);
     this.sessions.set(id, record);
-    return { sessionId: id };
+    return { sessionId: id, configOptions: this.buildConfigOptions(record) };
+  }
+
+  /**
+   * Configured models for the `model` config option (empty when the root has no
+   * readable models.yaml). Cached per server instance.
+   */
+  private modelCatalog(): { choices: AcpConfigOptionChoice[]; defaultModelId?: string } {
+    if (this.modelCatalogCache !== undefined) return this.modelCatalogCache;
+    const modelsPath = path.join(this.rootDir, "models", "models.yaml");
+    if (!fs.existsSync(modelsPath)) {
+      this.modelCatalogCache = { choices: [] };
+      return this.modelCatalogCache;
+    }
+    try {
+      const loaded = loadModelsConfigWithOverrides(modelsPath, { rootDir: this.rootDir });
+      const choices = loaded.config.models.map((model) => ({
+        value: model.id,
+        name: model.id,
+        description: model.tier ? `${model.tier} tier` : null,
+      }));
+      const strong = loaded.config.models.find((model) => model.tier === "strong");
+      this.modelCatalogCache = {
+        choices,
+        ...(strong
+          ? { defaultModelId: strong.id }
+          : choices[0]
+            ? { defaultModelId: choices[0].value }
+            : {}),
+      };
+    } catch (error) {
+      this.log(`acp configOptions: could not read models.yaml: ${(error as Error).message}`);
+      this.modelCatalogCache = { choices: [] };
+    }
+    return this.modelCatalogCache;
+  }
+
+  private configuredModelOptions(): AcpConfigOptionChoice[] {
+    return this.modelCatalog().choices;
+  }
+
+  private configuredModelIds(): string[] {
+    return this.configuredModelOptions().map((option) => option.value);
+  }
+
+  /** Current effective default model: session override, else first strong model, else first model. */
+  private effectiveDefaultModel(session?: AcpSessionRecord): string | undefined {
+    const { choices, defaultModelId } = this.modelCatalog();
+    if (choices.length === 0) return undefined;
+    const ids = choices.map((option) => option.value);
+    if (session?.modelId && ids.includes(session.modelId)) return session.modelId;
+    return defaultModelId ?? ids[0];
+  }
+
+  /**
+   * Build the ACP `configOptions` array (Orca 1.4.308 schema) for a session:
+   * always a `mode` select option, plus a `model` select option when models.yaml
+   * defines models. Current values reflect the session's live mode/model state.
+   */
+  private buildConfigOptions(session?: AcpSessionRecord): AcpConfigOption[] {
+    const modeValue =
+      session?.modeOptionValue ??
+      (session?.mode ? (resolveModeSelection(session.mode)?.optionValue ?? "default") : "default");
+    const options: AcpConfigOption[] = [
+      {
+        id: ACP_MODE_CONFIG_ID,
+        name: "Mode",
+        description: "Permission mode for tool calls (default: ask before irreversible tasks)",
+        category: "mode",
+        type: "select",
+        currentValue: modeValue,
+        options: ACP_MODE_CONFIG_OPTIONS,
+      },
+    ];
+    const modelChoices = this.configuredModelOptions();
+    if (modelChoices.length > 0) {
+      const currentModel = this.effectiveDefaultModel(session) ?? modelChoices[0].value;
+      options.push({
+        id: ACP_MODEL_CONFIG_ID,
+        name: "Model",
+        description: "LikeWater model used for this session",
+        category: "model",
+        type: "select",
+        currentValue: currentModel,
+        options: modelChoices,
+      });
+    }
+    return options;
+  }
+
+  private applySessionMode(
+    session: AcpSessionRecord,
+    resolved: { mode: string; optionValue: string },
+  ): void {
+    session.mode = resolved.mode;
+    session.modeOptionValue = resolved.optionValue;
+    session.autoApprove = resolved.mode === "auto";
+    session.denyMutating = resolved.mode === "plan";
+    session.toolApproval = resolved.mode === "ask";
+    if (resolved.mode !== "auto") {
+      session.alwaysAllow = false;
+      session.alwaysReject = false;
+    }
+  }
+
+  private emitConfigOptionsUpdate(
+    sessionId: string,
+    session?: AcpSessionRecord,
+  ): AcpConfigOption[] {
+    const configOptions = this.buildConfigOptions(session);
+    if (session) {
+      this.sendSessionUpdate(sessionId, {
+        sessionUpdate: "config_option_update",
+        configOptions,
+      });
+    }
+    return configOptions;
   }
 
   private handleSessionLoad(params: JsonObject): unknown {
@@ -932,10 +1130,11 @@ export class AcpServer {
       workspaceDir,
       sessionFile: hasSessionJson ? sessionJsonPath : metadata?.sessionFile,
       pendingResumeFile,
+      mode: existing?.mode ?? "default",
+      modeOptionValue: existing?.modeOptionValue ?? "default",
       ...(metadata?.title ? { title: metadata.title } : {}),
       ...(existing?.title ? { title: existing.title } : {}),
       ...(existing?.modelId ? { modelId: existing.modelId } : {}),
-      ...(existing?.mode ? { mode: existing.mode } : {}),
       ...(existing?.autoApprove !== undefined ? { autoApprove: existing.autoApprove } : {}),
       ...(existing?.toolApproval !== undefined ? { toolApproval: existing.toolApproval } : {}),
       ...(existing?.denyMutating !== undefined ? { denyMutating: existing.denyMutating } : {}),
@@ -961,6 +1160,7 @@ export class AcpServer {
     return {
       sessionId,
       loadSession: true,
+      configOptions: this.buildConfigOptions(record),
       ...(metadata?.title ? { title: metadata.title } : {}),
       ...(workspaceDir ? { cwd } : {}),
     };
@@ -1057,93 +1257,129 @@ export class AcpServer {
     const modelId =
       asString(params.modelId) ??
       (typeof params.model === "string" ? asString(params.model) : undefined) ??
-      (modelObj ? (asString(modelObj.id) ?? asString(modelObj.modelId)) : undefined);
+      (modelObj ? (asString(modelObj.id) ?? asString(modelObj.modelId)) : undefined) ??
+      asString(params.value);
     if (!modelId) {
       throw new AcpRpcError(-32602, "session/set_model requires modelId");
     }
-    let known: string[] = [];
-    try {
-      const loaded = loadModelsConfigWithOverrides(
-        path.join(this.rootDir, "models", "models.yaml"),
-        { rootDir: this.rootDir },
+    const known = this.configuredModelIds();
+    if (known.length > 0 && !known.includes(modelId)) {
+      throw new AcpRpcError(
+        -32602,
+        `Unknown modelId "${modelId}". Configured models: ${known.join(", ")}`,
       );
-      known = loaded.config.models.map((m) => m.id);
-      if (!known.includes(modelId)) {
+    }
+    const session = this.requireSession(params, "session/set_model", true);
+    if (session) session.modelId = modelId;
+    const configOptions = this.emitConfigOptionsUpdate(params.sessionId as string, session);
+    return {
+      modelId,
+      applied: Boolean(session),
+      ...(known.length > 0 ? { availableModels: known } : {}),
+      configOptions,
+    };
+  }
+
+  private handleSessionSetMode(params: JsonObject): unknown {
+    const modeRaw = asString(params.mode) ?? asString(params.modeId) ?? asString(params.value);
+    if (!modeRaw) {
+      throw new AcpRpcError(-32602, "session/set_mode requires mode");
+    }
+    const resolved = resolveModeSelection(modeRaw);
+    if (!resolved) {
+      throw new AcpRpcError(
+        -32602,
+        `Unknown mode "${modeRaw}". Supported modes: default, ask, yolo, auto, plan`,
+      );
+    }
+    const session = this.requireSession(params, "session/set_mode", true);
+    if (session) this.applySessionMode(session, resolved);
+    const configOptions = this.emitConfigOptionsUpdate(params.sessionId as string, session);
+    return {
+      mode: resolved.mode,
+      modeOptionValue: resolved.optionValue,
+      applied: Boolean(session),
+      configOptions,
+    };
+  }
+
+  /**
+   * Handle `session/set_config_option` in the shape Orca 1.4.308 sends
+   * (`{ sessionId, configId, value, type? }`), while staying compatible with
+   * ACP spec (`configId`) and legacy LikeWater params (`key` / `optionId`).
+   * Returns the full canonical `configOptions` array so clients can confirm
+   * the updated `currentValue`.
+   */
+  private handleSessionSetConfigOption(params: JsonObject): unknown {
+    const configId = asString(params.configId) ?? asString(params.optionId) ?? asString(params.key);
+    if (!configId) {
+      throw new AcpRpcError(-32602, "session/set_config_option requires configId");
+    }
+    const value = params.value !== undefined ? params.value : params.optionValue;
+    if (value === undefined) {
+      throw new AcpRpcError(-32602, "session/set_config_option requires value");
+    }
+    const session = this.requireSession(params, "session/set_config_option", true);
+    const lower = configId.toLowerCase();
+    if (lower === ACP_MODE_CONFIG_ID || lower === "permission_mode") {
+      const raw = typeof value === "string" ? value : value === true ? "yolo" : "";
+      const resolved = resolveModeSelection(raw);
+      if (!resolved) {
+        throw new AcpRpcError(
+          -32602,
+          `Unknown mode value "${String(value)}". Supported values: ${ACP_MODE_CONFIG_OPTIONS.map((o) => o.value).join(", ")}`,
+        );
+      }
+      if (session) this.applySessionMode(session, resolved);
+      const configOptions = this.emitConfigOptionsUpdate(params.sessionId as string, session);
+      return {
+        configId,
+        key: configId,
+        value,
+        applied: Boolean(session),
+        configOptions,
+      };
+    }
+    if (lower === ACP_MODEL_CONFIG_ID || lower === "model_id") {
+      const modelId = typeof value === "string" ? value.trim() : "";
+      const known = this.configuredModelIds();
+      if (!modelId) {
+        throw new AcpRpcError(-32602, "session/set_config_option model requires a model id");
+      }
+      if (known.length > 0 && !known.includes(modelId)) {
         throw new AcpRpcError(
           -32602,
           `Unknown modelId "${modelId}". Configured models: ${known.join(", ")}`,
         );
       }
-    } catch (error) {
-      if (error instanceof AcpRpcError) throw error;
-      this.log(`acp session/set_model: could not read models.yaml: ${(error as Error).message}`);
+      if (session) session.modelId = modelId;
+      const configOptions = this.emitConfigOptionsUpdate(params.sessionId as string, session);
+      return {
+        configId,
+        key: configId,
+        value,
+        applied: Boolean(session),
+        configOptions,
+      };
     }
-    const session = this.requireSession(params, "session/set_model", true);
-    if (session) session.modelId = modelId;
-    return {
-      modelId,
-      applied: Boolean(session),
-      ...(known.length > 0 ? { availableModels: known } : {}),
-    };
-  }
-
-  private handleSessionSetMode(params: JsonObject): unknown {
-    const modeRaw = asString(params.mode) ?? asString(params.modeId);
-    if (!modeRaw) {
-      throw new AcpRpcError(-32602, "session/set_mode requires mode");
-    }
-    const normalized = normalizeSessionMode(modeRaw);
-    if (!normalized) {
-      throw new AcpRpcError(
-        -32602,
-        `Unknown mode "${modeRaw}". Supported modes: ask, auto, plan, default`,
-      );
-    }
-    const session = this.requireSession(params, "session/set_mode", true);
-    if (session) {
-      session.mode = normalized;
-      session.autoApprove = normalized === "auto";
-      session.denyMutating = normalized === "plan";
-      session.toolApproval = normalized === "ask";
-      if (normalized !== "auto") {
-        session.alwaysAllow = false;
-        session.alwaysReject = false;
+    if (lower === "auto_approve" || lower === "yolo") {
+      const enabled = value === true || value === "true" || value === "1" || value === "auto";
+      if (session) {
+        this.applySessionMode(session, {
+          mode: enabled ? "auto" : "default",
+          optionValue: enabled ? "yolo" : "default",
+        });
       }
+      const configOptions = this.emitConfigOptionsUpdate(params.sessionId as string, session);
+      return {
+        configId,
+        key: configId,
+        value,
+        applied: Boolean(session),
+        configOptions,
+      };
     }
-    return { mode: normalized, applied: Boolean(session) };
-  }
-
-  private handleSessionSetConfigOption(params: JsonObject): unknown {
-    const key =
-      asString(params.key) ?? asString(params.configId) ?? asString(params.optionId) ?? "default";
-    const value = params.value !== undefined ? params.value : params.optionValue;
-    const session = this.requireSession(params, "session/set_config_option", true);
-    if (session) {
-      session.configOptions = { ...(session.configOptions ?? {}), [key]: value };
-      const lower = key.toLowerCase();
-      const strValue = typeof value === "string" ? value : value === true ? "auto" : "";
-      if (lower === "mode" || lower === "permission_mode") {
-        const mode = normalizeSessionMode(strValue);
-        if (mode) {
-          session.mode = mode;
-          session.autoApprove = mode === "auto";
-          session.denyMutating = mode === "plan";
-          session.toolApproval = mode === "ask";
-        }
-      } else if (lower === "model" || lower === "model_id") {
-        if (strValue) session.modelId = strValue;
-      } else if (lower === "auto_approve" || lower === "yolo") {
-        const enabled = value === true || strValue === "true" || strValue === "1";
-        session.autoApprove = enabled;
-        session.toolApproval = !enabled;
-      }
-    }
-    return {
-      key,
-      value,
-      applied: Boolean(session),
-      ...(session?.configOptions ? { configOptions: session.configOptions } : {}),
-    };
+    throw new AcpRpcError(-32602, `Unknown config option "${configId}"`);
   }
 
   private handleSessionTitle(params: JsonObject): unknown {

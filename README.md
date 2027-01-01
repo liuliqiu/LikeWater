@@ -20,7 +20,7 @@
 - **价格与延迟反馈**：`data/pricing-override.yaml`（或 `--pricing-override <file>`）价格覆盖/夜间折扣配置，`models.yaml` 支持 `pricing.override`/`costOverride`/`nightDiscount`/`pricingVersion`；实际生效价格来源/版本记录到 `model.called`/报告/`run.finished`；从 trace 回填观测延迟 p95（`data/observed-latency.json`）并在路由/估计/`models list` 中使用（`likewater models refresh`、`likewater calibration refresh`）。
 - **命令执行隔离**：`run_command` 支持 Docker 容器后端（`isolation: container`，`--isolation none|container` / `LW_ISOLATION` / 根 `isolation.yaml` / 任务级 `isolation`），默认 `none` 保持原有本地执行；容器挂载 workspace、禁用网络、非 root、只读约束清理、超时销毁容器，并在 `tool.called` trace 中记录实际 `isolation`（`none|container|fallback`）。
 - **run_command 可配置超时**：默认仍为 60s，但支持 per-call `timeoutMs`（正整数毫秒，上限 600000ms）、任务级 `task.yaml` 的 `commandTimeoutMs`、harness `commandTimeoutMs`、CLI `--command-timeout-ms n` 与环境变量 `LW_COMMAND_TIMEOUT_MS`；优先级 per-call > CLI/env > task > harness > 60s。超时后会杀掉进程树并在输出中给出 `[timed out after <timeoutMs>ms]`。
-- **测试**：约 435 个 vitest 测试（单测 + FakeModel 集成 + cassette 回放 + e2e）；另有 5 个 Docker 容器隔离集成测试，在无 Docker 权限或缺少本地镜像的环境自动 skip，有 Docker 时运行通过。
+- **测试**：约 713 个 vitest 测试（单测 + FakeModel 集成 + cassette 回放 + e2e）；另有 5 个 Docker 容器隔离集成测试，在无 Docker 权限或缺少本地镜像的环境自动 skip，有 Docker 时运行通过。
 
 尚未实现：
 
@@ -601,11 +601,42 @@ LW_FAKE_MODEL=1 LW_ROOT=/path/to/likewater-config-root likewater acp
 | 方法                         | 说明                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `initialize`                 | 回显 `protocolVersion`，返回 `agentCapabilities`（`loadSession: true`、`promptCapabilities.text: true`）与 `agentInfo`（`name: "likewater"`、`version`）                                                                                                                                                                                                                                             |
-| `session/new`                | 参数含 `cwd`（目标工作区，in-place 执行）；分配 `acp-<时间戳>-<随机>` 形式的 session id，写入 `LW_HOME/sessions/<id>/metadata.json`，返回 `{ sessionId }`                                                                                                                                                                                                                                            |
-| `session/load`               | 读取已有 LikeWater 会话（兼容 `likewater sessions resume` 的 `session.json`）；后续 `session/prompt` 在该会话上续跑；不存在返回 JSON-RPC error（`-32002`）                                                                                                                                                                                                                                           |
+| `session/new`                | 参数含 `cwd`（目标工作区，in-place 执行）；分配 `acp-<时间戳>-<随机>` 形式的 session id，写入 `LW_HOME/sessions/<id>/metadata.json`，返回 `{ sessionId, configOptions }`（`configOptions` 为规范数组，见下方 Orca 兼容说明）                                                                                                                                                                         |
+| `session/load`               | 读取已有 LikeWater 会话（兼容 `likewater sessions resume` 的 `session.json`）；后续 `session/prompt` 在该会话上续跑；不存在返回 JSON-RPC error（`-32002`）；返回 `{ sessionId, loadSession: true, configOptions, ... }`（`session/resume` 为别名）                                                                                                                                                   |
 | `session/prompt`             | 参数 `{ sessionId, prompt:[{type:"text",text}] }`；在 session cwd 上 **in-place** 运行 LikeWater 任务（不复制 workspace），通过 `session/update` 通知流式发送 `agent_message_chunk`、`tool_call`（`toolCallId/title/kind/status/rawInput`）与 `tool_call_update`（`status` + `diff`/`text` 内容，`write_file`/`edit_file` 发 diff，`run_command` 发命令摘要）；完成返回 `{ stopReason: "end_turn" }` |
+| `session/set_config_option`  | 接受 Orca 真实形态 `{ sessionId, configId, value, type? }`（兼容 `optionId`/`key`），按 `mode`/`model` 语义生效并返回 `{ configId, key, value, applied, configOptions }`；未知 `configId`/非法值返回 `-32602`；同时发送 `session/update` 的 `config_option_update`（`configOptions` 为规范数组）                                                                                                     |
+| `session/set_mode`           | 参数 `{ sessionId, mode }`，接受 `default`/`ask`/`yolo`/`auto`/`plan`（及 `normal`/`bypass`/`read-only` 等别名），返回 `{ mode, modeOptionValue, applied, configOptions }`，与 `configOptions` 的 `mode.currentValue` 同步                                                                                                                                                                           |
+| `session/set_model`          | 参数 `{ sessionId, modelId }`，校验 `models.yaml` 已配置模型（未知返回 `-32602`），返回 `{ modelId, applied, availableModels, configOptions }`，与 `configOptions` 的 `model.currentValue` 同步                                                                                                                                                                                                      |
 | `session/cancel`             | 取消正在运行的 prompt（AbortController），prompt 返回 `{ stopReason: "cancelled" }` 并停止后续更新；无运行时安全 no-op                                                                                                                                                                                                                                                                               |
 | `session/request_permission` | 对 irreversible 任务（`_meta.sideEffect: "irreversible"` 或 resume 会话的 task `sideEffect`）在运行前向 client 发 request（含 `toolCall`、`options: allow_once/reject_once/allow_always`），等待响应；拒绝返回 `stopReason: "refusal"` 并把会话 metadata 标记 `rejected`。reversible 任务不弹                                                                                                        |
+
+#### Orca 1.4.308 兼容：`configOptions` 与临时 wrapper 接入
+
+Orca 1.4.308 的 ACP client 在 `session/new` 之后就会校验 `configOptions`，并在 chat 启动时调用 `session/set_config_option`；返回 shape 不符合其 schema 会报 `AcpInvalidResponseError: Invalid ACP response: session/set_config_option`。LikeWater 现在的行为：
+
+- `session/new` / `session/load` / `session/resume` 返回的 `configOptions` **始终是数组**（Orca schema：`{ id, name, description?, category?, type: "select", currentValue, options: [{ value, name, description? }] }`）。
+  - `mode`（`category: "mode"`）：`options` 覆盖 Orca Kimi 槽位下发的 `default`（ask，普通权限）、`yolo`（auto，自动批准）、`auto`（full-access，自动批准）、`plan`（只读）以及 `ask`（逐工具询问）；默认 `currentValue: "default"`。
+  - `model`（`category: "model"`）：仅当配置根 `models/models.yaml` 可读时返回，`options` 为配置的模型 id，`currentValue` 为当前有效默认模型（会话覆盖 > 首个 `tier: strong` > 第一个模型）。
+- `session/set_config_option` 返回 `{ configOptions }`（完整更新后的数组，Orca 用同 id option 的 `currentValue` 确认写入），并广播 `config_option_update`；`session/set_mode` / `session/set_model` 共享同一状态。
+- 权限模式映射：`yolo`/`auto`（及 `bypass`）= 自动批准工具与 irreversible 任务；`plan`/`read-only` = 只读拒绝可变工具；`default`/`ask` = 正常权限（`default` 仅 irreversible 前请求，`ask` 逐工具请求 `session/request_permission`）。
+
+Orca 1.4.308 目前没有自定义 ACP agent 注册入口（`orca agent installed --json` 仅列出内置槽位），可用**临时 wrapper** 把内置 `kimi` agent 槽位指向 LikeWater：
+
+1. 在 `PATH` 中较早的目录（例如 `~/.local/bin`）放一个名为 `kimi` 的可执行脚本，把参数转发给 `likewater acp --root <LikeWater 配置根>`，例如：
+
+   ```sh
+   #!/bin/sh
+   exec likewater acp --root "$LIKEWATER_ROOT"
+   ```
+
+   （`LIKEWATER_ROOT` 指向你的 LikeWater 配置根目录，无需写死在脚本里；也可直接写配置根路径。）
+2. 在 Orca 里用内置 Kimi 槽位创建 worktree / chat，Orca 会启动该 wrapper；LikeWater 以 Orca 传入的 `cwd` 作为目标工作区 in-place 运行，聊天里的答案、工具时间线与 diff 会正常渲染。
+
+限制与注意：
+
+- 这是依赖 Orca 内置槽位名称与权限模式值的临时方案，Orca 升级可能变更槽位/协议；`configOptions` 兼容层以上述 schema 为准。Orca 若在 `session/set_config_option` 中发送未知 `configId`，LikeWater 返回 `-32602`（不会崩溃）。
+- wrapper 只转发到 `likewater acp --root <配置根>`，不需要把 LikeWater 配置放进目标仓库；凭据来自进程环境与配置根 `.env`/个人配置目录，运行产物写到 `LW_HOME` 与配置根，不污染目标 worktree。
+- LikeWater 不会自动 `git commit` / `push`；仓库模式下修改直接落在 Orca worktree（无自动回滚/快照）。
 
 会话结束后可在 `likewater sessions list/show` 中看到该 session（`session.json`、`trace.jsonl`、`summary.md`、`metadata.json`；ACP in-place 会话不再生成 `workspace/` 快照，`workspaceDir` 指向真实 cwd），也可用 `likewater sessions resume <id>` 继续（沿用该 session 的 workspace/cwd）。
 
@@ -1100,7 +1131,7 @@ pnpm typecheck                   # 全部包 + 根 tsconfig 类型检查
 pnpm verify                      # build + test + typecheck + biome check 一条龙
 ```
 
-当前共 **574** 个 vitest 测试通过（另有 5 个真实 Docker 容器隔离集成测试：无 Docker 权限或缺少本地 `node:22` 镜像时自动 skip，有 Docker 时运行通过），覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、run_command 可配置超时（per-call timeoutMs、task/harness/CLI/env 默认、优先级与非法值拒绝）、run_command 隔离（none/container/fallback、Docker argv、探测、超时清理、trace isolation，真实 Docker 集成测试）、自定义工具加载、runtime 逐工具审批允许/拒绝、context_tool 压缩/检索/驱逐（cacheHitRatio/cacheWritePremium、payback 优先于 forceAt、无 user 消息 `no-user-turn-groups`）、价格覆盖/夜间折扣与价格来源版本记录、观测延迟 p95 回填与使用、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter（OpenAI-compatible 与 Anthropic）本地 mock 服务与 cassette 回放、模型自适应超时/超时重试总预算/attempt trace 字段、taskset 参考解（core-v0 与 extended-v1）、eval 矩阵与 `--max-usd` 成本护栏、CLI init/REPL/会话/后台/fork/btw/stats、ACP agent（stdio JSON-RPC、帧解析、session 生命周期/取消/权限）、ACP client/delegate（外部 mock agent 的 answer/工具 diff/权限 allow/deny/超时/取消/协议错误）、个人配置 `config init`/凭据优先级/`--config` 与 `models list`、本地会话搜索（提取/查询/权限/索引生命周期、session_search/session_read 工具与 runtime 集成、CLI `sessions search`/`index`、execute-opencode@3 工具集）。
+当前共 **713** 个 vitest 测试通过（另有 5 个真实 Docker 容器隔离集成测试：无 Docker 权限或缺少本地 `node:22` 镜像时自动 skip，有 Docker 时运行通过），覆盖 schema/trace、compiler lint、library 版本不覆盖、多 provider 解析/引用校验/缺凭据降级、router 字典序/硬约束/tie-break、scoring/calibration、三种 verifier、工具路径越界/超时/截断、run_command 可配置超时（per-call timeoutMs、task/harness/CLI/env 默认、优先级与非法值拒绝）、run_command 隔离（none/container/fallback、Docker argv、探测、超时清理、trace isolation，真实 Docker 集成测试）、自定义工具加载、runtime 逐工具审批允许/拒绝、context_tool 压缩/检索/驱逐（cacheHitRatio/cacheWritePremium、payback 优先于 forceAt、无 user 消息 `no-user-turn-groups`）、价格覆盖/夜间折扣与价格来源版本记录、观测延迟 p95 回填与使用、FakeModel 成功/升级/预算/不可逆/估计回退、AiSdkAdapter（OpenAI-compatible 与 Anthropic）本地 mock 服务与 cassette 回放、模型自适应超时/超时重试总预算/attempt trace 字段、taskset 参考解（core-v0 与 extended-v1）、eval 矩阵与 `--max-usd` 成本护栏、CLI init/REPL/会话/后台/fork/btw/stats、ACP agent（stdio JSON-RPC、帧解析、session 生命周期/取消/权限、Orca 1.4.308 `configOptions` 严格 schema 与 `set_config_option`/`set_mode`/`set_model` 同步、模式映射 default/yolo/auto/plan/ask）、ACP client/delegate（外部 mock agent 的 answer/工具 diff/权限 allow/deny/超时/取消/协议错误）、个人配置 `config init`/凭据优先级/`--config` 与 `models list`、本地会话搜索（提取/查询/权限/索引生命周期、session_search/session_read 工具与 runtime 集成、CLI `sessions search`/`index`、execute-opencode@3 工具集）。
 
 ## 已知限制
 
